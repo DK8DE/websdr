@@ -1,0 +1,25 @@
+[Unit]
+Description=WebSDR FTP-Upload (Aufnahmen, Index, Seite)
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=600
+StartLimitBurst=10
+
+[Service]
+Type=simple
+User=__WEBSDR_USER__
+Group=__WEBSDR_USER__
+WorkingDirectory=/home/__WEBSDR_USER__/websdr
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/home/__WEBSDR_USER__/websdr/venv/bin/python -u /home/__WEBSDR_USER__/websdr/bin/ftp_upload.py
+Restart=always
+RestartSec=30
+# Empfang hat Vorrang
+Nice=10
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=websdr-upload
+
+[Install]
+WantedBy=multi-user.target

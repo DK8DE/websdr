@@ -1,0 +1,11 @@
+[Unit]
+Description=120s Timeout für WebSDR Netz-Bestätigung
+
+[Timer]
+OnActiveSec=120
+AccuracySec=1s
+Unit=websdr-net-rollback.service
+RemainAfterElapse=no
+
+[Install]
+WantedBy=timers.target

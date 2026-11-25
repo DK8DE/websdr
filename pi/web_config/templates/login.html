@@ -1,0 +1,17 @@
+{% extends "base.html" %}
+{% block title %}Login · WebSDR{% endblock %}
+{% block body %}
+<div class="card login-box">
+  <h2>Anmeldung</h2>
+  <p class="muted">Lokale Konfiguration (nur LAN). Initial: Admin / Admin</p>
+  <form method="post">
+    <label for="username">Benutzername</label>
+    <input id="username" name="username" type="text" required autocomplete="username" value="Admin">
+    <label for="password">Passwort</label>
+    <input id="password" name="password" type="password" required autocomplete="current-password">
+    <div class="actions">
+      <button class="btn" type="submit">Anmelden</button>
+    </div>
+  </form>
+</div>
+{% endblock %}

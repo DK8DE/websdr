@@ -1,0 +1,87 @@
+{% extends "base.html" %}
+{% block title %}Explorer {{ target|upper }} · WebSDR{% endblock %}
+{% block body %}
+<div class="card">
+  <div class="header-top" style="margin-bottom:.75rem">
+    <h2 style="margin:0">Explorer · {{ target|upper }}</h2>
+    <span class="muted" style="font-size:.85rem">Nur eingeloggte Nutzer · Wurzel: <code>{{ listing.root if listing else '—' }}</code></span>
+  </div>
+
+  {% if error %}
+  <p class="flash err">{{ error }}</p>
+  {% endif %}
+
+  {% if listing %}
+  <nav class="explorer-crumbs" aria-label="Pfad">
+    <a href="{{ url_for('storage_explorer', target=target) }}">{{ target|upper }}</a>
+    {% for c in listing.crumbs %}
+      <span class="muted">/</span>
+      <a href="{{ url_for('storage_explorer', target=target, path=c.rel) }}">{{ c.name }}</a>
+    {% endfor %}
+  </nav>
+
+  <p class="muted">{{ listing.count }} Einträge</p>
+
+  <table class="explorer-table">
+    <thead>
+      <tr>
+        <th>Name</th>
+        <th>Größe</th>
+        <th>Geändert</th>
+        <th></th>
+      </tr>
+    </thead>
+    <tbody>
+      {% if listing.rel %}
+      <tr>
+        <td colspan="4">
+          {% set parent = listing.rel.rsplit('/', 1)[0] if '/' in listing.rel else '' %}
+          <a href="{{ url_for('storage_explorer', target=target, path=parent) }}">‥ übergeordneter Ordner</a>
+        </td>
+      </tr>
+      {% endif %}
+      {% for e in listing.entries %}
+      <tr>
+        <td>
+          {% if e.is_dir %}
+            <a href="{{ url_for('storage_explorer', target=target, path=e.rel) }}"><strong>{{ e.name }}/</strong></a>
+          {% elif e.is_link %}
+            <span class="muted" title="Symlink gesperrt">{{ e.name }} (Link)</span>
+          {% else %}
+            <a href="{{ url_for('storage_explorer_download', target=target, path=e.rel) }}">{{ e.name }}</a>
+          {% endif %}
+        </td>
+        <td>{{ e.size_h }}</td>
+        <td class="muted" style="font-size:.85rem">{{ e.mtime }}</td>
+        <td class="explorer-actions">
+          {% if not e.is_dir and not e.is_link %}
+          <a class="btn small secondary" href="{{ url_for('storage_explorer_download', target=target, path=e.rel) }}">Download</a>
+          {% endif %}
+          {% if not e.is_link %}
+          <form method="post" action="{{ url_for('storage_explorer_delete', target=target) }}" class="inline-form"
+                onsubmit="return confirm('Wirklich löschen?\n{{ e.name }}');">
+            <input type="hidden" name="csrf" value="{{ csrf }}">
+            <input type="hidden" name="path" value="{{ e.rel }}">
+            <input type="hidden" name="recursive" value="0">
+            <button class="btn small danger" type="submit">Löschen</button>
+          </form>
+          {% if e.is_dir %}
+          <form method="post" action="{{ url_for('storage_explorer_delete', target=target) }}" class="inline-form"
+                onsubmit="return confirm('ORDNER REKURSIV löschen inkl. aller Dateien?\n{{ e.name }}');">
+            <input type="hidden" name="csrf" value="{{ csrf }}">
+            <input type="hidden" name="path" value="{{ e.rel }}">
+            <input type="hidden" name="recursive" value="1">
+            <button class="btn small danger" type="submit" title="Rekursiv">Ordner+</button>
+          </form>
+          {% endif %}
+          {% endif %}
+        </td>
+      </tr>
+      {% else %}
+      <tr><td colspan="4" class="muted">Ordner ist leer.</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% endif %}
+</div>
+{% endblock %}

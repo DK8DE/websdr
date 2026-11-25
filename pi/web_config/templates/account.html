@@ -1,0 +1,34 @@
+{% extends "base.html" %}
+{% block title %}Konto · WebSDR{% endblock %}
+{% block body %}
+<div class="card">
+  <h2>Rufzeichen</h2>
+  <p class="muted">Erscheint im Player-Titel (z. B. „WebSDR · DL1ABC“). Leer = nur „WebSDR“.</p>
+  <form method="post">
+    <input type="hidden" name="section" value="callsign">
+    <label for="station_callsign">Rufzeichen</label>
+    <input id="station_callsign" name="station_callsign" type="text"
+           value="{{ station_callsign }}" maxlength="16" autocomplete="off"
+           placeholder="z. B. DL1ABC" style="text-transform:uppercase">
+    <div class="actions">
+      <button class="btn" type="submit">Rufzeichen speichern</button>
+    </div>
+  </form>
+</div>
+
+<div class="card login-box">
+  <h2>Konto</h2>
+  <form method="post">
+    <input type="hidden" name="section" value="password">
+    <label for="username">Benutzername</label>
+    <input id="username" name="username" type="text" required value="{{ username }}">
+    <label for="password">Neues Passwort</label>
+    <input id="password" name="password" type="password" minlength="6" autocomplete="new-password">
+    <label for="password2">Wiederholen</label>
+    <input id="password2" name="password2" type="password" minlength="6" autocomplete="new-password">
+    <div class="actions">
+      <button class="btn" type="submit">Konto speichern</button>
+    </div>
+  </form>
+</div>
+{% endblock %}

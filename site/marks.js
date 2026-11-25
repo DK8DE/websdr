@@ -1,0 +1,362 @@
+/*
+ * Seite „Markiert“: Liste aus localStorage, Anhören, Einzel-Download, ZIP.
+ */
+"use strict";
+
+const TZ = (typeof window !== "undefined" && window.WEBSDR_TZ) || "Europe/Berlin";
+(function applyStationBrand() {
+  function paint(call) {
+    call = String(call || "").trim().toUpperCase();
+    const title = call ? ("Markierte Aufnahmen – WebSDR · " + call) : "Markierte Aufnahmen – WebSDR";
+    document.title = title;
+  }
+  if (typeof window !== "undefined" && window.WEBSDR_CALLSIGN) {
+    paint(window.WEBSDR_CALLSIGN);
+    return;
+  }
+  fetch("data/station.json", { cache: "no-store" })
+    .then((r) => (r.ok ? r.json() : null))
+    .then((d) => { if (d) paint(d.callsign || ""); })
+    .catch(() => {});
+})();
+const pad = n => String(n).padStart(2, "0");
+
+const zoneFmt = new Intl.DateTimeFormat("en-GB", {
+  timeZone: TZ, year: "numeric", month: "2-digit", day: "2-digit",
+  hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23",
+});
+
+function zparts(ms) {
+  const o = {};
+  for (const p of zoneFmt.formatToParts(new Date(ms))) {
+    if (p.type !== "literal") o[p.type] = p.value;
+  }
+  return {
+    y: +o.year, m: +o.month, d: +o.day,
+    h: +o.hour, mi: +o.minute, s: +o.second,
+  };
+}
+
+function fmtDateTime(ms) {
+  const p = zparts(ms);
+  return `${pad(p.d)}.${pad(p.m)}.${p.y} ${pad(p.h)}:${pad(p.mi)}:${pad(p.s)}`;
+}
+
+function fmtDur(s) {
+  s = Number(s) || 0;
+  return s >= 60 ? `${Math.floor(s / 60)}:${pad(Math.round(s % 60))} min` : `${Math.round(s)} s`;
+}
+
+// ------------------------------------------------------------------ ZIP (store, ohne Kompression)
+
+const CRC_TABLE = (() => {
+  const t = new Uint32Array(256);
+  for (let n = 0; n < 256; n++) {
+    let c = n;
+    for (let k = 0; k < 8; k++) c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
+    t[n] = c >>> 0;
+  }
+  return t;
+})();
+
+function crc32(buf) {
+  let c = 0xffffffff;
+  for (let i = 0; i < buf.length; i++) c = CRC_TABLE[(c ^ buf[i]) & 0xff] ^ (c >>> 8);
+  return (c ^ 0xffffffff) >>> 0;
+}
+
+function u16(n) {
+  const b = new Uint8Array(2);
+  new DataView(b.buffer).setUint16(0, n, true);
+  return b;
+}
+
+function u32(n) {
+  const b = new Uint8Array(4);
+  new DataView(b.buffer).setUint32(0, n >>> 0, true);
+  return b;
+}
+
+function encodeName(name) {
+  return new TextEncoder().encode(name);
+}
+
+/** Baut eine ZIP-Datei (Methode store) aus { name, data:Uint8Array }[]. */
+function buildZip(files) {
+  const locals = [];
+  const centrals = [];
+  let offset = 0;
+
+  for (const f of files) {
+    const name = encodeName(f.name);
+    const data = f.data;
+    const crc = crc32(data);
+    const size = data.length;
+
+    const local = [
+      u32(0x04034b50),
+      u16(20), u16(0), u16(0),
+      u16(0), u16(0),
+      u32(crc), u32(size), u32(size),
+      u16(name.length), u16(0),
+      name, data,
+    ];
+    const localSize = 30 + name.length + size;
+    locals.push(...local);
+
+    const central = [
+      u32(0x02014b50),
+      u16(20), u16(20), u16(0), u16(0),
+      u16(0), u16(0),
+      u32(crc), u32(size), u32(size),
+      u16(name.length), u16(0), u16(0),
+      u16(0), u16(0), u32(0), u32(offset),
+      name,
+    ];
+    centrals.push(...central);
+    offset += localSize;
+  }
+
+  const centralSize = centrals.reduce((n, p) => n + p.length, 0);
+  const end = [
+    u32(0x06054b50),
+    u16(0), u16(0),
+    u16(files.length), u16(files.length),
+    u32(centralSize), u32(offset),
+    u16(0),
+  ];
+
+  return new Blob([...locals, ...centrals, ...end], { type: "application/zip" });
+}
+
+function downloadBlob(blob, filename) {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 2000);
+}
+
+// ------------------------------------------------------------------ Seite
+
+const els = {
+  body: document.getElementById("marks-body"),
+  table: document.getElementById("marks-table"),
+  empty: document.getElementById("marks-empty"),
+  selAll: document.getElementById("sel-all"),
+  btnZip: document.getElementById("btn-zip"),
+  zipLabel: document.getElementById("zip-label"),
+  btnRemove: document.getElementById("btn-remove"),
+  status: document.getElementById("marks-status"),
+};
+
+const preview = new Audio();
+preview.preload = "none";
+let previewId = null;
+
+function selectedIds() {
+  return [...els.body.querySelectorAll("input.row-sel:checked")].map(c => c.value);
+}
+
+function setStatus(text) {
+  els.status.textContent = text || "";
+}
+
+function updateToolbar() {
+  const ids = selectedIds();
+  const n = ids.length;
+  els.btnZip.disabled = n === 0 || els.btnZip.classList.contains("busy");
+  els.btnRemove.disabled = n === 0 || els.btnZip.classList.contains("busy");
+  els.zipLabel.textContent = n ? `Auswahl als ZIP (${n})` : "Auswahl als ZIP";
+  const boxes = [...els.body.querySelectorAll("input.row-sel")];
+  els.selAll.checked = boxes.length > 0 && boxes.every(b => b.checked);
+  els.selAll.indeterminate = boxes.some(b => b.checked) && !els.selAll.checked;
+}
+
+function stopPreview() {
+  preview.pause();
+  preview.removeAttribute("src");
+  previewId = null;
+  for (const b of els.body.querySelectorAll(".btn-listen")) {
+    b.classList.remove("playing");
+    b.title = "Anhören";
+  }
+}
+
+function render() {
+  const items = Marks.all();
+  stopPreview();
+  els.body.textContent = "";
+  els.empty.hidden = items.length > 0;
+  els.table.hidden = items.length === 0;
+  els.selAll.checked = false;
+  els.selAll.indeterminate = false;
+
+  for (const m of items) {
+    const tr = document.createElement("tr");
+    tr.dataset.id = m.id;
+    if (m.missing) tr.classList.add("missing");
+
+    const kind = m.kind === "input" ? "Eingabe" : "Ausgabe";
+    const kindClass = m.kind === "input" ? "" : " out";
+
+    tr.innerHTML = `
+      <td class="col-check"><input type="checkbox" class="row-sel" value="${m.id}"></td>
+      <td>
+        <span class="relay-name">${escapeHtml(m.relay_name || m.relay_id)}</span>
+        <span class="p-kind${kindClass}">${kind}</span>
+      </td>
+      <td class="col-time">${fmtDateTime(m.start)}</td>
+      <td class="col-dur">${fmtDur(m.dur)}</td>
+      <td class="col-actions">
+        <button type="button" class="btn btn-listen" title="Anhören" data-id="${m.id}">
+          <svg viewBox="0 0 24 24"><path d="M7 4v16l13-8z"/></svg>
+        </button>
+        <button type="button" class="btn btn-one-dl" title="MP3 herunterladen" data-id="${m.id}">
+          <svg viewBox="0 0 24 24"><path d="M11 3h2v10l3.5-3.5 1.4 1.4L12 16.8l-5.9-5.9 1.4-1.4L11 13zM5 19h14v2H5z"/></svg>
+        </button>
+        <button type="button" class="btn btn-one-rm" title="Markierung entfernen" data-id="${m.id}">
+          <svg viewBox="0 0 24 24"><path d="M6.4 5l5.6 5.6L17.6 5 19 6.4 13.4 12 19 17.6 17.6 19 12 13.4 6.4 19 5 17.6 10.6 12 5 6.4z"/></svg>
+        </button>
+        <span class="missing-hint" hidden>nicht mehr vorhanden</span>
+      </td>`;
+    els.body.appendChild(tr);
+  }
+  updateToolbar();
+  setStatus(items.length ? `${items.length} markiert` : "");
+}
+
+function escapeHtml(s) {
+  return String(s)
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+function findMark(id) {
+  return Marks.get(id);
+}
+
+els.body.addEventListener("change", e => {
+  if (e.target.classList.contains("row-sel")) updateToolbar();
+});
+
+els.selAll.addEventListener("change", () => {
+  for (const c of els.body.querySelectorAll("input.row-sel")) c.checked = els.selAll.checked;
+  updateToolbar();
+});
+
+els.body.addEventListener("click", e => {
+  const btn = e.target.closest("button");
+  if (!btn) return;
+  const id = btn.dataset.id;
+  const m = findMark(id);
+  if (!m) return;
+
+  if (btn.classList.contains("btn-listen")) {
+    if (previewId === id && !preview.paused) {
+      stopPreview();
+      return;
+    }
+    stopPreview();
+    previewId = id;
+    preview.src = m.mp3;
+    btn.classList.add("playing");
+    btn.title = "Stop";
+    preview.play().catch(() => {
+      setStatus("Wiedergabe nicht möglich");
+      stopPreview();
+    });
+    return;
+  }
+
+  if (btn.classList.contains("btn-one-dl")) {
+    const a = document.createElement("a");
+    a.href = m.mp3;
+    a.download = m.file || `${m.id}.mp3`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    return;
+  }
+
+  if (btn.classList.contains("btn-one-rm")) {
+    Marks.remove(id);
+  }
+});
+
+preview.addEventListener("ended", stopPreview);
+preview.addEventListener("error", () => {
+  if (!previewId) return;
+  const tr = els.body.querySelector(`tr[data-id="${previewId}"]`);
+  if (tr) {
+    tr.classList.add("missing");
+    const hint = tr.querySelector(".missing-hint");
+    if (hint) hint.hidden = false;
+  }
+  setStatus("Aufnahme nicht mehr auf dem Server");
+  stopPreview();
+});
+
+els.btnRemove.addEventListener("click", () => {
+  const ids = selectedIds();
+  if (!ids.length) return;
+  Marks.removeMany(ids);
+});
+
+els.btnZip.addEventListener("click", async () => {
+  const ids = selectedIds();
+  if (!ids.length) return;
+  els.btnZip.classList.add("busy");
+  els.btnZip.disabled = true;
+  els.btnRemove.disabled = true;
+
+  const files = [];
+  let missing = 0;
+  for (let i = 0; i < ids.length; i++) {
+    const m = findMark(ids[i]);
+    if (!m) continue;
+    setStatus(`${i + 1}/${ids.length} geladen …`);
+    els.zipLabel.textContent = `${i + 1}/${ids.length} …`;
+    try {
+      const res = await fetch(m.mp3, { cache: "force-cache" });
+      if (!res.ok) throw new Error(String(res.status));
+      const buf = new Uint8Array(await res.arrayBuffer());
+      const name = `${m.relay_id || "relay"}/${m.file || `${m.id}.mp3`}`;
+      files.push({ name, data: buf });
+    } catch (_) {
+      missing++;
+      const tr = els.body.querySelector(`tr[data-id="${m.id}"]`);
+      if (tr) {
+        tr.classList.add("missing");
+        const hint = tr.querySelector(".missing-hint");
+        if (hint) hint.hidden = false;
+      }
+    }
+  }
+
+  els.btnZip.classList.remove("busy");
+  updateToolbar();
+
+  if (!files.length) {
+    setStatus(missing ? `Keine Datei geladen (${missing} fehlten)` : "Nichts zum Packen");
+    return;
+  }
+
+  const day = (() => {
+    const p = zparts(Date.now());
+    return `${p.y}-${pad(p.m)}-${pad(p.d)}`;
+  })();
+  const blob = buildZip(files);
+  downloadBlob(blob, `websdr-markiert-${day}.zip`);
+  setStatus(missing
+    ? `ZIP mit ${files.length} Dateien (${missing} fehlten)`
+    : `ZIP mit ${files.length} Dateien heruntergeladen`);
+});
+
+Marks.onChange(render);
+render();

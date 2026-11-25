@@ -1,0 +1,14 @@
+[Unit]
+Description=WebSDR Netzwerk-Rollback falls unbestätigt
+After=NetworkManager.service
+
+[Service]
+Type=oneshot
+User=__WEBSDR_USER__
+Group=__WEBSDR_USER__
+WorkingDirectory=/home/__WEBSDR_USER__/websdr
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/home/__WEBSDR_USER__/websdr/venv/bin/python -u /home/__WEBSDR_USER__/websdr/bin/net_rollback_check.py
+
+[Install]
+WantedBy=multi-user.target

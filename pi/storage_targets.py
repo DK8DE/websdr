@@ -1,0 +1,180 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+Unabhängige Speicherziele: ftp / usb / nas.
+
+Config unter config.json → "storage":
+  {
+    "ftp": {"enabled": true},
+    "usb": {"enabled": false, "uuid": "", "mount_point": "/mnt/websdr-usb",
+            "subdir": "websdr", "min_free_gb": 10, "target_free_gb": 20,
+            "cleanup_enabled": true},
+    "nas": {"enabled": false, "mount_point": "/mnt/websdr-nas",
+            "subdir": "websdr"},
+    "ignore_nas_if_ftp_ok": false
+  }
+"""
+
+from __future__ import annotations
+
+from copy import deepcopy
+from datetime import datetime, timezone
+from typing import Any, Optional
+
+TARGETS = ("ftp", "usb", "nas")
+
+DEFAULT_STORAGE: dict[str, Any] = {
+    "ftp": {"enabled": True},
+    "usb": {
+        "enabled": False,
+        "uuid": "",
+        "mount_point": "/mnt/websdr-usb",
+        "subdir": "websdr",
+        "min_free_gb": 10.0,
+        "target_free_gb": 20.0,
+        "cleanup_enabled": True,
+    },
+    "nas": {
+        "enabled": False,
+        "mount_point": "/mnt/websdr-nas",
+        "subdir": "websdr",
+    },
+    "ignore_nas_if_ftp_ok": False,
+}
+
+
+def utc_now() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def get_storage(raw: dict[str, Any]) -> dict[str, Any]:
+    """storage-Abschnitt mit Defaults mergen."""
+    out = deepcopy(DEFAULT_STORAGE)
+    src = raw.get("storage") if isinstance(raw.get("storage"), dict) else {}
+    for key in TARGETS:
+        if isinstance(src.get(key), dict):
+            out[key].update(src[key])
+            out[key]["enabled"] = bool(out[key].get("enabled", False))
+    out["ignore_nas_if_ftp_ok"] = bool(src.get("ignore_nas_if_ftp_ok", False))
+    # Abwärtskompatibel: altes upload.enabled
+    up = raw.get("upload") if isinstance(raw.get("upload"), dict) else {}
+    if "ftp" not in (src or {}) and "enabled" in up:
+        out["ftp"]["enabled"] = bool(up.get("enabled", True))
+    return out
+
+
+def enabled_targets(storage: dict[str, Any]) -> list[str]:
+    return [t for t in TARGETS if bool((storage.get(t) or {}).get("enabled"))]
+
+
+def any_target_enabled(storage: dict[str, Any]) -> bool:
+    return bool(enabled_targets(storage))
+
+
+def default_target_status(status: str = "pending") -> dict[str, Any]:
+    return {
+        "status": status,
+        "attempts": 0,
+        "last_error": "",
+        "updated_utc": "",
+    }
+
+
+def migrate_recording_entry(entry: Any) -> dict[str, Any]:
+    """Altes Format {day,relay,uploaded_utc} → targets.ftp=completed."""
+    if not isinstance(entry, dict):
+        return {
+            "day": "",
+            "relay": "",
+            "targets": {t: default_target_status("disabled") for t in TARGETS},
+        }
+    if "targets" in entry and isinstance(entry["targets"], dict):
+        targets = {}
+        for t in TARGETS:
+            cur = entry["targets"].get(t) or {}
+            targets[t] = {
+                "status": str(cur.get("status") or "pending"),
+                "attempts": int(cur.get("attempts") or 0),
+                "last_error": str(cur.get("last_error") or ""),
+                "updated_utc": str(cur.get("updated_utc") or ""),
+            }
+        return {
+            "day": str(entry.get("day") or ""),
+            "relay": str(entry.get("relay") or ""),
+            "targets": targets,
+        }
+    # Alt: nur FTP war fertig
+    targets = {t: default_target_status("disabled") for t in TARGETS}
+    if entry.get("uploaded_utc") or entry.get("day"):
+        targets["ftp"] = {
+            "status": "completed",
+            "attempts": 0,
+            "last_error": "",
+            "updated_utc": str(entry.get("uploaded_utc") or utc_now()),
+        }
+    return {
+        "day": str(entry.get("day") or ""),
+        "relay": str(entry.get("relay") or ""),
+        "targets": targets,
+    }
+
+
+def ensure_entry_targets(
+    entry: dict[str, Any], enabled: list[str]
+) -> dict[str, Any]:
+    """Für aktivierte Ziele pending setzen, deaktivierte als disabled markieren."""
+    entry = migrate_recording_entry(entry)
+    for t in TARGETS:
+        st = entry["targets"].setdefault(t, default_target_status("pending"))
+        if t not in enabled:
+            st["status"] = "disabled"
+            st["last_error"] = ""
+        elif st.get("status") == "disabled":
+            st["status"] = "pending"
+            st["updated_utc"] = ""
+    return entry
+
+
+def target_done(entry: dict[str, Any], name: str) -> bool:
+    entry = migrate_recording_entry(entry)
+    return (entry["targets"].get(name) or {}).get("status") == "completed"
+
+
+def all_required_done(entry: dict[str, Any], enabled: list[str], storage: dict[str, Any]) -> bool:
+    """True, wenn alle Pflichtziele erledigt (NAS optional ignorierbar nach FTP)."""
+    entry = migrate_recording_entry(entry)
+    ignore_nas = bool(storage.get("ignore_nas_if_ftp_ok")) and target_done(entry, "ftp")
+    for t in enabled:
+        if t == "nas" and ignore_nas:
+            continue
+        if not target_done(entry, t):
+            return False
+    return True
+
+
+def mark_target(
+    entry: dict[str, Any],
+    name: str,
+    *,
+    status: str,
+    error: str = "",
+    bump_attempt: bool = False,
+) -> dict[str, Any]:
+    entry = migrate_recording_entry(entry)
+    t = entry["targets"].setdefault(name, default_target_status())
+    if bump_attempt:
+        t["attempts"] = int(t.get("attempts") or 0) + 1
+    t["status"] = status
+    t["last_error"] = error[:500] if error else ""
+    t["updated_utc"] = utc_now()
+    return entry
+
+
+def needs_delivery(entry: Optional[dict[str, Any]], name: str, enabled: list[str]) -> bool:
+    if name not in enabled:
+        return False
+    if entry is None:
+        return True
+    entry = migrate_recording_entry(entry)
+    st = (entry["targets"].get(name) or {}).get("status")
+    return st in ("pending", "error", "", None)

@@ -1,0 +1,77 @@
+{% extends "base.html" %}
+{% block title %}Sicherung · WebSDR{% endblock %}
+{% block body %}
+<div class="card">
+  <h2>Config exportieren</h2>
+  <p class="muted">
+    Bundle mit Software-/Format-Version und Zeitstempel. Standard ohne Kennwörter.
+    Netzwerk (IP) ist nicht enthalten – bleibt in NetworkManager.
+  </p>
+  <div class="actions">
+    <a class="btn" href="{{ url_for('backup_export', secrets=0) }}">Export ohne Kennwörter</a>
+    <a class="btn danger" href="{{ url_for('backup_export', secrets=1) }}"
+       onclick="return confirm('Achtung: Datei enthält FTP-/NAS-Passwörter im Klartext. Sicher speichern!');">
+      Export vollständig (mit Warnung)
+    </a>
+  </div>
+</div>
+
+<div class="card">
+  <h2>Config importieren</h2>
+  <p class="muted">
+    Vorher automatisches Backup. Bei Fehler bleibt der alte Stand.
+    Max. {{ max_kb }} KB. Relais werden standardmäßig nur ergänzt, nicht still gelöscht.
+  </p>
+  <form method="post" enctype="multipart/form-data">
+    <input type="hidden" name="section" value="import">
+    <label for="bundle">JSON-Datei</label>
+    <input id="bundle" name="bundle" type="file" accept="application/json,.json" required>
+    <label class="row-check">
+      <input type="checkbox" name="confirm_network" value="1" required>
+      Ich bestätige: Netzwerk-Einstellungen werden <strong>nicht</strong> importiert
+    </label>
+    <label class="row-check">
+      <input type="checkbox" name="import_secrets" value="1">
+      Kennwörter aus Bundle übernehmen (nur bei vollständigem Export)
+    </label>
+    <label class="row-check">
+      <input type="checkbox" name="import_auth" value="1">
+      Web-Login (Auth) aus Bundle übernehmen
+    </label>
+    <label class="row-check">
+      <input type="checkbox" name="replace_relays" value="1">
+      Relais-Liste exakt ersetzen (fehlende Relais werden entfernt)
+    </label>
+    <div class="actions">
+      <button class="btn" type="submit" name="action" value="import">Importieren</button>
+    </div>
+  </form>
+</div>
+
+<div class="card">
+  <h2>Factory-Reset (nur Config)</h2>
+  <p class="muted">
+    Setzt config.json auf die Vorlage zurück, leert FTP/NAS-Zugangsdaten, setzt Login auf Admin/Admin
+    (Passwortwechsel erzwungen). <strong>Löscht keine MP3s, keinen Index, keine Logs.</strong>
+  </p>
+  <form method="post" onsubmit="return confirm('Wirklich nur die Config zurücksetzen? Aufnahmen bleiben.');">
+    <input type="hidden" name="section" value="factory">
+    <label for="confirm_phrase">Zur Bestätigung <code>RESET</code> eingeben</label>
+    <input id="confirm_phrase" name="confirm_phrase" type="text" autocomplete="off" required>
+    <div class="actions">
+      <button class="btn danger" type="submit" name="action" value="factory">Factory-Reset ausführen</button>
+    </div>
+  </form>
+</div>
+
+{% if last_backups %}
+<div class="card">
+  <h2>Letzte Backups auf dem Pi</h2>
+  <ul class="muted">
+    {% for b in last_backups %}
+    <li><code>{{ b }}</code></li>
+    {% endfor %}
+  </ul>
+</div>
+{% endif %}
+{% endblock %}

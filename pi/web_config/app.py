@@ -1,0 +1,1373 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+Lokale Konfigurations-Webseite (nur LAN).
+
+Start:
+  cd ~/websdr/bin/web_config
+  ../../venv/bin/python app.py
+
+Oder systemd: websdr-web.service
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import urllib.error
+import urllib.request
+from copy import deepcopy
+from functools import wraps
+from pathlib import Path
+
+from flask import (
+    Flask,
+    Response,
+    abort,
+    flash,
+    jsonify,
+    redirect,
+    render_template,
+    request,
+    send_file,
+    session,
+    url_for,
+)
+
+# Bin-Verzeichnis (config_loader, json_index, …)
+BIN_DIR = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(BIN_DIR))
+
+from app_log import (  # noqa: E402
+    configure_logging,
+    get_logger,
+    log_disk_usage,
+    read_log_tail,
+)
+from auth_store import (  # noqa: E402
+    change_credentials,
+    load_auth,
+    must_change_password,
+    verify_login,
+)
+from config_loader import DEFAULT_INPUT_SHIFT_HZ, load_config, save_config  # noqa: E402
+from ftp_creds import (  # noqa: E402
+    load_cred,
+    merge_from_form,
+    public_view,
+    save_cred,
+    test_connection,
+)
+from sdr_device import (  # noqa: E402
+    hardware_freq_hz,
+    list_rtl_devices,
+    validate_center_with_offset,
+)
+from storage_nas import (  # noqa: E402
+    load_nas_cred,
+    merge_nas_form,
+    public_nas_view,
+    save_nas_cred,
+    test_nas,
+)
+from sd_guard import (  # noqa: E402
+    evaluate,
+    free_space_gb,
+    get_sd_guard_cfg,
+    read_status as read_sd_status,
+)
+from config_bundle import (  # noqa: E402
+    MAX_IMPORT_BYTES,
+    apply_import,
+    build_export,
+    export_filename,
+    factory_reset,
+    parse_upload,
+)
+from dashboard_info import build_dashboard  # noqa: E402
+from network_nm import (  # noqa: E402
+    apply_settings as net_apply,
+    confirm_network,
+    device_detail,
+    list_devices,
+    nm_available,
+    pending_info,
+)
+from time_ctl import (  # noqa: E402
+    set_ntp,
+    set_ntp_servers,
+    set_timezone,
+    time_status,
+)
+from player_sources import get_player_cfg  # noqa: E402
+from services_ctl import (  # noqa: E402
+    all_statuses,
+    clear_restart_needed,
+    control as service_control,
+    mark_restart_needed,
+    restart_needed,
+    service_status,
+)
+from storage_browser import (  # noqa: E402
+    check_csrf,
+    delete_path,
+    download_file,
+    ensure_csrf,
+    explorer_root,
+    list_dir,
+)
+from storage_targets import any_target_enabled, get_storage  # noqa: E402
+from storage_usb import (  # noqa: E402
+    ensure_mounted as usb_ensure_mounted,
+    format_exfat,
+    install_fstab,
+    status_for_config,
+    test_usb,
+    unmount_usb,
+)
+from player_routes import player_bp  # noqa: E402
+from power_ctl import schedule_poweroff  # noqa: E402
+
+app = Flask(__name__)
+app.secret_key = os.environ.get(
+    "WEBSDR_WEB_SECRET",
+    "websdr-local-dev-change-me",
+)
+app.config.update(
+    SESSION_COOKIE_HTTPONLY=True,
+    SESSION_COOKIE_SAMESITE="Lax",
+)
+
+CONFIG_PATH = Path(
+    os.environ.get("WEBSDR_CONFIG", str(Path.home() / "websdr" / "config.json"))
+)
+SERVICE_NAME = "websdr-multi-rx"
+LIVE_HUB = os.environ.get("WEBSDR_LIVE_HUB", "http://127.0.0.1:8090")
+LIVE_STATUS_FILE = Path.home() / "websdr" / "live_status.json"
+app.config["WEBSDR_CONFIG"] = str(CONFIG_PATH)
+app.config["PLAYER_SITE_DIR"] = str(Path.home() / "websdr" / "site")
+app.register_blueprint(player_bp)
+
+
+def _cfg():
+    return load_config(CONFIG_PATH)
+
+
+def login_required(view):
+    @wraps(view)
+    def wrapped(*args, **kwargs):
+        if not session.get("user"):
+            return redirect(url_for("login"))
+        if must_change_password() and request.endpoint not in (
+            "change_password",
+            "logout",
+            "static",
+        ):
+            return redirect(url_for("change_password"))
+        return view(*args, **kwargs)
+
+    return wrapped
+
+
+def _restart_multi_rx() -> tuple[bool, str]:
+    ok, msg = service_control("multi-rx", "restart")
+    if ok:
+        clear_restart_needed()
+    return ok, msg
+
+
+def _service_active() -> str:
+    st = service_status("multi-rx")
+    return str(st.get("active") or "unbekannt")
+
+
+def _parse_notch(text: str) -> list:
+    out = []
+    for part in (text or "").replace(";", ",").split(","):
+        part = part.strip()
+        if not part:
+            continue
+        out.append(float(part))
+    return out
+
+
+def _defaults_relay(cfg) -> dict:
+    d = cfg.defaults
+    return {
+        "id": "",
+        "name": "",
+        "enabled": True,
+        "frequency_hz": 145_700_000.0,
+        "record": True,
+        "comment": "",
+        "squelch": deepcopy(d.get("squelch", {})),
+        "filter": deepcopy(d.get("filter", {})),
+        "input_enabled": False,
+        "input_shift_hz": float(DEFAULT_INPUT_SHIFT_HZ),
+    }
+
+
+def _relay_view(entry: dict, defaults: dict) -> dict:
+    sq = {**defaults.get("squelch", {}), **(entry.get("squelch") or {})}
+    filt = {**defaults.get("filter", {}), **(entry.get("filter") or {})}
+    inp = entry.get("input") or {}
+    return {
+        "id": entry.get("id", ""),
+        "name": entry.get("name", ""),
+        "enabled": bool(entry.get("enabled", True)),
+        "frequency_hz": float(entry.get("frequency_hz", 0)),
+        "record": bool(entry.get("record", True)),
+        "comment": entry.get("comment", ""),
+        "squelch": sq,
+        "filter": filt,
+        "input_enabled": bool(inp.get("enabled", False)),
+        "input_shift_hz": float(inp.get("shift_hz", DEFAULT_INPUT_SHIFT_HZ)),
+    }
+
+
+@app.route("/login", methods=["GET", "POST"])
+def login():
+    if request.method == "POST":
+        user = request.form.get("username", "")
+        pw = request.form.get("password", "")
+        if verify_login(user, pw):
+            session["user"] = user
+            flash("Angemeldet.", "ok")
+            if must_change_password():
+                return redirect(url_for("change_password"))
+            return redirect(url_for("dashboard"))
+        flash("Login fehlgeschlagen.", "err")
+    return render_template("login.html")
+
+
+@app.route("/logout")
+def logout():
+    session.clear()
+    flash("Abgemeldet.", "ok")
+    return redirect(url_for("login"))
+
+
+@app.route("/change-password", methods=["GET", "POST"])
+@login_required
+def change_password():
+    force = must_change_password()
+    auth = load_auth()
+    if request.method == "POST":
+        user = request.form.get("username", "").strip()
+        pw = request.form.get("password", "")
+        pw2 = request.form.get("password2", "")
+        if len(pw) < 6:
+            flash("Passwort mindestens 6 Zeichen.", "err")
+        elif pw != pw2:
+            flash("Passwörter stimmen nicht überein.", "err")
+        else:
+            change_credentials(user, pw)
+            session["user"] = user
+            flash("Zugangsdaten gespeichert.", "ok")
+            return redirect(url_for("dashboard"))
+    return render_template(
+        "change_password.html",
+        force=force,
+        username=auth.get("username", "Admin"),
+    )
+
+
+@app.route("/")
+@login_required
+def dashboard():
+    cfg = _cfg()
+    status = build_dashboard(cfg, heavy=True)
+    relays = [_relay_view(e, cfg.defaults) for e in cfg.raw.get("relays", [])]
+    live_channels = [
+        {"id": c.id, "name": c.name, "frequency_hz": c.frequency_hz, "kind": c.kind}
+        for c in cfg.channels
+    ]
+    return render_template(
+        "dashboard.html", status=status, relays=relays, live_channels=live_channels
+    )
+
+
+@app.route("/api/dashboard")
+@login_required
+def api_dashboard():
+    heavy = request.args.get("heavy", "0") in ("1", "true", "yes")
+    data = build_dashboard(_cfg(), heavy=heavy)
+    return Response(
+        json.dumps(data, ensure_ascii=False),
+        mimetype="application/json; charset=utf-8",
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@app.route("/sdr", methods=["GET", "POST"])
+@login_required
+def sdr_settings():
+    cfg = _cfg()
+    if request.method == "POST":
+        raw = deepcopy(cfg.raw)
+        sdr = raw.setdefault("sdr", {})
+        audio = raw.setdefault("audio", {})
+        sdr["driver"] = (request.form.get("driver") or "rtl-sdr").strip().lower()
+        pick = (request.form.get("device_pick") or "").strip()
+        if "|" in pick:
+            idx_s, ser = pick.split("|", 1)
+            try:
+                sdr["device_index"] = int(idx_s)
+            except ValueError:
+                sdr["device_index"] = 0
+            sdr["serial"] = ser.strip()
+        else:
+            # unverändert lassen, wenn nichts gewählt
+            sdr.setdefault("device_index", 0)
+            sdr.setdefault("serial", "")
+        try:
+            sdr["hardware_offset_hz"] = float(request.form.get("hardware_offset_khz") or 0) * 1e3
+        except ValueError:
+            sdr["hardware_offset_hz"] = 0.0
+        sdr["ppm"] = int(float(request.form.get("ppm") or 0))
+        sdr["gain_db"] = float(request.form.get("gain_db") or 40.2)
+        rate = (request.form.get("sample_rate_hz") or "auto").strip().lower()
+        sdr["sample_rate_hz"] = "auto" if rate == "auto" else int(float(rate))
+        sdr["center_freq_mode"] = request.form.get("center_freq_mode") or "auto"
+        sdr["block_ms"] = int(float(request.form.get("block_ms") or 100))
+        mhz = request.form.get("center_freq_mhz") or ""
+        if mhz.strip():
+            sdr["center_freq_hz"] = int(float(mhz) * 1e6)
+        else:
+            sdr["center_freq_hz"] = None
+        audio["sample_rate_hz"] = int(float(request.form.get("audio_sample_rate_hz") or 16000))
+        audio["mp3_bitrate_kbps"] = int(float(request.form.get("mp3_bitrate_kbps") or 64))
+        cfg.raw = raw
+        save_config(cfg, CONFIG_PATH)
+        get_logger("WEB").info(
+            "SDR gespeichert: driver=%s serial=%s offset_hz=%s ppm=%s",
+            sdr.get("driver"),
+            sdr.get("serial"),
+            sdr.get("hardware_offset_hz"),
+            sdr.get("ppm"),
+        )
+        flash("SDR-Einstellungen gespeichert.", "ok")
+        if request.form.get("action") == "save_restart":
+            ok, msg = _restart_multi_rx()
+            flash(msg, "ok" if ok else "err")
+        else:
+            mark_restart_needed("SDR-Einstellungen geändert")
+        return redirect(url_for("sdr_settings"))
+
+    devices = list_rtl_devices()
+    try:
+        center = cfg.center_freq_hz()
+    except ValueError:
+        center = 0.0
+    hw_off = float(cfg.sdr.get("hardware_offset_hz") or 0)
+    hw_lo_mhz = hardware_freq_hz(center, hw_off) / 1e6 if center else None
+    bw_warn = []
+    if cfg.enabled_relays:
+        bw_warn = cfg.validate_bandwidth()
+        bw_warn += validate_center_with_offset(
+            center,
+            hw_off,
+            cfg.sample_rate_hz,
+            [c.frequency_hz for c in cfg.channels],
+        )
+    # Defaults für ältere Configs
+    sdr_view = dict(cfg.sdr)
+    sdr_view.setdefault("driver", "rtl-sdr")
+    sdr_view.setdefault("device_index", 0)
+    sdr_view.setdefault("serial", "")
+    sdr_view.setdefault("hardware_offset_hz", 0)
+    return render_template(
+        "sdr.html",
+        sdr=sdr_view,
+        audio=cfg.audio,
+        devices=devices,
+        hw_lo_mhz=hw_lo_mhz,
+        bandwidth_warnings=bw_warn,
+    )
+
+
+@app.route("/relays")
+@login_required
+def relays():
+    cfg = _cfg()
+    items = [_relay_view(e, cfg.defaults) for e in cfg.raw.get("relays", [])]
+    return render_template("relays.html", relays=items)
+
+
+@app.route("/relays/new", methods=["GET", "POST"])
+@login_required
+def relay_new():
+    cfg = _cfg()
+    blank = _defaults_relay(cfg)
+    if request.method == "POST":
+        return _save_relay(cfg, None, is_new=True)
+    return render_template("relay_edit.html", relay=blank, is_new=True)
+
+
+@app.route("/relays/<relay_id>", methods=["GET", "POST"])
+@login_required
+def relay_edit(relay_id: str):
+    cfg = _cfg()
+    entries = cfg.raw.get("relays", [])
+    entry = next((e for e in entries if e.get("id") == relay_id), None)
+    if entry is None:
+        flash("Relais nicht gefunden.", "err")
+        return redirect(url_for("relays"))
+    if request.method == "POST":
+        return _save_relay(cfg, relay_id, is_new=False)
+    return render_template(
+        "relay_edit.html",
+        relay=_relay_view(entry, cfg.defaults),
+        is_new=False,
+    )
+
+
+def _save_relay(cfg, relay_id: str | None, is_new: bool):
+    action = request.form.get("action", "save")
+    raw = deepcopy(cfg.raw)
+    relays = raw.setdefault("relays", [])
+    defaults = raw.get("defaults", {})
+
+    if action == "delete" and relay_id:
+        raw["relays"] = [e for e in relays if e.get("id") != relay_id]
+        raw["_allow_relay_delete"] = True  # bewusste Löschung in der UI
+        cfg.raw = raw
+        save_config(cfg, CONFIG_PATH)
+        flash("Relais gelöscht.", "ok")
+        _queue_online_purge([relay_id, f"{relay_id}-in"])
+        _rebuild_index_quiet()
+        ok, msg = _restart_multi_rx()
+        flash(msg, "ok" if ok else "warn")
+        return redirect(url_for("relays"))
+
+    # Kennung wird Ordnername auf dem Webserver: klein, nur a-z 0-9 - _
+    new_id = re.sub(r"[^a-z0-9_-]", "", (request.form.get("id") or "").strip().lower())
+    if not new_id:
+        flash("ID fehlt (erlaubt: a-z, 0-9, - und _).", "err")
+        return redirect(url_for("relays"))
+
+    if is_new and any(e.get("id") == new_id for e in relays):
+        flash("ID existiert bereits.", "err")
+        return redirect(url_for("relay_new"))
+
+    mhz = float(request.form.get("frequency_mhz") or 0)
+    entry = {
+        "id": new_id if is_new else relay_id,
+        "name": request.form.get("name") or new_id,
+        "enabled": "enabled" in request.form,
+        "frequency_hz": int(mhz * 1e6),
+        "record": "record" in request.form,
+        "comment": request.form.get("comment") or "",
+        "squelch": {
+            "threshold": float(request.form.get("squelch_threshold") or 0),
+            "open_ratio": float(request.form.get("squelch_open_ratio") or 0.96),
+            "close_ratio": float(
+                (defaults.get("squelch") or {}).get("close_ratio", 0.985)
+            ),
+            "hang_s": float(request.form.get("squelch_hang_s") or 5),
+            "tail_s": float(request.form.get("squelch_tail_s") or 2),
+            "prebuffer_s": float(request.form.get("squelch_prebuffer_s") or 0.5),
+            "calibrate_s": float((defaults.get("squelch") or {}).get("calibrate_s", 4)),
+        },
+        "filter": {
+            "notch_hz": _parse_notch(request.form.get("filter_notch_hz", "")),
+            "highpass_hz": int(float(request.form.get("filter_highpass_hz") or 300)),
+            "lowpass_hz": int(float(request.form.get("filter_lowpass_hz") or 3200)),
+        },
+        "input": {
+            "enabled": "input_enabled" in request.form,
+            "shift_hz": int(
+                float(request.form.get("input_shift_khz") or DEFAULT_INPUT_SHIFT_HZ / 1e3) * 1e3
+            ),
+        },
+    }
+
+    prev = next((e for e in relays if e.get("id") == (relay_id if not is_new else None)), None)
+    if is_new:
+        relays.append(entry)
+    else:
+        for i, e in enumerate(relays):
+            if e.get("id") == relay_id:
+                prev = e
+                relays[i] = entry
+                break
+
+    cfg.raw = raw
+    save_config(cfg, CONFIG_PATH)
+    flash("Relais gespeichert.", "ok")
+    purged = _purge_ids_after_relay_change(prev, entry)
+    if purged:
+        _queue_online_purge(purged)
+        flash(
+            "Online (FTP) wird für deaktivierte Kanäle bereinigt – USB/NAS bleiben erhalten.",
+            "warn",
+        )
+
+    # Bandbreiten-Hinweis
+    cfg2 = load_config(CONFIG_PATH)
+    for w in cfg2.validate_bandwidth():
+        flash(w, "warn")
+
+    # Relais-Liste für die öffentliche Seite sofort aktualisieren (Upload-Dienst überträgt sie)
+    _rebuild_index_quiet()
+
+    if action == "save_restart":
+        ok, msg = _restart_multi_rx()
+        flash(msg, "ok" if ok else "err")
+    else:
+        mark_restart_needed(f"Relais „{entry['id']}“ geändert")
+        flash("Gespeichert, aber der Empfänger läuft noch mit der alten Einstellung – "
+              "„Speichern & neu starten“ übernimmt sie.", "warn")
+    return redirect(url_for("relay_edit", relay_id=entry["id"]))
+
+
+def _rebuild_index_quiet() -> None:
+    try:
+        from json_index import build_index
+
+        build_index(load_config(CONFIG_PATH))
+    except Exception as exc:  # noqa: BLE001
+        flash(f"Index konnte nicht aktualisiert werden: {exc}", "warn")
+
+
+def _purge_ids_after_relay_change(prev: dict | None, entry: dict) -> list[str]:
+    """Welche Kanal-IDs online gelöscht werden sollen (USB/NAS unberührt)."""
+    if not prev:
+        return []
+    rid = str(entry.get("id") or prev.get("id") or "")
+    if not rid:
+        return []
+    prev_on = bool(prev.get("enabled", True))
+    now_on = bool(entry.get("enabled", True))
+    prev_in = bool((prev.get("input") or {}).get("enabled", False))
+    now_in = bool((entry.get("input") or {}).get("enabled", False))
+    out: list[str] = []
+    if prev_on and not now_on:
+        # Relais aus → Ausgabe und Eingabe online weg
+        out.extend([rid, f"{rid}-in"])
+    elif prev_in and not now_in:
+        # Nur Eingabe aus
+        out.append(f"{rid}-in")
+    seen: list[str] = []
+    for x in out:
+        if x and x not in seen:
+            seen.append(x)
+    return seen
+
+
+def _queue_online_purge(channel_ids: list[str]) -> None:
+    try:
+        from ftp_upload import queue_ftp_purge
+
+        queued = queue_ftp_purge(channel_ids)
+        if queued:
+            get_logger("WEB").warning("FTP-Purge vorgemerkt: %s", ", ".join(queued))
+    except Exception as exc:  # noqa: BLE001
+        flash(f"Online-Löschung konnte nicht vorgemerkt werden: {exc}", "warn")
+
+
+@app.route("/account", methods=["GET", "POST"])
+@login_required
+def account():
+    auth = load_auth()
+    cfg = _cfg()
+    if request.method == "POST":
+        section = request.form.get("section") or "password"
+        if section == "callsign":
+            raw = deepcopy(cfg.raw)
+            call = (request.form.get("station_callsign") or "").strip().upper()
+            call = re.sub(r"[^A-Z0-9/-]", "", call)[:16]
+            raw["station_callsign"] = call
+            cfg.raw = raw
+            save_config(cfg, CONFIG_PATH)
+            try:
+                from json_index import build_index
+
+                build_index(cfg)
+            except Exception:
+                pass
+            try:
+                from ftp_upload import queue_site_resync
+
+                queue_site_resync(full=False)
+            except Exception:
+                pass
+            flash(
+                "Rufzeichen gespeichert"
+                + (f": {call}" if call else " (Anzeige nur WebSDR)."),
+                "ok",
+            )
+            return redirect(url_for("account"))
+
+        user = request.form.get("username", "").strip()
+        pw = request.form.get("password", "")
+        pw2 = request.form.get("password2", "")
+        if not pw:
+            flash("Passwort leer – nichts geändert.", "warn")
+        elif len(pw) < 6:
+            flash("Passwort mindestens 6 Zeichen.", "err")
+        elif pw != pw2:
+            flash("Passwörter stimmen nicht überein.", "err")
+        else:
+            change_credentials(user, pw)
+            session["user"] = user
+            flash("Konto aktualisiert.", "ok")
+            return redirect(url_for("account"))
+    return render_template(
+        "account.html",
+        username=auth.get("username", "Admin"),
+        station_callsign=str((cfg.raw or {}).get("station_callsign") or ""),
+    )
+
+
+@app.route("/restart-service", methods=["POST"])
+@login_required
+def restart_service():
+    ok, msg = _restart_multi_rx()
+    flash(msg, "ok" if ok else "err")
+    return redirect(url_for("dashboard"))
+
+
+@app.route("/poweroff", methods=["POST"])
+@login_required
+def poweroff():
+    if not check_csrf(session, request.form.get("csrf")):
+        flash("Ungültige Anfrage (CSRF). Bitte Seite neu laden.", "err")
+        return redirect(url_for("dashboard"))
+    ok, msg = schedule_poweroff(delay_s=1.2)
+    get_logger("WEB").warning("Poweroff angefordert von %s: %s", session.get("user"), msg)
+    flash(msg, "ok" if ok else "err")
+    return redirect(url_for("dashboard"))
+
+
+@app.context_processor
+def _inject_csrf():
+    if session.get("user"):
+        return {"csrf_token": ensure_csrf(session)}
+    return {}
+
+
+@app.route("/backup", methods=["GET", "POST"])
+@login_required
+def backup_page():
+    log = get_logger("WEB")
+    if request.method == "POST":
+        section = request.form.get("section") or ""
+        if section == "import" or request.form.get("action") == "import":
+            f = request.files.get("bundle")
+            if not f or not f.filename:
+                flash("Keine Datei gewählt.", "err")
+                return redirect(url_for("backup_page"))
+            raw = f.read(MAX_IMPORT_BYTES + 1)
+            bundle, msg = parse_upload(raw)
+            if bundle is None:
+                flash(msg, "err")
+                return redirect(url_for("backup_page"))
+            ok, msg = apply_import(
+                bundle,
+                import_secrets="import_secrets" in request.form,
+                import_auth="import_auth" in request.form,
+                replace_relays="replace_relays" in request.form,
+                confirm_network_note="confirm_network" in request.form,
+            )
+            flash(msg, "ok" if ok else "err")
+            log.info("Config-Import: %s", msg)
+            if ok:
+                mark_restart_needed("Config importiert")
+            return redirect(url_for("backup_page"))
+        if section == "factory" or request.form.get("action") == "factory":
+            ok, msg = factory_reset(confirm_phrase=request.form.get("confirm_phrase") or "")
+            flash(msg, "ok" if ok else "err")
+            log.info("Factory-Reset: %s", msg)
+            if ok:
+                mark_restart_needed("Factory-Reset")
+                session.clear()
+                flash(msg + " Bitte neu anmelden (Admin/Admin).", "warn")
+                return redirect(url_for("login"))
+            return redirect(url_for("backup_page"))
+
+    bak_dir = Path.home() / "websdr" / "config_backups"
+    last = []
+    if bak_dir.is_dir():
+        items = sorted(bak_dir.iterdir(), key=lambda p: p.stat().st_mtime, reverse=True)
+        for p in items[:12]:
+            last.append(p.name)
+    return render_template(
+        "backup.html",
+        max_kb=MAX_IMPORT_BYTES // 1000,
+        last_backups=last,
+    )
+
+
+@app.route("/backup/export")
+@login_required
+def backup_export():
+    secrets = request.args.get("secrets") in ("1", "true", "yes")
+    bundle = build_export(includes_secrets=secrets, include_auth=secrets)
+    body = json.dumps(bundle, indent=2, ensure_ascii=False) + "\n"
+    name = export_filename(includes_secrets=secrets)
+    return Response(
+        body,
+        mimetype="application/json; charset=utf-8",
+        headers={
+            "Content-Disposition": f'attachment; filename="{name}"',
+            "Cache-Control": "no-store",
+        },
+    )
+
+
+@app.route("/services", methods=["GET", "POST"])
+@login_required
+def services_page():
+    if request.method == "POST":
+        key = (request.form.get("key") or "").strip()
+        action = (request.form.get("action") or "").strip()
+        ok, msg = service_control(key, action)
+        flash(msg, "ok" if ok else "err")
+        get_logger("WEB").info("Dienst %s %s → %s", key, action, "ok" if ok else msg)
+        return redirect(url_for("services_page"))
+    return render_template(
+        "services.html",
+        services=all_statuses(),
+        restart_needed=restart_needed(),
+    )
+
+
+@app.route("/network", methods=["GET", "POST"])
+@login_required
+def network_page():
+    log = get_logger("WEB")
+    if not nm_available():
+        flash("NetworkManager ist nicht aktiv – Netzwerk-UI nicht verfügbar.", "err")
+        return render_template(
+            "network.html", devices=[], detail=None, pending=None
+        )
+
+    if request.method == "POST":
+        action = (request.form.get("action") or "").strip()
+        if action == "confirm":
+            ok, msg = confirm_network()
+            flash(msg, "ok" if ok else "err")
+            log.info("Netz-Bestätigung: %s", msg)
+            return redirect(url_for("network_page"))
+        if action == "apply":
+            device = (request.form.get("device") or "").strip()
+            method = (request.form.get("method") or "auto").strip()
+            ok, msg = net_apply(
+                device=device,
+                method=method,
+                address=request.form.get("address") or "",
+                prefix=request.form.get("prefix") or "24",
+                gateway=request.form.get("gateway") or "",
+                dns=request.form.get("dns") or "",
+            )
+            flash(msg, "ok" if ok else "err")
+            log.info("Netz-Apply %s %s: %s", device, method, msg)
+            return redirect(url_for("network_page", device=device))
+
+    devices = list_devices()
+    device = (request.args.get("device") or "").strip()
+    if not device and devices:
+        device = devices[0]["device"]
+    detail = device_detail(device) if device else None
+    return render_template(
+        "network.html",
+        devices=devices,
+        detail=detail,
+        pending=pending_info(),
+    )
+
+
+@app.route("/time", methods=["GET", "POST"])
+@login_required
+def time_page():
+    log = get_logger("WEB")
+    if request.method == "POST":
+        action = (request.form.get("action") or "").strip()
+        if action == "timezone":
+            ok, msg = set_timezone(request.form.get("timezone") or "")
+            flash(msg, "ok" if ok else "err")
+            log.info("Zeitzone: %s", msg)
+        elif action == "ntp":
+            enabled = "ntp_enabled" in request.form
+            ok1, msg1 = set_ntp(enabled)
+            ok2, msg2 = set_ntp_servers(request.form.get("ntp_servers") or "")
+            if ok1 and ok2:
+                flash(f"{msg1}; {msg2}", "ok")
+            else:
+                flash("; ".join(m for m in (msg1, msg2) if m), "err")
+            log.info("NTP: enabled=%s %s / %s", enabled, msg1, msg2)
+        return redirect(url_for("time_page"))
+    return render_template("time.html", status=time_status())
+
+
+def _wants_ajax() -> bool:
+    if request.headers.get("X-Requested-With") == "XMLHttpRequest":
+        return True
+    accept = request.headers.get("Accept") or ""
+    return "application/json" in accept and "text/html" not in accept
+
+
+@app.route("/explorer/<target>")
+@login_required
+def storage_explorer(target: str):
+    """Dateiexplorer für USB/NAS – nur Login, nur Zielordner."""
+    target = (target or "").strip().lower()
+    csrf = ensure_csrf(session)
+    root, err = explorer_root(_cfg(), target)
+    listing = None
+    error = err
+    if root is not None:
+        rel = (request.args.get("path") or "").strip()
+        listing, lerr = list_dir(root, rel)
+        if lerr:
+            error = lerr
+            listing = None
+    return render_template(
+        "explorer.html",
+        target=target,
+        listing=listing,
+        error=error,
+        csrf=csrf,
+    )
+
+
+@app.route("/explorer/<target>/download")
+@login_required
+def storage_explorer_download(target: str):
+    target = (target or "").strip().lower()
+    root, err = explorer_root(_cfg(), target)
+    if root is None:
+        abort(404, description=err or "Nicht verfügbar")
+    path, derr = download_file(root, request.args.get("path") or "")
+    if path is None:
+        abort(404, description=derr or "Datei nicht gefunden")
+    get_logger("WEB").info("Explorer-Download %s: %s", target, path.name)
+    return send_file(
+        path,
+        as_attachment=True,
+        download_name=path.name,
+        max_age=0,
+    )
+
+
+@app.route("/explorer/<target>/delete", methods=["POST"])
+@login_required
+def storage_explorer_delete(target: str):
+    target = (target or "").strip().lower()
+    if not check_csrf(session, request.form.get("csrf")):
+        flash("Sicherheits-Token ungültig – Seite neu laden.", "err")
+        return redirect(url_for("storage_explorer", target=target))
+    root, err = explorer_root(_cfg(), target)
+    if root is None:
+        flash(err or "Ziel nicht bereit", "err")
+        return redirect(url_for("storage_explorer", target=target))
+    rel = (request.form.get("path") or "").strip()
+    recursive = (request.form.get("recursive") or "") in ("1", "true", "yes")
+    ok, msg = delete_path(root, rel, recursive=recursive)
+    flash(msg, "ok" if ok else "err")
+    get_logger("WEB").info(
+        "Explorer-Löschen %s recursive=%s path=%s → %s",
+        target,
+        recursive,
+        rel,
+        "ok" if ok else msg,
+    )
+    # Zurück in den Elternordner
+    parent = rel.rsplit("/", 1)[0] if "/" in rel else ""
+    return redirect(url_for("storage_explorer", target=target, path=parent))
+
+
+@app.route("/storage", methods=["GET", "POST"])
+@app.route("/ftp", methods=["GET", "POST"])
+@login_required
+def ftp_settings():
+    """Speicherziele: FTP, USB, NAS."""
+    log = get_logger("WEB")
+    test_result = None
+    test_ok = False
+    ajax = request.method == "POST" and _wants_ajax()
+    messages: list[dict[str, str]] = []
+
+    def note(msg: str, cat: str = "ok") -> None:
+        messages.append({"cat": cat, "text": str(msg)})
+        if not ajax:
+            flash(msg, cat)
+
+    def page_payload() -> dict:
+        cfg_now = _cfg()
+        storage_now = get_storage(cfg_now.raw)
+        ret_now = cfg_now.raw.get("retention") or {}
+        sd_cfg_now = get_sd_guard_cfg(cfg_now.raw)
+        free_now, _ = free_space_gb(
+            cfg_now.recordings_dir if cfg_now.recordings_dir.exists() else Path.home()
+        )
+        live_now = read_sd_status() or {}
+        sd_status_now = evaluate(
+            free_now, sd_cfg_now, was_stopped=live_now.get("state") == "storage_stop"
+        )
+        usb_st = status_for_config(storage_now["usb"])
+        player_now = get_player_cfg(cfg_now.raw)
+        return {
+            "messages": messages,
+            "test_ok": test_ok,
+            "test_result": test_result,
+            "ftp": public_view(),
+            "nas": public_nas_view(),
+            "storage": storage_now,
+            "usb_status": usb_st,
+            "retention": {
+                "remote_days": int(ret_now.get("remote_days", 60)),
+                "remote_max_files": int(ret_now.get("remote_max_files", 50000)),
+            },
+            "sd": {
+                "cfg": sd_cfg_now,
+                "free_gb": free_now,
+                "status": {
+                    "state": sd_status_now.state,
+                    "message": sd_status_now.message,
+                },
+            },
+            "player": player_now,
+            "player_url": url_for("player.index"),
+        }
+
+    def finish(*, redirect_now: bool = False):
+        if ajax:
+            payload = page_payload()
+            payload["ok"] = not any(m["cat"] == "err" for m in messages)
+            return jsonify(payload)
+        if redirect_now:
+            return redirect(url_for("ftp_settings"))
+        return None
+
+    if request.method == "POST":
+        section = request.form.get("section") or "ftp"
+        action = request.form.get("action") or "save"
+        cfg = _cfg()
+        raw = deepcopy(cfg.raw)
+
+        if section == "sd_guard" or action == "save_sd":
+            sd = raw.setdefault("sd_guard", {})
+            sd["warn_gb"] = float(request.form.get("warn_gb") or 2)
+            sd["stop_gb"] = float(request.form.get("stop_gb") or 1)
+            sd["resume_gb"] = float(request.form.get("resume_gb") or 3)
+            sd["check_interval_s"] = float(request.form.get("check_interval_s") or 30)
+            raw["sd_guard"] = get_sd_guard_cfg(raw)
+            cfg.raw = raw
+            save_config(cfg, CONFIG_PATH)
+            note(
+                "SD-Kartenschutz gespeichert (wirkt im Empfangsdienst nach wenigen Prüfintervallen / Neustart).",
+                "ok",
+            )
+            log.info(
+                "SD-Wache: warn=%.1f stop=%.1f resume=%.1f interval=%.0fs",
+                raw["sd_guard"]["warn_gb"],
+                raw["sd_guard"]["stop_gb"],
+                raw["sd_guard"]["resume_gb"],
+                raw["sd_guard"]["check_interval_s"],
+            )
+            return finish(redirect_now=True)
+
+        if section == "player" or action == "save_player":
+            pl = raw.setdefault("player", {})
+            pl["enabled"] = "player_enabled" in request.form
+            pl["public_https_base"] = (
+                request.form.get("public_https_base") or ""
+            ).strip().rstrip("/")
+            pl["https_timeout_s"] = float(request.form.get("https_timeout_s") or 12)
+            raw["player"] = get_player_cfg(raw)
+            cfg.raw = raw
+            save_config(cfg, CONFIG_PATH)
+            note(
+                "Lokaler Player "
+                + ("aktiviert" if raw["player"]["enabled"] else "deaktiviert")
+                + f" – {url_for('player.index')}",
+                "ok",
+            )
+            log.info(
+                "Player: enabled=%s base=%s",
+                raw["player"]["enabled"],
+                raw["player"]["public_https_base"],
+            )
+            return finish(redirect_now=True)
+
+        if section == "targets" or action == "save_targets":
+            prev_storage = get_storage(raw)
+            was_ftp = bool((prev_storage.get("ftp") or {}).get("enabled"))
+            storage = get_storage(raw)
+            storage["ftp"]["enabled"] = "ftp_enabled" in request.form
+            storage["usb"]["enabled"] = "usb_enabled" in request.form
+            storage["nas"]["enabled"] = "nas_enabled" in request.form
+            storage["ignore_nas_if_ftp_ok"] = "ignore_nas_if_ftp_ok" in request.form
+            raw["storage"] = storage
+            raw.setdefault("upload", {})["enabled"] = storage["ftp"]["enabled"]
+            if not any_target_enabled(storage):
+                note("Mindestens ein Speicherziel muss aktiv sein.", "err")
+            else:
+                cfg.raw = raw
+                save_config(cfg, CONFIG_PATH)
+                note("Speicherziele gespeichert.", "ok")
+                log.info(
+                    "Speicherziele: ftp=%s usb=%s nas=%s",
+                    storage["ftp"]["enabled"],
+                    storage["usb"]["enabled"],
+                    storage["nas"]["enabled"],
+                )
+                # FTP neu/wieder an → Player-Seite vollständig online spiegeln
+                if storage["ftp"]["enabled"] and not was_ftp:
+                    try:
+                        from ftp_upload import queue_site_resync
+
+                        queue_site_resync(
+                            full=True,
+                            reason="FTP aktiviert – Seite wird hochgeladen",
+                        )
+                        note(
+                            "Player-Seite wird beim nächsten Upload-Lauf auf den Server gespiegelt.",
+                            "ok",
+                        )
+                    except Exception as exc:  # noqa: BLE001
+                        note(f"Seiten-Sync konnte nicht vorgemerkt werden: {exc}", "warn")
+            return finish(redirect_now=True)
+
+        if section == "usb" or action in (
+            "save_usb",
+            "test_usb",
+            "mount_usb",
+            "unmount_usb",
+            "format_exfat",
+            "fstab_usb",
+        ):
+            storage = get_storage(raw)
+            usb = storage["usb"]
+            usb["uuid"] = (request.form.get("uuid") or "").strip()
+            usb["mount_point"] = (request.form.get("mount_point") or "/mnt/websdr-usb").strip()
+            usb["subdir"] = (request.form.get("subdir") or "websdr").strip()
+            usb["min_free_gb"] = float(request.form.get("min_free_gb") or 10)
+            usb["target_free_gb"] = float(request.form.get("target_free_gb") or 20)
+            usb["cleanup_enabled"] = "cleanup_enabled" in request.form
+            raw["storage"] = storage
+
+            if action == "format_exfat":
+                ok, msg, new_uuid = format_exfat(
+                    usb,
+                    confirm_phrase=request.form.get("format_confirm") or "",
+                )
+                if ok and new_uuid:
+                    usb["uuid"] = new_uuid
+                    raw["storage"] = storage
+                    cfg.raw = raw
+                    save_config(cfg, CONFIG_PATH)
+                    install_fstab(usb)
+                note(msg, "ok" if ok else "err")
+                log.info("USB format exFAT: %s", msg)
+                return finish(redirect_now=True)
+
+            if action == "mount_usb":
+                cfg.raw = raw
+                save_config(cfg, CONFIG_PATH)
+                ok, msg = usb_ensure_mounted(usb)
+                note(msg, "ok" if ok else "err")
+                return finish(redirect_now=True)
+
+            if action == "unmount_usb":
+                ok, msg = unmount_usb(usb)
+                note(msg, "ok" if ok else "err")
+                return finish(redirect_now=True)
+
+            if action == "fstab_usb":
+                cfg.raw = raw
+                save_config(cfg, CONFIG_PATH)
+                ok, msg = install_fstab(usb)
+                note(msg, "ok" if ok else "err")
+                return finish(redirect_now=True)
+
+            if action == "save_usb":
+                cfg.raw = raw
+                save_config(cfg, CONFIG_PATH)
+                ok, msg = usb_ensure_mounted(usb)
+                if ok:
+                    note("USB-Einstellungen gespeichert und eingehängt.", "ok")
+                    install_fstab(usb)  # best effort
+                else:
+                    note(f"USB gespeichert, aber Mount: {msg}", "warn")
+                return finish(redirect_now=True)
+
+            if action == "test_usb":
+                ok, msg = test_usb(usb)
+                test_ok, test_result = ok, msg
+                note(msg, "ok" if ok else "err")
+                resp = finish(redirect_now=False)
+                if resp is not None:
+                    return resp
+            else:
+                return finish(redirect_now=True)
+
+        if section == "nas" or action in ("save_nas", "test_nas"):
+            storage = get_storage(raw)
+            storage["nas"]["mount_point"] = (
+                request.form.get("mount_point") or "/mnt/websdr-nas"
+            ).strip()
+            storage["nas"]["subdir"] = (request.form.get("subdir") or "websdr").strip()
+            raw["storage"] = storage
+            merged_nas = merge_nas_form(request.form)
+            if action == "save_nas":
+                if not merged_nas.get("password"):
+                    note(
+                        "Kein NAS-Kennwort gesetzt – bitte einmal eingeben (oder leer lassen wenn schon gesetzt).",
+                        "warn",
+                    )
+                save_nas_cred(merged_nas)
+                cfg.raw = raw
+                save_config(cfg, CONFIG_PATH)
+                note("NAS-Einstellungen gespeichert.", "ok")
+                return finish(redirect_now=True)
+            if action == "test_nas":
+                try:
+                    ok, msg = test_nas(storage["nas"], merged_nas)
+                except OSError as e:
+                    ok, msg = False, f"NAS-Test fehlgeschlagen: {e}"
+                test_ok, test_result = ok, msg
+                note(msg, "ok" if ok else "err")
+                resp = finish(redirect_now=False)
+                if resp is not None:
+                    return resp
+
+        if section == "ftp":
+            merged = merge_from_form(request.form)
+            saved_ok = False
+            if action in ("save", "save_test"):
+                if not merged.get("secure"):
+                    note(
+                        "Achtung: Unverschlüsseltes FTP – Kennwort geht im Klartext übers Netz.",
+                        "warn",
+                    )
+                if not merged.get("host") or not merged.get("user"):
+                    note("Host und Benutzer sind Pflicht.", "err")
+                elif not merged.get("password"):
+                    note("Kein Passwort gesetzt – bitte einmal eingeben.", "err")
+                else:
+                    save_cred(merged)
+                    ret = raw.setdefault("retention", {})
+                    ret["remote_max_files"] = int(float(request.form.get("remote_max_files") or 50000))
+                    ret["remote_days"] = int(float(request.form.get("remote_days") or 60))
+                    cfg.raw = raw
+                    save_config(cfg, CONFIG_PATH)
+                    saved_ok = True
+                    log.info(
+                        "FTP gespeichert: %s@%s:%s",
+                        merged.get("user"),
+                        merged.get("host"),
+                        merged.get("port"),
+                    )
+                    note("FTP-Einstellungen gespeichert.", "ok")
+            if action in ("test", "save_test"):
+                ok, msg = test_connection(merged)
+                test_ok, test_result = ok, msg
+                note(msg, "ok" if ok else "err")
+            if action == "save" or (action == "save_test" and test_ok):
+                return finish(redirect_now=True)
+            if ajax:
+                return finish(redirect_now=False)
+            # Legacy: Test ohne Redirect → Seite mit Ergebnis rendern
+            if action in ("test", "save_test") and not (action == "save_test" and saved_ok and test_ok):
+                pass
+
+    if ajax:
+        return finish(redirect_now=False)
+
+    cfg = _cfg()
+    storage = get_storage(cfg.raw)
+    ret = cfg.raw.get("retention") or {}
+    sd_cfg = get_sd_guard_cfg(cfg.raw)
+    free_gb, _total = free_space_gb(cfg.recordings_dir if cfg.recordings_dir.exists() else Path.home())
+    live_sd = read_sd_status() or {}
+    sd_status = evaluate(free_gb, sd_cfg, was_stopped=live_sd.get("state") == "storage_stop")
+    return render_template(
+        "ftp.html",
+        ftp=public_view(),
+        nas=public_nas_view(),
+        storage=storage,
+        usb_status=status_for_config(storage["usb"]),
+        retention={
+            "remote_days": int(ret.get("remote_days", 60)),
+            "remote_max_files": int(ret.get("remote_max_files", 50000)),
+        },
+        sd={"cfg": sd_cfg, "free_gb": free_gb, "status": sd_status},
+        player=get_player_cfg(cfg.raw),
+        test_result=test_result,
+        test_ok=test_ok,
+    )
+
+
+@app.route("/logs", methods=["GET", "POST"])
+@login_required
+def logs_view():
+    """Protokoll anzeigen und Logging-Stufe / Limits speichern."""
+    cfg = _cfg()
+    if request.method == "POST":
+        raw = deepcopy(cfg.raw)
+        lg = raw.setdefault("logging", {})
+        lg["level"] = (request.form.get("level") or "INFO").upper()
+        lg["max_file_mb"] = float(request.form.get("max_file_mb") or 5)
+        lg["max_total_mb"] = float(request.form.get("max_total_mb") or 40)
+        lg["retain_days"] = int(float(request.form.get("retain_days") or 90))
+        # Ordner nicht frei tippen lassen – bleibt unter paths.logs / Default
+        lg["dir"] = str(
+            raw.get("paths", {}).get("logs")
+            or lg.get("dir")
+            or "~/websdr/logs"
+        )
+        cfg.raw = raw
+        save_config(cfg, CONFIG_PATH)
+        configure_logging("WEB", cfg.raw, force=True)
+        get_logger("WEB").info(
+            "Logging-Einstellungen geändert: level=%s max_total=%.0fMB retain=%sd",
+            lg["level"],
+            lg["max_total_mb"],
+            lg["retain_days"],
+        )
+        flash("Logging-Einstellungen gespeichert.", "ok")
+        return redirect(url_for("logs_view"))
+
+    lg = cfg.raw.get("logging") or {}
+    level = request.args.get("level") or ""
+    component = request.args.get("component") or ""
+    try:
+        n_lines = int(request.args.get("lines") or 200)
+    except ValueError:
+        n_lines = 200
+    n_lines = max(50, min(2000, n_lines))
+    lines = read_log_tail(n_lines, level=level or None, component=component or None)
+    usage = log_disk_usage()
+    return render_template(
+        "logs.html",
+        lines=lines,
+        filter_level=level,
+        filter_component=component,
+        n_lines=n_lines,
+        logging_cfg={
+            "level": lg.get("level", "INFO"),
+            "max_file_mb": lg.get("max_file_mb", 5),
+            "max_total_mb": lg.get("max_total_mb", 40),
+            "retain_days": lg.get("retain_days", 90),
+        },
+        usage=usage,
+    )
+
+
+@app.route("/rebuild-index", methods=["POST"])
+@login_required
+def rebuild_index():
+    try:
+        from json_index import build_index
+
+        out = build_index(load_config(CONFIG_PATH))
+        flash(f"Index aktualisiert: {out}", "ok")
+    except Exception as exc:  # noqa: BLE001
+        flash(f"Index-Fehler: {exc}", "err")
+    return redirect(url_for("dashboard"))
+
+
+@app.route("/api/update/check")
+@login_required
+def api_update_check():
+    from websdr_update import check_update
+
+    return jsonify(check_update())
+
+
+@app.route("/api/update/apply", methods=["POST"])
+@login_required
+def api_update_apply():
+    if not check_csrf(session, request.form.get("csrf") or (request.json or {}).get("csrf")):
+        return jsonify({"ok": False, "error": "CSRF"}), 400
+    from websdr_update import apply_update
+
+    body = request.get_json(silent=True) or {}
+    url = body.get("asset_url") or request.form.get("asset_url")
+    ok, msg = apply_update(asset_url=url or None)
+    return jsonify({"ok": ok, "message": msg})
+
+
+@app.route("/api/live/status")
+@login_required
+def live_status():
+    """Squelch-/Pegelstatus vom Live-Hub (Fallback: Statusdatei)."""
+    try:
+        with urllib.request.urlopen(f"{LIVE_HUB}/status", timeout=1.5) as resp:
+            return Response(resp.read(), mimetype="application/json")
+    except Exception:
+        if LIVE_STATUS_FILE.is_file():
+            try:
+                data = json.loads(LIVE_STATUS_FILE.read_text(encoding="utf-8"))
+                return data
+            except Exception:
+                pass
+    return {"ok": False, "channels": {}, "error": "live hub offline"}
+
+
+@app.route("/live/<relay_id>/stream")
+@login_required
+def live_stream(relay_id: str):
+    """WAV-Stream vom Empfangsdienst (Proxy, Login erforderlich)."""
+    force = "1" if request.args.get("force") in ("1", "true", "yes") else "0"
+    url = f"{LIVE_HUB}/live/{relay_id}.wav?force={force}"
+
+    try:
+        upstream = urllib.request.urlopen(url, timeout=5)
+    except urllib.error.HTTPError as exc:
+        return Response(f"Kanal nicht verfügbar ({exc.code})", status=exc.code)
+    except Exception as exc:  # noqa: BLE001
+        return Response(
+            f"Live-Hub nicht erreichbar – läuft multi_rx? ({exc})",
+            status=503,
+        )
+
+    def generate():
+        try:
+            # 8 KiB ≈ 250 ms @ 16 kHz/16-bit – weniger Proxy-Overhead, startet trotzdem schnell
+            while True:
+                chunk = upstream.read(8192)
+                if not chunk:
+                    break
+                yield chunk
+        finally:
+            try:
+                upstream.close()
+            except Exception:
+                pass
+
+    return Response(
+        generate(),
+        mimetype="audio/wav",
+        direct_passthrough=True,
+        headers={
+            "Cache-Control": "no-cache, no-store",
+            "Pragma": "no-cache",
+            "X-Accel-Buffering": "no",
+            "Connection": "close",
+        },
+    )
+
+
+def main():
+    # sudoers-Hinweis: systemctl restart ohne Passwort (siehe sudoers-websdr)
+    try:
+        configure_logging("WEB", _cfg().raw)
+    except Exception:
+        configure_logging("WEB")
+    host = os.environ.get("WEBSDR_WEB_HOST", "0.0.0.0")
+    port = int(os.environ.get("WEBSDR_WEB_PORT", "8088"))
+    get_logger("WEB").info("Lokale Config-UI startet auf Port %s", port)
+    # threaded: Stream + Status-Poll parallel
+    app.run(host=host, port=port, debug=False, threaded=True)
+
+
+if __name__ == "__main__":
+    main()

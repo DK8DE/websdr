@@ -1,0 +1,49 @@
+# /etc/sudoers.d/websdr  (install: sudo install -m 440 sudoers-websdr /etc/sudoers.d/websdr)
+# Dienste + Mount + USB-exFAT + NetworkManager (enge Whitelist)
+
+Cmnd_Alias WEBSDR_CTL = \
+  /bin/systemctl start websdr-multi-rx, /bin/systemctl start websdr-multi-rx.service, \
+  /bin/systemctl stop websdr-multi-rx, /bin/systemctl stop websdr-multi-rx.service, \
+  /bin/systemctl restart websdr-multi-rx, /bin/systemctl restart websdr-multi-rx.service, \
+  /bin/systemctl enable websdr-multi-rx, /bin/systemctl enable websdr-multi-rx.service, \
+  /bin/systemctl disable websdr-multi-rx, /bin/systemctl disable websdr-multi-rx.service, \
+  /bin/systemctl start websdr-upload, /bin/systemctl start websdr-upload.service, \
+  /bin/systemctl stop websdr-upload, /bin/systemctl stop websdr-upload.service, \
+  /bin/systemctl restart websdr-upload, /bin/systemctl restart websdr-upload.service, \
+  /bin/systemctl enable websdr-upload, /bin/systemctl enable websdr-upload.service, \
+  /bin/systemctl disable websdr-upload, /bin/systemctl disable websdr-upload.service, \
+  /bin/systemctl start websdr-web, /bin/systemctl start websdr-web.service, \
+  /bin/systemctl stop websdr-web, /bin/systemctl stop websdr-web.service, \
+  /bin/systemctl restart websdr-web, /bin/systemctl restart websdr-web.service, \
+  /bin/systemctl enable websdr-web, /bin/systemctl enable websdr-web.service, \
+  /bin/systemctl disable websdr-web, /bin/systemctl disable websdr-web.service, \
+  /bin/systemctl start websdr-net-rollback.timer, \
+  /bin/systemctl stop websdr-net-rollback.timer, \
+  /bin/systemctl restart websdr-net-rollback.timer
+
+Cmnd_Alias WEBSDR_MOUNT = \
+  /bin/mount, /bin/umount, /usr/bin/mount, /usr/bin/umount, \
+  /bin/mkdir, /usr/bin/mkdir
+
+Cmnd_Alias WEBSDR_USB = \
+  /sbin/mkfs.exfat, /usr/sbin/mkfs.exfat, \
+  /sbin/blkid, /usr/sbin/blkid, /usr/bin/blkid, \
+  /bin/bash /home/__WEBSDR_USER__/websdr/bin/usb_fstab.sh *
+
+Cmnd_Alias WEBSDR_NM = \
+  /usr/bin/nmcli connection modify *, \
+  /usr/bin/nmcli connection up *, \
+  /usr/bin/nmcli connection down *
+
+Cmnd_Alias WEBSDR_TIME = \
+  /bin/bash /home/__WEBSDR_USER__/websdr/bin/time_cfg.sh *
+
+Cmnd_Alias WEBSDR_POWER = \
+  /bin/systemctl poweroff, \
+  /sbin/shutdown -h now, /usr/sbin/shutdown -h now, \
+  /sbin/poweroff, /usr/sbin/poweroff
+
+Cmnd_Alias WEBSDR_UPDATE = \
+  /bin/bash /home/__WEBSDR_USER__/websdr/bin/websdr_update_apply.sh
+
+__WEBSDR_USER__ ALL=(root) NOPASSWD: WEBSDR_CTL, WEBSDR_MOUNT, WEBSDR_USB, WEBSDR_NM, WEBSDR_TIME, WEBSDR_POWER, WEBSDR_UPDATE

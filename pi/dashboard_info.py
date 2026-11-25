@@ -1,0 +1,522 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+Betriebsdaten für das Config-Dashboard (AP8).
+
+light: häufig (Dienste, SD, Last, Verbindungen ohne Netzwerk-Ping)
+heavy: seltener (Aufnahme-Zählung, Queue-Scan, USB-Mount-Details)
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import socket
+import subprocess
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Optional
+
+from config_bundle import SOFTWARE_VERSION
+from player_sources import get_player_cfg
+from sd_guard import evaluate, free_space_gb, get_sd_guard_cfg, read_status as read_sd_status
+from services_ctl import all_statuses, restart_needed
+from storage_fs import is_mount_usable, target_root
+from storage_targets import (
+    TARGETS,
+    enabled_targets,
+    ensure_entry_targets,
+    get_storage,
+    migrate_recording_entry,
+)
+from storage_usb import status_for_config
+
+HOME = Path.home() / "websdr"
+STEM_DAY_RE = re.compile(r"_(\d{8})T")
+
+
+def _utc_today() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%d")
+
+
+def _run(cmd: list[str], timeout: float = 2.0) -> str:
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, check=False)
+        return (r.stdout or "").strip()
+    except (FileNotFoundError, subprocess.TimeoutExpired, OSError):
+        return ""
+
+
+def system_info() -> dict[str, Any]:
+    # CPU-Temp
+    temp_c = None
+    raw = _run(["vcgencmd", "measure_temp"])
+    m = re.search(r"([\d.]+)", raw)
+    if m:
+        temp_c = float(m.group(1))
+    else:
+        try:
+            milli = int(Path("/sys/class/thermal/thermal_zone0/temp").read_text().strip())
+            temp_c = round(milli / 1000.0, 1)
+        except (OSError, ValueError):
+            pass
+
+    # Load
+    load1 = load5 = load15 = None
+    try:
+        a, b, c = os.getloadavg()
+        load1, load5, load15 = round(a, 2), round(b, 2), round(c, 2)
+    except OSError:
+        pass
+    try:
+        cpu_count = max(1, int(os.cpu_count() or 1))
+    except (TypeError, ValueError):
+        cpu_count = 1
+
+    def _load_pct(val: Optional[float]) -> Optional[float]:
+        if val is None:
+            return None
+        return round(min(100.0, max(0.0, (float(val) / cpu_count) * 100.0)), 0)
+
+    # RAM
+    mem_total = mem_avail = None
+    try:
+        info = {}
+        for line in Path("/proc/meminfo").read_text().splitlines():
+            if ":" in line:
+                k, v = line.split(":", 1)
+                info[k] = v.strip()
+        mem_total = int(info.get("MemTotal", "0").split()[0]) // 1024  # MB
+        mem_avail = int(info.get("MemAvailable", "0").split()[0]) // 1024
+    except (OSError, ValueError):
+        pass
+    mem_used_pct = (
+        round(100 * (1 - mem_avail / mem_total), 0)
+        if mem_total and mem_avail is not None
+        else None
+    )
+    mem_free_pct = (
+        round(100 * (mem_avail / mem_total), 0)
+        if mem_total and mem_avail is not None
+        else None
+    )
+
+    # Uptime
+    uptime_s = None
+    try:
+        uptime_s = int(float(Path("/proc/uptime").read_text().split()[0]))
+    except (OSError, ValueError, IndexError):
+        pass
+
+    # IP (erste nicht-lo IPv4)
+    ips: list[str] = []
+    try:
+        out = _run(["hostname", "-I"])
+        ips = [x for x in out.split() if "." in x][:3]
+    except Exception:
+        pass
+
+    # OS
+    os_pretty = ""
+    try:
+        for line in Path("/etc/os-release").read_text().splitlines():
+            if line.startswith("PRETTY_NAME="):
+                os_pretty = line.split("=", 1)[1].strip().strip('"')
+                break
+    except OSError:
+        pass
+    hostname = socket.gethostname()
+
+    # Throttle / Undervoltage (vcgencmd get_throttled Bitmaske)
+    # https://www.raspberrypi.com/documentation/computers/os.html#get_throttled
+    throttled_raw = _run(["vcgencmd", "get_throttled"])
+    throttled_hex = None
+    undervoltage = False
+    throttled_now = False
+    throttle_ok = True
+    throttle_label = "OK"
+    throttle_detail = "Netzteil OK"
+    throttle_flags: list[str] = []
+    m = re.search(r"0x([0-9a-fA-F]+)", throttled_raw)
+    if m:
+        throttled_hex = "0x" + m.group(1)
+        val = int(m.group(1), 16)
+        bits = [
+            (0x1, True, "Unterspannung jetzt – Netzteil/Kabel prüfen"),
+            (0x2, True, "CPU gerade frequenzbegrenzt (ARM)"),
+            (0x4, True, "Aktuell gedrosselt"),
+            (0x8, True, "Soft-Temp-Limit jetzt aktiv"),
+            (0x10000, False, "Unterspannung seit Boot aufgetreten"),
+            (0x20000, False, "CPU war frequenzbegrenzt seit Boot"),
+            (0x40000, False, "War gedrosselt seit Boot"),
+            (0x80000, False, "Soft-Temp-Limit seit Boot"),
+        ]
+        now_bits = []
+        past_bits = []
+        for mask, is_now, text in bits:
+            if val & mask:
+                throttle_flags.append(text)
+                (now_bits if is_now else past_bits).append(text)
+        undervoltage = bool(val & 0x1) or bool(val & 0x10000)
+        throttled_now = bool(val & 0xF)  # aktuelle Bits 0–3
+        throttle_ok = val == 0
+        if throttle_ok:
+            throttle_label = "OK"
+            throttle_detail = "Netzteil OK"
+        elif throttled_now:
+            throttle_label = "nicht OK"
+            throttle_detail = "; ".join(now_bits) if now_bits else "nicht OK"
+            if past_bits:
+                throttle_detail += " · früher: " + "; ".join(past_bits)
+        else:
+            throttle_label = "nicht OK"
+            throttle_detail = "; ".join(past_bits) if past_bits else "nicht OK"
+
+    # Zeitsync (key=value parsen – Reihenfolge von --value ist unzuverlässig)
+    ntp_sync = None
+    timezone = ""
+    timedate = _run(["timedatectl", "show", "-p", "NTPSynchronized", "-p", "Timezone"])
+    for line in timedate.splitlines():
+        if "=" not in line:
+            continue
+        k, v = line.split("=", 1)
+        k, v = k.strip(), v.strip()
+        if k == "NTPSynchronized":
+            ntp_sync = v.lower() in ("yes", "true", "1")
+        elif k == "Timezone":
+            timezone = v
+    if ntp_sync is None:
+        st = _run(["timedatectl", "status"])
+        if "System clock synchronized: yes" in st or "NTP synchronized: yes" in st:
+            ntp_sync = True
+        elif "System clock synchronized: no" in st or "NTP synchronized: no" in st:
+            ntp_sync = False
+        for line in st.splitlines():
+            if "Time zone:" in line:
+                timezone = line.split("Time zone:", 1)[1].strip().split()[0]
+                break
+
+    def _fmt_up(s: Optional[int]) -> str:
+        if s is None:
+            return "—"
+        d, rem = divmod(int(s), 86400)
+        h, rem = divmod(rem, 3600)
+        m, _ = divmod(rem, 60)
+        if d:
+            return f"{d}d {h}h"
+        if h:
+            return f"{h}h {m}min"
+        return f"{m} min"
+
+    return {
+        "temp_c": temp_c,
+        "load": [load1, load5, load15],
+        "load_pct": [_load_pct(load1), _load_pct(load5), _load_pct(load15)],
+        "cpu_count": cpu_count,
+        "mem_total_mb": mem_total,
+        "mem_avail_mb": mem_avail,
+        "mem_used_pct": mem_used_pct,
+        "mem_free_pct": mem_free_pct,
+        "uptime_s": uptime_s,
+        "uptime_human": _fmt_up(uptime_s),
+        "ips": ips,
+        "hostname": hostname,
+        "os": os_pretty or "Linux",
+        "software_version": SOFTWARE_VERSION,
+        "throttled": throttled_hex,
+        "undervoltage": undervoltage,
+        "throttled_now": throttled_now,
+        "throttle_ok": throttle_ok,
+        "throttle_label": throttle_label,
+        "throttle_detail": throttle_detail,
+        "throttle_flags": throttle_flags,
+        "ntp_sync": ntp_sync,
+        "timezone": timezone,
+    }
+
+
+def storage_snapshot(cfg) -> dict[str, Any]:
+    storage = get_storage(cfg.raw)
+    free_gb, total_gb = free_space_gb(
+        cfg.recordings_dir if cfg.recordings_dir.exists() else Path.home()
+    )
+    sd_cfg = get_sd_guard_cfg(cfg.raw)
+    live = read_sd_status() or {}
+    sd_eval = evaluate(free_gb, sd_cfg, was_stopped=live.get("state") == "storage_stop")
+
+    usb_cfg = storage.get("usb") or {}
+    usb_st = status_for_config(usb_cfg)
+    usb_free = usb_st.get("free_gb")
+    usb_total = None
+    if usb_cfg.get("enabled") and usb_st.get("mounted"):
+        try:
+            root = target_root(usb_cfg.get("mount_point") or "", str(usb_cfg.get("subdir") or ""))
+            if root.exists():
+                u = free_space_gb(root)
+                usb_free, usb_total = round(u[0], 1), round(u[1], 1)
+        except OSError:
+            pass
+
+    nas_cfg = storage.get("nas") or {}
+    nas_ok = False
+    nas_msg = "deaktiviert"
+    nas_free = None
+    nas_total = None
+    if nas_cfg.get("enabled"):
+        mp = Path(str(nas_cfg.get("mount_point") or "/mnt/websdr-nas"))
+        ok, msg = is_mount_usable(mp)
+        nas_ok, nas_msg = ok, msg
+        if ok:
+            try:
+                # Belegung des CIFS-Volumes (nicht nur Unterordner-Quota)
+                u = free_space_gb(mp)
+                nas_free, nas_total = round(u[0], 1), round(u[1], 1)
+            except OSError as exc:
+                nas_msg = f"Belegung nicht lesbar: {exc}"
+
+    return {
+        "sd": {
+            "free_gb": round(free_gb, 1),
+            "total_gb": round(total_gb, 1),
+            "state": sd_eval.state,
+            "message": sd_eval.message,
+            "warn_gb": sd_cfg["warn_gb"],
+            "stop_gb": sd_cfg["stop_gb"],
+            "resume_gb": sd_cfg["resume_gb"],
+        },
+        "usb": {
+            "enabled": bool(usb_cfg.get("enabled")),
+            "usable": bool(usb_st.get("mounted")),
+            "message": usb_st.get("message") or "",
+            "free_gb": usb_free,
+            "total_gb": usb_total,
+            "min_free_gb": float(usb_cfg.get("min_free_gb") or 0),
+            # kein erfundener FTP-Free-Wert
+        },
+        "nas": {
+            "enabled": bool(nas_cfg.get("enabled")),
+            "usable": nas_ok,
+            "message": nas_msg,
+            "free_gb": nas_free,
+            "total_gb": nas_total,
+        },
+        "ftp": {
+            "enabled": bool((storage.get("ftp") or {}).get("enabled")),
+            # absichtlich kein free_gb
+        },
+    }
+
+
+def connections(cfg) -> dict[str, Any]:
+    storage = get_storage(cfg.raw)
+    player = get_player_cfg(cfg.raw)
+    services = {s["key"]: s for s in all_statuses()}
+
+    # SDR: Geräte auflisten (leicht) + Dienst
+    sdr_ok = False
+    sdr_label = "kein Gerät"
+    try:
+        from sdr_device import list_rtl_devices
+
+        devs = list_rtl_devices()
+        if devs:
+            sdr_ok = True
+            d0 = devs[0]
+            sdr_label = d0.get("label") or d0.get("serial") or "RTL-SDR"
+        else:
+            sdr_label = "nicht gefunden"
+    except Exception:
+        sdr_label = "Prüfung fehlgeschlagen"
+
+    ftp = storage.get("ftp") or {}
+    from ftp_creds import load_cred
+
+    cred = load_cred()
+    ftp_configured = bool(cred.get("host") and cred.get("user"))
+
+    usb = storage.get("usb") or {}
+    usb_st = status_for_config(usb)
+    nas = storage.get("nas") or {}
+    nas_ok, nas_msg = (False, "deaktiviert")
+    if nas.get("enabled"):
+        nas_mp = Path(str(nas.get("mount_point") or "/mnt/websdr-nas"))
+        nas_ok, nas_msg = is_mount_usable(nas_mp)
+        if nas_ok:
+            try:
+                nf, nt = free_space_gb(nas_mp)
+                nas_msg = f"{round(nf, 1)} / {round(nt, 1)} GB frei"
+            except OSError:
+                pass
+
+    def _svc(key: str) -> dict[str, Any]:
+        s = services.get(key) or {}
+        return {
+            "active": s.get("active") == "active",
+            "state": s.get("active") or "unknown",
+            "enabled": s.get("enabled_bool"),
+        }
+
+    def _conn(enabled: bool, ok: bool, detail: str, *, disabled_ok: bool = True) -> dict[str, Any]:
+        if not enabled:
+            return {"state": "disabled", "ok": True if disabled_ok else False, "detail": detail or "deaktiviert"}
+        return {"state": "ok" if ok else "error", "ok": ok, "detail": detail}
+
+    return {
+        "sdr": _conn(True, sdr_ok and _svc("multi-rx")["active"], sdr_label, disabled_ok=False),
+        "usb": _conn(
+            bool(usb.get("enabled")),
+            bool(usb_st.get("mounted")),
+            usb_st.get("message") or ("OK" if usb_st.get("mounted") else "nicht gemountet"),
+        ),
+        "nas": _conn(bool(nas.get("enabled")), nas_ok, nas_msg if nas.get("enabled") else "deaktiviert"),
+        "ftp": _conn(
+            bool(ftp.get("enabled")),
+            ftp_configured,
+            f"{cred.get('host') or '—'}" if ftp_configured else "Zugangsdaten unvollständig",
+        ),
+        "player": (
+            {"state": "ok", "ok": True, "detail": "aktiv (/player/)"}
+            if player.get("enabled")
+            else {"state": "disabled", "ok": True, "detail": "deaktiviert"}
+        ),
+        "services": {
+            "multi-rx": _svc("multi-rx"),
+            "upload": _svc("upload"),
+            "web": _svc("web"),
+        },
+    }
+
+
+def recording_stats(cfg, *, heavy: bool) -> dict[str, Any]:
+    rec_dir = cfg.recordings_dir
+    today = _utc_today()
+    today_compact = today.replace("-", "")
+    total = 0
+    today_n = 0
+    last_name = ""
+    last_mtime = 0.0
+    if rec_dir.is_dir():
+        files = list(rec_dir.glob("*.mp3"))
+        total = len(files)
+        for p in files:
+            try:
+                mt = p.stat().st_mtime
+            except OSError:
+                continue
+            if mt > last_mtime:
+                last_mtime = mt
+                last_name = p.name
+            if today_compact in p.name:
+                today_n += 1
+            else:
+                m = STEM_DAY_RE.search(p.name)
+                if m and m.group(1) == today_compact:
+                    today_n += 1
+
+    last_utc = (
+        datetime.fromtimestamp(last_mtime, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        if last_name
+        else ""
+    )
+
+    queue: dict[str, Any] = {
+        t: {"pending": 0, "error": 0, "open": 0, "completed": 0, "disabled": 0}
+        for t in TARGETS
+    }
+    last_errors: list[str] = []
+    if heavy:
+        try:
+            from ftp_upload import load_state
+            from json_index import iter_recording_metas
+
+            st = load_state()
+            storage = get_storage(cfg.raw)
+            en_list = enabled_targets(storage)
+            en = set(en_list)
+            known: set[str] = set()
+            for stem, entry in (st.get("recordings") or {}).items():
+                known.add(stem)
+                # aktivierte Ziele, die noch "disabled" sind → pending (sonst NAS=0/0/0)
+                e = ensure_entry_targets(migrate_recording_entry(entry), en_list)
+                for t in TARGETS:
+                    ts = (e.get("targets") or {}).get(t) or {}
+                    status = str(ts.get("status") or "pending")
+                    if t not in en:
+                        queue[t]["disabled"] += 1
+                        continue
+                    if status == "completed":
+                        queue[t]["completed"] += 1
+                    elif status == "error":
+                        queue[t]["error"] += 1
+                        queue[t]["pending"] += 1  # Fehler = weiterhin offen / Retry
+                        err = str(ts.get("last_error") or "").strip()
+                        if err and len(last_errors) < 5:
+                            last_errors.append(f"{t}: {err[:120]}")
+                    elif status == "disabled":
+                        queue[t]["disabled"] += 1
+                    else:
+                        queue[t]["pending"] += 1
+
+            # Aufnahmen auf der SD ohne State-Eintrag zählen als offen
+            if en and cfg.recordings_dir.is_dir():
+                for meta_path, meta in iter_recording_metas(cfg.recordings_dir):
+                    stem = meta_path.stem
+                    if stem in known:
+                        continue
+                    mp3 = cfg.recordings_dir / (meta.get("filename") or f"{stem}.mp3")
+                    if not mp3.is_file():
+                        continue
+                    for t in en:
+                        queue[t]["pending"] += 1
+
+            for t in TARGETS:
+                # Offen = alles, was noch zugestellt werden muss
+                queue[t]["open"] = int(queue[t]["pending"])
+        except Exception as exc:  # noqa: BLE001
+            last_errors.append(f"Queue-Zählung: {exc}")
+
+    return {
+        "today": today_n,
+        "total": total,
+        "last_recording": last_name,
+        "last_recording_utc": last_utc,
+        "queue": queue,
+        "last_errors": last_errors,
+    }
+
+
+def build_dashboard(cfg, *, heavy: bool = True) -> dict[str, Any]:
+    try:
+        center = cfg.center_freq_hz()
+    except ValueError:
+        center = 0.0
+
+    store = storage_snapshot(cfg)
+    conn = connections(cfg)
+    stats = recording_stats(cfg, heavy=heavy)
+    svcs = all_statuses()
+    multi = next((s for s in svcs if s["key"] == "multi-rx"), {})
+
+    return {
+        "ts": time.time(),
+        "heavy": heavy,
+        "service": multi.get("active") or "unknown",
+        "enabled_relays": len(cfg.enabled_relays),
+        "total_relays": len(cfg.relays),
+        "recording_count": stats["total"],
+        "disk_free_gb": store["sd"]["free_gb"],
+        "disk_total_gb": store["sd"]["total_gb"],
+        "sd_state": store["sd"]["state"],
+        "sd_message": store["sd"]["message"],
+        "center_mhz": center / 1e6 if center else 0.0,
+        "sample_rate_ks": cfg.sample_rate_hz / 1e3 if cfg.channels else 0.0,
+        "bandwidth_warnings": cfg.validate_bandwidth() if cfg.enabled_relays else [],
+        "restart_needed": restart_needed(),
+        "system": system_info(),
+        "storage": store,
+        "connections": conn,
+        "stats": stats,
+        "services": svcs,
+    }

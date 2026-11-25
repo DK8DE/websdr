@@ -1,0 +1,766 @@
+{% extends "base.html" %}
+{% block title %}Status · WebSDR{% endblock %}
+{% block body %}
+<div id="dash-root" data-api="{{ url_for('api_dashboard') }}">
+{% if status.restart_needed %}
+<div class="flash warn" id="dash-restart">
+  Empfang: Neustart nötig – <span data-k="restart_reason">{{ status.restart_needed.reason }}</span>
+  · <a href="{{ url_for('services_page') }}">Dienste</a>
+</div>
+{% else %}
+<div class="flash warn" id="dash-restart" hidden>
+  Empfang: Neustart nötig – <span data-k="restart_reason"></span>
+  · <a href="{{ url_for('services_page') }}">Dienste</a>
+</div>
+{% endif %}
+
+<div class="flash warn" id="upd-banner" hidden>
+  Neue Version <strong id="upd-ver"></strong> verfügbar.
+  <button type="button" class="btn small" id="upd-apply">Jetzt aktualisieren</button>
+  <button type="button" class="btn small secondary" id="upd-dismiss">Später</button>
+</div>
+
+<div class="card">
+  <h2>Betrieb <span class="muted" id="dash-age" style="font-weight:500;font-size:.85rem"></span></h2>
+  <div class="status-grid">
+    <div class="status-item"><div class="k">multi_rx</div><div class="v" data-k="service">{{ status.service }}</div></div>
+    <div class="status-item"><div class="k">Aktive Relais</div><div class="v"><span data-k="enabled_relays">{{ status.enabled_relays }}</span> / <span data-k="total_relays">{{ status.total_relays }}</span></div></div>
+    <div class="status-item"><div class="k">Aufnahmen gesamt</div><div class="v" data-k="recording_count">{{ status.recording_count }}</div></div>
+    <div class="status-item"><div class="k">Heute (UTC)</div><div class="v" data-k="stats_today">{{ status.stats.today }}</div></div>
+    <div class="status-item"><div class="k">SD frei</div><div class="v"><span data-k="disk_free_gb">{{ status.disk_free_gb }}</span> / <span data-k="disk_total_gb">{{ status.disk_total_gb }}</span> GB</div></div>
+    <div class="status-item"><div class="k">SD-Wache</div><div class="v" data-k="sd_state_label">{% if status.sd_state == 'storage_stop' %}Stopp{% elif status.sd_state == 'warn' %}Warnung{% else %}OK{% endif %}</div></div>
+    <div class="status-item"><div class="k">Mitte</div><div class="v"><span data-k="center_mhz">{{ '%.4f'|format(status.center_mhz) }}</span> MHz</div></div>
+    <div class="status-item"><div class="k">Abtastrate</div><div class="v"><span data-k="sample_rate_ks">{{ '%.0f'|format(status.sample_rate_ks) }}</span> kS/s</div></div>
+  </div>
+  <p class="flash err" id="dash-sd-stop" style="margin-top:1rem" {% if status.sd_state != 'storage_stop' %}hidden{% endif %}><span data-k="sd_message">{{ status.sd_message }}</span></p>
+  <p class="flash warn" id="dash-sd-warn" style="margin-top:1rem" {% if status.sd_state != 'warn' %}hidden{% endif %}><span data-k="sd_message_w">{{ status.sd_message }}</span></p>
+  {% if status.bandwidth_warnings %}
+  <p class="flash warn" style="margin-top:1rem">Bandbreite:{% for w in status.bandwidth_warnings %}<br>{{ w }}{% endfor %}</p>
+  {% endif %}
+  <div class="actions">
+    <form method="post" action="{{ url_for('restart_service') }}" onsubmit="return confirm('multi_rx jetzt neu starten?');">
+      <button class="btn secondary" type="submit">Empfangsdienst neu starten</button>
+    </form>
+    <a class="btn secondary" href="{{ url_for('services_page') }}">Alle Dienste</a>
+    <a class="btn secondary" href="{{ url_for('network_page') }}">Netzwerk</a>
+    <form method="post" action="{{ url_for('rebuild_index') }}">
+      <button class="btn secondary" type="submit">JSON-Index neu aufbauen</button>
+    </form>
+  </div>
+</div>
+
+<div class="card">
+  <h2>Live-Mithören</h2>
+  <p class="muted" id="live-hint">
+    {% if status.service != 'active' %}
+    Empfangsdienst ist nicht aktiv – Live-Audio kommt erst nach Start von multi_rx.
+    {% else %}
+    Pro Kanal anhören. Bleibt auch bei geschlossenem Squelch aktiv (inkl. Rauschen).
+    {% endif %}
+  </p>
+  <div class="live-list" id="live-list">
+    {% for r in live_channels %}
+    <div class="live-row{% if r.kind == 'input' %} live-input{% endif %}" data-relay="{{ r.id }}">
+      <div class="live-meta">
+        <strong>{{ r.name }}</strong>
+        <span class="muted">{{ '%.3f'|format(r.frequency_hz/1e6) }} MHz · <code>{{ r.id }}</code></span>
+      </div>
+      <div class="live-sql">
+        <span class="badge off sql-badge">—</span>
+        <div class="level-wrap" title="Squelch-Pegel">
+          <div class="level-bar"></div>
+        </div>
+        <span class="level-num muted">–</span>
+      </div>
+      <div class="live-controls">
+        <button type="button" class="btn small live-toggle">Mithören</button>
+      </div>
+    </div>
+    {% else %}
+    <p class="muted">Keine aktiven Relais.</p>
+    {% endfor %}
+  </div>
+</div>
+
+<div class="card">
+  <h2>Raspberry Pi</h2>
+  <div class="status-grid" id="dash-sys">
+    <div class="status-item status-item-wide">
+      <div class="k">Last (1 / 5 / 15 min) · {{ status.system.cpu_count or '?' }} CPU</div>
+      <div class="meter-stack" data-k="load-meters">
+        {% set labels = ['1 min', '5 min', '15 min'] %}
+        {% for i in range(3) %}
+        {% set lv = status.system.load[i] %}
+        {% set pct = (status.system.load_pct[i] if status.system.load_pct else none) %}
+        <div class="meter-row">
+          <span class="meter-label">{{ labels[i] }}</span>
+          <div class="meter" title="{{ lv }}">
+            <div class="meter-fill {% if pct is not none and pct >= 90 %}hot{% elif pct is not none and pct >= 70 %}warm{% endif %}"
+                 style="width: {{ pct if pct is not none else 0 }}%"
+                 data-load-fill="{{ i }}"></div>
+          </div>
+          <span class="meter-val" data-load-val="{{ i }}">{{ lv if lv is not none else '—' }}</span>
+        </div>
+        {% endfor %}
+      </div>
+    </div>
+    <div class="status-pair status-pair-3">
+      <div class="status-item">
+        <div class="k">CPU-Temp</div>
+        <div class="v"><span data-k="temp_c">{{ status.system.temp_c if status.system.temp_c is not none else '—' }}</span> °C</div>
+      </div>
+      <div class="status-item">
+        <div class="k">RAM · frei <span data-k="mem_avail_mb">{{ status.system.mem_avail_mb or '—' }}</span> / <span data-k="mem_total_mb">{{ status.system.mem_total_mb or '—' }}</span> MB</div>
+        <div class="meter-row">
+          <span class="meter-label">belegt</span>
+          <div class="meter" title="{{ status.system.mem_used_pct or 0 }}% belegt">
+            <div class="meter-fill {% if status.system.mem_used_pct is not none and status.system.mem_used_pct >= 90 %}hot{% elif status.system.mem_used_pct is not none and status.system.mem_used_pct >= 75 %}warm{% endif %}"
+                 style="width: {{ status.system.mem_used_pct or 0 }}%"
+                 data-k="mem_fill"></div>
+          </div>
+          <span class="meter-val" data-k="mem_used_pct">{{ status.system.mem_used_pct if status.system.mem_used_pct is not none else '—' }}%</span>
+        </div>
+      </div>
+      <div class="status-item">
+        <div class="k">Uptime</div>
+        <div class="v" data-k="uptime_human">{{ status.system.uptime_human }}</div>
+      </div>
+    </div>
+    <div class="status-item"><div class="k">IP</div><div class="v" data-k="ips">{{ status.system.ips|join(', ') or '—' }}</div></div>
+    <div class="status-item"><div class="k">OS</div><div class="v" data-k="os">{{ status.system.os }}</div></div>
+    <div class="status-item"><div class="k">Software</div><div class="v" data-k="software_version">{{ status.system.software_version }}</div></div>
+    <div class="status-pair">
+      <div class="status-item">
+        <div class="k">Zeitsync</div>
+        <div class="v"><span data-k="ntp">{{ 'OK' if status.system.ntp_sync else ('nein' if status.system.ntp_sync is sameas false else '—') }}</span> · <a href="{{ url_for('time_page') }}">Uhrzeit</a></div>
+      </div>
+      <div class="status-item">
+        <div class="k">Netzteil</div>
+        <div class="v" data-k="throttle" title="{{ status.system.throttle_detail or '' }}">
+          {% if status.system.throttle_ok %}
+          <span class="badge on">OK</span>
+          {% else %}
+          <span class="badge off">nicht OK</span>
+          {% endif %}
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="card">
+  <h2>Verbindungen</h2>
+  <p class="muted">Deaktiviert ≠ Fehler. FTP ohne Free-Space (Server liefert keinen zuverlässigen Wert).</p>
+  <table>
+    <thead><tr><th>Ziel</th><th>Status</th><th>Detail</th></tr></thead>
+    <tbody id="dash-conn">
+      {% set labels = {'sdr':'SDR','usb':'USB','nas':'NAS','ftp':'FTP','player':'Player'} %}
+      {% for key, lab in labels.items() %}
+      {% set c = status.connections[key] %}
+      <tr data-conn="{{ key }}">
+        <td>{{ lab }}</td>
+        <td class="conn-state">
+          {% if c.state == 'ok' %}<span class="badge on">OK</span>
+          {% elif c.state == 'disabled' %}<span class="badge off">aus</span>
+          {% else %}<span class="badge off">Fehler</span>{% endif %}
+        </td>
+        <td class="conn-detail muted">{{ c.detail }}</td>
+      </tr>
+      {% endfor %}
+      {% for key, lab in [('multi-rx','Dienst Empfang'),('upload','Dienst Upload'),('web','Dienst Web')] %}
+      {% set s = status.connections.services[key] %}
+      <tr data-svc="{{ key }}">
+        <td>{{ lab }}</td>
+        <td class="conn-state">{% if s.active %}<span class="badge on">{{ s.state }}</span>{% else %}<span class="badge off">{{ s.state }}</span>{% endif %}</td>
+        <td class="conn-detail muted">Autostart {{ 'an' if s.enabled else 'aus' }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+
+<div class="card">
+  <h2>Speicher &amp; Queue</h2>
+  <div class="status-grid">
+    <div class="status-item"><div class="k">SD Warn/Stopp/Resume</div><div class="v" data-k="sd_thresholds">{{ status.storage.sd.warn_gb }} / {{ status.storage.sd.stop_gb }} / {{ status.storage.sd.resume_gb }} GB</div></div>
+    <div class="status-item"><div class="k">USB</div><div class="v" data-k="usb_line">{% if not status.storage.usb.enabled %}aus{% elif status.storage.usb.free_gb is not none and status.storage.usb.total_gb is not none %}{{ status.storage.usb.free_gb }} / {{ status.storage.usb.total_gb }} GB{% elif status.storage.usb.free_gb is not none %}{{ status.storage.usb.free_gb }} GB frei{% else %}{{ status.storage.usb.message or '—' }}{% endif %}</div></div>
+    <div class="status-item"><div class="k">NAS</div><div class="v" data-k="nas_line">{% if not status.storage.nas.enabled %}aus{% elif status.storage.nas.free_gb is not none and status.storage.nas.total_gb is not none %}{{ status.storage.nas.free_gb }} / {{ status.storage.nas.total_gb }} GB{% elif status.storage.nas.free_gb is not none %}{{ status.storage.nas.free_gb }} GB frei{% else %}{{ status.storage.nas.message or '—' }}{% endif %}</div></div>
+    <div class="status-item"><div class="k">Letzte Aufnahme</div><div class="v" style="font-size:.9rem" data-k="last_recording">{{ status.stats.last_recording or '—' }}</div></div>
+  </div>
+  <p class="muted" style="margin-top:.75rem">Offen = noch zuzustellen (inkl. Fehler mit Retry). Rückstau erscheint hier, nicht nur unter Fehler.</p>
+  <table style="margin-top:.5rem">
+    <thead><tr><th>Ziel</th><th>Offen</th><th>davon Fehler</th><th>Erledigt</th></tr></thead>
+    <tbody id="dash-queue">
+      {% for t in ['ftp','usb','nas'] %}
+      {% set q = status.stats.queue[t] %}
+      {% set open_n = q.open if q.open is defined else q.pending %}
+      <tr data-q="{{ t }}" class="{% if open_n %}q-backlog{% endif %}">
+        <td>{{ t|upper }}</td>
+        <td class="q-pending">{% if open_n %}<strong>{{ open_n }}</strong>{% else %}0{% endif %}</td>
+        <td class="q-error">{{ q.error }}</td>
+        <td class="q-done">{{ q.completed }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% set backlog_bits = [] %}
+  {% for t in ['ftp','usb','nas'] %}
+    {% set q = status.stats.queue[t] %}
+    {% set open_n = q.open if q.open is defined else q.pending %}
+    {% if open_n %}{% set _ = backlog_bits.append(t|upper ~ ': ' ~ open_n) %}{% endif %}
+  {% endfor %}
+  <p class="flash warn" id="dash-queue-warn" style="margin-top:.75rem" {% if not backlog_bits %}hidden{% endif %}>{% if backlog_bits %}Rückstau – noch offen: {{ backlog_bits|join(', ') }}{% endif %}</p>
+  <ul class="muted" id="dash-errors" style="margin-top:.75rem">
+    {% for e in status.stats.last_errors %}<li>{{ e }}</li>{% endfor %}
+  </ul>
+</div>
+</div><!-- #dash-root -->
+{% endblock %}
+
+{% block scripts %}
+<script>
+(function () {
+  /* —— Update-Hinweis (GitHub Release, nur nach Ja) —— */
+  const updBanner = document.getElementById('upd-banner');
+  const updVer = document.getElementById('upd-ver');
+  const updApply = document.getElementById('upd-apply');
+  const updDismiss = document.getElementById('upd-dismiss');
+  const csrfToken = {{ csrf_token|tojson }};
+  let updAsset = null;
+  async function checkUpdate() {
+    if (!updBanner) return;
+    if (sessionStorage.getItem('websdr_upd_dismiss')) return;
+    try {
+      const r = await fetch({{ url_for('api_update_check')|tojson }}, { credentials: 'same-origin' });
+      if (!r.ok) return;
+      const d = await r.json();
+      if (!d.ok || !d.newer || !d.asset_url) return;
+      updAsset = d.asset_url;
+      updVer.textContent = d.latest || '';
+      updBanner.hidden = false;
+    } catch (_) {}
+  }
+  if (updDismiss) updDismiss.addEventListener('click', () => {
+    updBanner.hidden = true;
+    sessionStorage.setItem('websdr_upd_dismiss', '1');
+  });
+  if (updApply) updApply.addEventListener('click', async () => {
+    if (!confirm('Update jetzt herunterladen und installieren? Dienste werden neu gestartet.')) return;
+    updApply.disabled = true;
+    updApply.textContent = 'Installiert …';
+    try {
+      const r = await fetch({{ url_for('api_update_apply')|tojson }}, {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ csrf: csrfToken, asset_url: updAsset }),
+      });
+      const d = await r.json();
+      alert(d.message || (d.ok ? 'Fertig' : 'Fehler'));
+      if (d.ok) location.reload();
+    } catch (e) {
+      alert('Update fehlgeschlagen');
+    }
+    updApply.disabled = false;
+    updApply.textContent = 'Jetzt aktualisieren';
+  });
+  setTimeout(checkUpdate, 2500);
+
+  /* —— Dashboard AJAX (light 5s / heavy 30s; Hintergrund drosseln) —— */
+  const root = document.getElementById('dash-root');
+  const apiBase = root ? root.dataset.api : '';
+  let lightEvery = 5000, heavyEvery = 30000;
+  let lastHeavy = 0;
+
+  function setText(sel, val) {
+    const el = typeof sel === 'string' ? document.querySelector(sel) : sel;
+    if (el) el.textContent = val;
+  }
+  function badge(state) {
+    if (state === 'ok') return '<span class="badge on">OK</span>';
+    if (state === 'disabled') return '<span class="badge off">aus</span>';
+    return '<span class="badge off">Fehler</span>';
+  }
+  function applyDash(d) {
+    if (!d) return;
+    setText('[data-k="service"]', d.service);
+    setText('[data-k="enabled_relays"]', d.enabled_relays);
+    setText('[data-k="total_relays"]', d.total_relays);
+    setText('[data-k="recording_count"]', d.recording_count);
+    setText('[data-k="disk_free_gb"]', d.disk_free_gb);
+    setText('[data-k="disk_total_gb"]', d.disk_total_gb);
+    setText('[data-k="center_mhz"]', (d.center_mhz || 0).toFixed(4));
+    setText('[data-k="sample_rate_ks"]', Math.round(d.sample_rate_ks || 0));
+    const sdLabel = d.sd_state === 'storage_stop' ? 'Stopp' : (d.sd_state === 'warn' ? 'Warnung' : 'OK');
+    setText('[data-k="sd_state_label"]', sdLabel);
+    setText('[data-k="sd_message"]', d.sd_message || '');
+    setText('[data-k="sd_message_w"]', d.sd_message || '');
+    document.getElementById('dash-sd-stop').hidden = d.sd_state !== 'storage_stop';
+    document.getElementById('dash-sd-warn').hidden = d.sd_state !== 'warn';
+    const rr = document.getElementById('dash-restart');
+    if (rr) {
+      rr.hidden = !d.restart_needed;
+      if (d.restart_needed) setText('[data-k="restart_reason"]', d.restart_needed.reason || '');
+    }
+    const sys = d.system || {};
+    setText('[data-k="temp_c"]', sys.temp_c != null ? sys.temp_c : '—');
+    const loads = sys.load || [];
+    const loadPct = sys.load_pct || [];
+    for (let i = 0; i < 3; i++) {
+      const fill = document.querySelector('[data-load-fill="'+i+'"]');
+      const val = document.querySelector('[data-load-val="'+i+'"]');
+      const pct = loadPct[i] != null ? loadPct[i] : 0;
+      if (fill) {
+        fill.style.width = pct + '%';
+        fill.classList.toggle('hot', pct >= 90);
+        fill.classList.toggle('warm', pct >= 70 && pct < 90);
+      }
+      if (val) val.textContent = loads[i] != null ? loads[i] : '—';
+    }
+    setText('[data-k="mem_avail_mb"]', sys.mem_avail_mb != null ? sys.mem_avail_mb : '—');
+    setText('[data-k="mem_total_mb"]', sys.mem_total_mb != null ? sys.mem_total_mb : '—');
+    const memPct = sys.mem_used_pct != null ? sys.mem_used_pct : 0;
+    const memFill = document.querySelector('[data-k="mem_fill"]');
+    if (memFill) {
+      memFill.style.width = memPct + '%';
+      memFill.classList.toggle('hot', memPct >= 90);
+      memFill.classList.toggle('warm', memPct >= 75 && memPct < 90);
+    }
+    setText('[data-k="mem_used_pct"]', sys.mem_used_pct != null ? (sys.mem_used_pct + '%') : '—');
+    setText('[data-k="uptime_human"]', sys.uptime_human || '—');
+    setText('[data-k="ips"]', (sys.ips || []).join(', ') || '—');
+    setText('[data-k="os"]', sys.os || '—');
+    setText('[data-k="software_version"]', sys.software_version || '—');
+    setText('[data-k="ntp"]', sys.ntp_sync === true ? 'OK' : (sys.ntp_sync === false ? 'nein' : '—'));
+    const th = document.querySelector('[data-k="throttle"]');
+    if (th) {
+      const ok = sys.throttle_ok === true || (!sys.undervoltage && !sys.throttled_now && !sys.throttle_flags?.length);
+      const detail = sys.throttle_detail || (ok ? 'Netzteil OK' : 'nicht OK');
+      th.title = detail;
+      th.innerHTML = ok
+        ? '<span class="badge on">OK</span>'
+        : '<span class="badge off">nicht OK</span>';
+    }
+    const conn = d.connections || {};
+    for (const key of ['sdr','usb','nas','ftp','player']) {
+      const row = document.querySelector('tr[data-conn="'+key+'"]');
+      const c = conn[key];
+      if (!row || !c) continue;
+      row.querySelector('.conn-state').innerHTML = badge(c.state);
+      row.querySelector('.conn-detail').textContent = c.detail || '';
+    }
+    const svcs = conn.services || {};
+    for (const key of ['multi-rx','upload','web']) {
+      const row = document.querySelector('tr[data-svc="'+key+'"]');
+      const s = svcs[key];
+      if (!row || !s) continue;
+      row.querySelector('.conn-state').innerHTML = s.active
+        ? '<span class="badge on">'+s.state+'</span>'
+        : '<span class="badge off">'+s.state+'</span>';
+      row.querySelector('.conn-detail').textContent = 'Autostart ' + (s.enabled ? 'an' : 'aus');
+    }
+    if (d.heavy && d.stats) {
+      setText('[data-k="stats_today"]', d.stats.today);
+      setText('[data-k="last_recording"]', d.stats.last_recording || '—');
+      const q = d.stats.queue || {};
+      const backlog = [];
+      for (const t of ['ftp','usb','nas']) {
+        const row = document.querySelector('tr[data-q="'+t+'"]');
+        if (!row || !q[t]) continue;
+        const openN = (q[t].open != null) ? q[t].open : q[t].pending;
+        const cell = row.querySelector('.q-pending');
+        cell.innerHTML = openN ? ('<strong>'+openN+'</strong>') : '0';
+        row.querySelector('.q-error').textContent = q[t].error;
+        row.querySelector('.q-done').textContent = q[t].completed;
+        row.classList.toggle('q-backlog', !!openN);
+        if (openN > 0) backlog.push(t.toUpperCase()+': '+openN);
+      }
+      const qw = document.getElementById('dash-queue-warn');
+      if (qw) {
+        if (backlog.length) {
+          qw.hidden = false;
+          qw.textContent = 'Rückstau – noch offen: ' + backlog.join(', ');
+        } else {
+          qw.hidden = true;
+          qw.textContent = '';
+        }
+      }
+      const ul = document.getElementById('dash-errors');
+      if (ul) ul.innerHTML = (d.stats.last_errors || []).map(e => '<li>'+e+'</li>').join('');
+      const st = d.storage || {};
+      if (st.sd) setText('[data-k="sd_thresholds"]', st.sd.warn_gb+' / '+st.sd.stop_gb+' / '+st.sd.resume_gb+' GB');
+      if (st.usb) {
+        let usbLine = 'aus';
+        if (st.usb.enabled) {
+          if (st.usb.free_gb != null && st.usb.total_gb != null) usbLine = st.usb.free_gb+' / '+st.usb.total_gb+' GB';
+          else if (st.usb.free_gb != null) usbLine = st.usb.free_gb+' GB frei';
+          else usbLine = st.usb.message || '—';
+        }
+        setText('[data-k="usb_line"]', usbLine);
+      }
+      if (st.nas) {
+        let nasLine = 'aus';
+        if (st.nas.enabled) {
+          if (st.nas.free_gb != null && st.nas.total_gb != null) nasLine = st.nas.free_gb+' / '+st.nas.total_gb+' GB';
+          else if (st.nas.free_gb != null) nasLine = st.nas.free_gb+' GB frei';
+          else nasLine = st.nas.message || '—';
+        }
+        setText('[data-k="nas_line"]', nasLine);
+      }
+    }
+    setText('#dash-age', 'Aktualisiert');
+  }
+
+  async function tickDash() {
+    if (!apiBase || document.hidden) return;
+    const now = Date.now();
+    // Live-Audio teilt sich oft den Main-Thread → DOM-Polling drosseln
+    if (typeof players !== 'undefined' && players.size > 0) {
+      if (now - (tickDash._liveAt || 0) < 20000) return;
+      tickDash._liveAt = now;
+    }
+    const heavy = (now - lastHeavy) >= heavyEvery;
+    try {
+      const r = await fetch(apiBase + (heavy ? '?heavy=1' : '?heavy=0'), { cache: 'no-store' });
+      if (!r.ok) return;
+      const d = await r.json();
+      if (heavy) lastHeavy = now;
+      applyDash(d);
+    } catch (_) {}
+  }
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) { lightEvery = 30000; heavyEvery = 120000; }
+    else { lightEvery = 5000; heavyEvery = 30000; tickDash(); }
+  });
+  setInterval(tickDash, 5000);
+  setTimeout(tickDash, 2000);
+
+  const statusUrl = {{ url_for('live_status')|tojson }};
+  const streamBase = {{ url_for('live_stream', relay_id='__ID__')|tojson }};
+  const rows = [...document.querySelectorAll('.live-row')];
+  let sampleRate = 16000;
+  const players = new Map();
+
+  function streamUrl(id) {
+    // force=1: Stream bleibt bei SQL zu hörbar (Rauschen)
+    return streamBase.replace('__ID__', encodeURIComponent(id)) + '?force=1';
+  }
+
+  function setPlaying(row, on) {
+    const btn = row.querySelector('.live-toggle');
+    btn.textContent = on ? 'Stop' : 'Mithören';
+    btn.classList.toggle('danger', on);
+  }
+
+  /**
+   * Ringpuffer + leichte Geschwindigkeitsadaption gegen Clock-Drift.
+   * Ohne Adaption leert sich der Puffer nach ein paar Sekunden → Ruckeln.
+   */
+  const WORKLET_SRC = `
+class LiveRingProcessor extends AudioWorkletProcessor {
+  constructor() {
+    super();
+    this.cap = 0;
+    this.ring = null;
+    this.head = 0;
+    this.tail = 0;
+    this.count = 0;
+    this.frac = 0;
+    this.baseIncr = 1;
+    this.playing = false;
+    this.prefill = 0;
+    this.target = 0;
+    this.port.onmessage = (ev) => {
+      const d = ev.data || {};
+      if (d.type === 'init') {
+        this.cap = d.cap;
+        this.ring = new Float32Array(this.cap);
+        this.prefill = d.prefill|0;
+        this.target = d.target|0 || this.prefill;
+        this.baseIncr = d.incr || 1;
+        this.head = this.tail = this.count = 0;
+        this.frac = 0;
+        this.playing = false;
+      } else if (d.type === 'pcm' && this.ring) {
+        const src = d.samples;
+        for (let i = 0; i < src.length; i++) {
+          if (this.count >= this.cap) {
+            this.tail = (this.tail + 1) % this.cap;
+            this.count--;
+          }
+          this.ring[this.head] = src[i] / 32768;
+          this.head = (this.head + 1) % this.cap;
+          this.count++;
+        }
+      }
+    };
+  }
+  process(_inputs, outputs) {
+    const out = outputs[0][0];
+    if (!this.ring) { out.fill(0); return true; }
+    if (!this.playing) {
+      if (this.count >= this.prefill) this.playing = true;
+      else { out.fill(0); return true; }
+    }
+    let incr = this.baseIncr;
+    const t = this.target || this.prefill;
+    if (t > 0) {
+      if (this.count < t * 0.45) incr = this.baseIncr * 0.96;
+      else if (this.count > t * 1.8) incr = this.baseIncr * 1.04;
+    }
+    for (let i = 0; i < out.length; i++) {
+      if (this.count < 2) { out[i] = 0; continue; }
+      const a = this.ring[this.tail];
+      const b = this.ring[(this.tail + 1) % this.cap];
+      out[i] = a + (b - a) * this.frac;
+      this.frac += incr;
+      while (this.frac >= 1 && this.count > 1) {
+        this.frac -= 1;
+        this.tail = (this.tail + 1) % this.cap;
+        this.count--;
+      }
+    }
+    return true;
+  }
+}
+registerProcessor('live-ring', LiveRingProcessor);
+`;
+
+  let workletUrl = null;
+  function getWorkletUrl() {
+    if (!workletUrl) {
+      workletUrl = URL.createObjectURL(new Blob([WORKLET_SRC], { type: 'application/javascript' }));
+    }
+    return workletUrl;
+  }
+
+  function createPlayer(url, rate) {
+    const state = {
+      abort: new AbortController(),
+      ctx: null,
+      node: null,
+      stopped: false,
+    };
+
+    async function run() {
+      // Kein sampleRate-Zwang: Browser nimmt nativen Takt, wir resamplen per incr.
+      const ctx = new (window.AudioContext || window.webkitAudioContext)();
+      state.ctx = ctx;
+      if (ctx.state === 'suspended') await ctx.resume();
+
+      const cap = Math.max(rate * 4, 16000);
+      const prefill = Math.floor(rate * 0.65);
+      const target = Math.floor(rate * 0.85);
+      const baseIncr = rate / ctx.sampleRate;
+      let pushPcm;
+
+      let usedWorklet = false;
+      if (ctx.audioWorklet) {
+        try {
+          await ctx.audioWorklet.addModule(getWorkletUrl());
+          const node = new AudioWorkletNode(ctx, 'live-ring', {
+            numberOfInputs: 0,
+            numberOfOutputs: 1,
+            outputChannelCount: [1],
+          });
+          state.node = node;
+          node.connect(ctx.destination);
+          node.port.postMessage({ type: 'init', cap, prefill, target, incr: baseIncr });
+          pushPcm = (s) => {
+            const copy = s.slice();
+            node.port.postMessage({ type: 'pcm', samples: copy }, [copy.buffer]);
+          };
+          usedWorklet = true;
+        } catch (_) {
+          usedWorklet = false;
+        }
+      }
+
+      if (!usedWorklet) {
+        // http im LAN: oft kein Worklet → ScriptProcessor + Adaption
+        const ring = new Float32Array(cap);
+        let head = 0, tail = 0, count = 0, frac = 0, playing = false;
+        pushPcm = (s) => {
+          for (let i = 0; i < s.length; i++) {
+            if (count >= cap) { tail = (tail + 1) % cap; count--; }
+            ring[head] = s[i] / 32768;
+            head = (head + 1) % cap;
+            count++;
+          }
+        };
+        const node = ctx.createScriptProcessor(4096, 0, 1);
+        node.onaudioprocess = (ev) => {
+          const out = ev.outputBuffer.getChannelData(0);
+          if (!playing) {
+            if (count < prefill) { out.fill(0); return; }
+            playing = true;
+          }
+          let incr = baseIncr;
+          if (count < target * 0.45) incr = baseIncr * 0.96;
+          else if (count > target * 1.8) incr = baseIncr * 1.04;
+          for (let i = 0; i < out.length; i++) {
+            if (count < 2) {
+              out[i] = 0;
+              continue;
+            }
+            const a = ring[tail];
+            const b = ring[(tail + 1) % cap];
+            out[i] = a + (b - a) * frac;
+            frac += incr;
+            while (frac >= 1 && count > 1) {
+              frac -= 1;
+              tail = (tail + 1) % cap;
+              count--;
+            }
+          }
+        };
+        state.node = node;
+        node.connect(ctx.destination);
+      }
+
+      const res = await fetch(url, {
+        credentials: 'same-origin',
+        signal: state.abort.signal,
+        cache: 'no-store',
+      });
+      if (!res.ok || !res.body) throw new Error('stream ' + res.status);
+
+      const reader = res.body.getReader();
+      let bytePending = new Uint8Array(0);
+      let headerLeft = 44;
+
+      while (!state.stopped) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (!value || !value.length) continue;
+        let chunk = value;
+        if (headerLeft > 0) {
+          if (chunk.length <= headerLeft) {
+            headerLeft -= chunk.length;
+            continue;
+          }
+          chunk = chunk.subarray(headerLeft);
+          headerLeft = 0;
+        }
+        const merged = new Uint8Array(bytePending.length + chunk.length);
+        merged.set(bytePending, 0);
+        merged.set(chunk, bytePending.length);
+        const even = merged.length - (merged.length % 2);
+        bytePending = even < merged.length ? merged.subarray(even) : new Uint8Array(0);
+        if (even < 2) continue;
+
+        const copy = merged.buffer.slice(merged.byteOffset, merged.byteOffset + even);
+        // Immer pushen (auch Stille) – sonst leert Clock-Drift den Puffer.
+        pushPcm(new Int16Array(copy));
+      }
+    }
+
+    const done = run().catch((err) => {
+      if (err && err.name === 'AbortError') return;
+      console.warn(err);
+      throw err;
+    });
+
+    return {
+      stop() {
+        state.stopped = true;
+        state.abort.abort();
+        try { if (state.node) state.node.disconnect(); } catch (_) {}
+        if (state.ctx) state.ctx.close().catch(() => {});
+      },
+      done,
+    };
+  }
+
+  async function startRow(row) {
+    const id = row.dataset.relay;
+    stopRow(row);
+    setPlaying(row, true);
+    try {
+      const player = createPlayer(streamUrl(id), sampleRate);
+      players.set(id, player);
+      await player.done;
+      if (players.get(id) === player) {
+        players.delete(id);
+        setPlaying(row, false);
+      }
+    } catch (err) {
+      players.delete(id);
+      setPlaying(row, false);
+      alert('Live-Stream startet nicht – läuft multi_rx?');
+    }
+  }
+
+  function stopRow(row) {
+    const id = row.dataset.relay;
+    const p = players.get(id);
+    if (p) {
+      p.stop();
+      players.delete(id);
+    }
+    setPlaying(row, false);
+  }
+
+  rows.forEach((row) => {
+    const id = row.dataset.relay;
+    const btn = row.querySelector('.live-toggle');
+
+    btn.addEventListener('click', () => {
+      if (players.has(id)) stopRow(row);
+      else startRow(row);
+    });
+  });
+
+  function updateStatus(data) {
+    if (data && data.sample_rate) sampleRate = Number(data.sample_rate) || sampleRate;
+    const chans = (data && data.channels) || {};
+    rows.forEach((row) => {
+      const id = row.dataset.relay;
+      const st = chans[id];
+      const badge = row.querySelector('.sql-badge');
+      const bar = row.querySelector('.level-bar');
+      const num = row.querySelector('.level-num');
+      if (!st) {
+        badge.textContent = '—';
+        badge.className = 'badge off sql-badge';
+        bar.style.width = '0%';
+        num.textContent = '–';
+        return;
+      }
+      const open = !!st.open;
+      badge.textContent = open ? 'OPEN' : 'CLOSE';
+      badge.className = 'badge sql-badge ' + (open ? 'on' : 'off');
+      const thr = Number(st.threshold) || 0;
+      const lvl = Number(st.level) || 0;
+      let pct = 8;
+      if (thr > 0) {
+        const quiet = Math.max(0, Math.min(1.5, thr / Math.max(lvl, 1e-9)));
+        pct = Math.max(5, Math.min(100, quiet * 70));
+      }
+      bar.style.width = pct + '%';
+      bar.classList.toggle('hot', open);
+      num.textContent = lvl.toFixed(3);
+    });
+  }
+
+  async function poll() {
+    try {
+      const r = await fetch(statusUrl, { credentials: 'same-origin' });
+      if (r.ok) updateStatus(await r.json());
+    } catch (_) {}
+  }
+  poll();
+  // Während Live seltener pollen (ScriptProcessor teilt sich den Main-Thread)
+  setInterval(() => {
+    if (players.size > 0) {
+      if (!poll._last || Date.now() - poll._last > 2500) {
+        poll._last = Date.now();
+        poll();
+      }
+      return;
+    }
+    poll();
+  }, 1000);
+})();
+</script>
+{% endblock %}

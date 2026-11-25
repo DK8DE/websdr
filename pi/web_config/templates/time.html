@@ -1,0 +1,79 @@
+{% extends "base.html" %}
+{% block title %}Uhrzeit · WebSDR{% endblock %}
+{% block body %}
+<div class="card">
+  <h2>Aktuelle Zeit</h2>
+  <div class="status-grid">
+    <div class="status-item">
+      <div class="k">Lokal (Anzeige)</div>
+      <div class="v"><code>{{ status.local_time or '—' }}</code></div>
+    </div>
+    <div class="status-item">
+      <div class="k">UTC (Dateien)</div>
+      <div class="v"><code>{{ status.utc_time or '—' }}</code></div>
+    </div>
+    <div class="status-item">
+      <div class="k">Zeitzone</div>
+      <div class="v"><code>{{ status.timezone or '—' }}</code></div>
+    </div>
+    <div class="status-item">
+      <div class="k">NTP</div>
+      <div class="v">
+        {% if status.ntp_enabled and status.ntp_synchronized %}
+        <span class="badge on">synchron</span>
+        {% elif status.ntp_enabled %}
+        <span class="badge off">aktiv, noch nicht synchron</span>
+        {% else %}
+        <span class="badge off">aus</span>
+        {% endif %}
+      </div>
+    </div>
+  </div>
+  <p class="muted" style="margin-top:.75rem">
+    <strong>Dateien und Dateinamen</strong> (MP3, JSON, Ordner <code>rec/…/YYYY-MM-DD/</code>)
+    werden immer in <strong>UTC</strong> geschrieben – unabhängig von der Zeitzone.
+    Die Zeitzone steuert nur die <strong>Anzeige</strong> (Systemuhr, Statusseite, lokaler Player).
+  </p>
+</div>
+
+<div class="card">
+  <h2>Zeitzone (nur Anzeige)</h2>
+  <p class="muted">Betrifft Systemzeit und lokalen Player unter <code>/player/</code>. Ändert keine bestehenden Aufnahmen.</p>
+  <form method="post">
+    <input type="hidden" name="action" value="timezone">
+    <label for="timezone">Zeitzone</label>
+    <select id="timezone" name="timezone">
+      {% for z in status.zones %}
+      <option value="{{ z }}" {% if z == status.timezone %}selected{% endif %}>{{ z }}</option>
+      {% endfor %}
+    </select>
+    <div class="actions">
+      <button class="btn" type="submit">Zeitzone speichern</button>
+    </div>
+  </form>
+</div>
+
+<div class="card">
+  <h2>NTP (Zeitsynchronisation)</h2>
+  <p class="muted">
+    Nutzt <code>systemd-timesyncd</code>. Hält die Uhr richtig – damit UTC-Zeitstempel stimmen.
+    Server-Liste leer lassen = Vorgabe der Distribution.
+    Quelle aktuell: <code>{{ status.ntp_servers_source or '—' }}</code>
+  </p>
+  <form method="post">
+    <input type="hidden" name="action" value="ntp">
+    <label class="row-check">
+      <input type="checkbox" name="ntp_enabled" value="1" {% if status.ntp_enabled %}checked{% endif %}>
+      NTP aktiv
+    </label>
+    <label for="ntp_servers">NTP-Server (Leerzeichen getrennt)</label>
+    <input id="ntp_servers" name="ntp_servers" type="text"
+           value="{{ status.ntp_servers }}"
+           placeholder="{{ status.ntp_hint }}" autocomplete="off">
+    <p class="muted">Beispiel DE: <code>{{ status.ntp_hint }}</code></p>
+    <div class="actions">
+      <button class="btn" type="submit">NTP speichern</button>
+    </div>
+  </form>
+</div>
+{% endblock %}

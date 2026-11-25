@@ -1,0 +1,62 @@
+{% extends "base.html" %}
+{% block title %}Protokolle · WebSDR{% endblock %}
+{% block body %}
+<div class="card">
+  <h2>Logging (SD-Schutz)</h2>
+  <p class="muted">
+    Dateien unter <code>~/websdr/logs/</code>.
+    Aktuell {{ '%.1f'|format(usage.mb) }} MB in {{ usage.files|int }} Dateien
+    (Limit {{ '%.0f'|format(usage.max_total_mb) }} MB, Aufbewahrung {{ usage.retain_days|int }} Tage).
+    Ältere oder überzählige Logs werden automatisch gelöscht.
+  </p>
+  <form method="post" class="form-grid">
+    <label>Stufe
+      <select name="level">
+        {% for lv in ['DEBUG','INFO','WARNING','ERROR','CRITICAL'] %}
+        <option value="{{ lv }}" {% if logging_cfg.level == lv %}selected{% endif %}>{{ lv }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    <label>Max. Dateigröße (MB)
+      <input type="number" name="max_file_mb" step="0.5" min="1" max="50" value="{{ logging_cfg.max_file_mb }}">
+    </label>
+    <label>Max. Gesamt (MB)
+      <input type="number" name="max_total_mb" step="1" min="5" max="500" value="{{ logging_cfg.max_total_mb }}">
+    </label>
+    <label>Aufbewahrung (Tage)
+      <input type="number" name="retain_days" min="7" max="365" value="{{ logging_cfg.retain_days }}">
+    </label>
+    <div class="actions">
+      <button class="btn" type="submit">Speichern</button>
+    </div>
+  </form>
+</div>
+
+<div class="card">
+  <h2>Letzte Einträge</h2>
+  <form method="get" class="form-inline">
+    <label>Stufe
+      <select name="level">
+        <option value="">alle</option>
+        {% for lv in ['DEBUG','INFO','WARNING','ERROR','CRITICAL'] %}
+        <option value="{{ lv }}" {% if filter_level == lv %}selected{% endif %}>{{ lv }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    <label>Komponente
+      <select name="component">
+        <option value="">alle</option>
+        {% for c in ['RECORDER','UPLOAD','WEB'] %}
+        <option value="{{ c }}" {% if filter_component == c %}selected{% endif %}>{{ c }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    <label>Zeilen
+      <input type="number" name="lines" min="50" max="2000" value="{{ n_lines }}">
+    </label>
+    <button class="btn secondary" type="submit">Filtern</button>
+  </form>
+  <pre class="log-view">{% for line in lines %}{{ line }}
+{% else %}(noch keine Logeinträge){% endfor %}</pre>
+</div>
+{% endblock %}

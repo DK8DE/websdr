@@ -1,0 +1,1190 @@
+/*
+ * Öffentlicher Relais-Player (rein statisch, liest die JSON-Dateien vom Raspberry Pi).
+ *
+ * Datenquellen (relativ zu dieser Seite):
+ *   data/relays.json                    – alle Relais/Kanäle
+ *   data/<relay>/days.json              – Tage und belegte UTC-Stunden
+ *   data/<relay>/<YYYY-MM-DD>/<HH>.json – Aufnahmen einer UTC-Stunde
+ *   rec/<relay>/<YYYY-MM-DD>/…          – MP3 und Waveform (erst bei Bedarf geladen)
+ *
+ * Jeder Player ist vollständig unabhängig: eigener Kalender, eigene Zeitleiste,
+ * eigenes Audio-Element, eigener Zwischenspeicher.
+ */
+"use strict";
+
+// Anzeige-Zeitzone (Dateien/Metas bleiben UTC). Lokal: window.WEBSDR_TZ vom Pi.
+const TZ = (typeof window !== "undefined" && window.WEBSDR_TZ) || "Europe/Berlin";
+
+/** Rufzeichen in Titel/Überschrift (Config oder data/station.json). */
+(function applyStationBrand() {
+  function paint(call) {
+    call = String(call || "").trim().toUpperCase();
+    const title = call ? ("WebSDR · " + call) : "WebSDR";
+    document.title = title;
+    const h1 = document.querySelector("header.site-head h1");
+    if (h1) h1.textContent = title;
+  }
+  if (typeof window !== "undefined" && window.WEBSDR_CALLSIGN) {
+    paint(window.WEBSDR_CALLSIGN);
+    return;
+  }
+  fetch("data/station.json", { cache: "no-store" })
+    .then((r) => (r.ok ? r.json() : null))
+    .then((d) => { if (d) paint(d.callsign || ""); })
+    .catch(() => {});
+})();
+const MIN = 60_000;
+const HOUR = 60 * MIN;
+const DEFAULT_SPAN = HOUR;        // sichtbarer Zeitraum beim Start: 60 Minuten
+const MIN_SPAN = MIN;             // stärkster Zoom: 1 Minute
+const MAX_SPAN = 24 * HOUR;       // kleinster Zoom: 24 Stunden
+// Stufen der Zoom-Tasten (Minuten)
+const ZOOM_STEPS = [1, 2, 5, 10, 15, 30, 60, 120, 180, 360, 720, 1440].map(m => m * MIN);
+// mögliche Rasterabstände der Zeitachse
+const TICK_STEPS = [1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600, 7200, 10800, 21600, 43200]
+  .map(s => s * 1000);
+const SMALL_SEG_PX = 3;           // schmalere Aufnahmen ohne Waveform zeichnen (24-h-Ansicht)
+const WAVEFORM_VERSION = 2;       // Format der .waveform.json (mit rms)
+const RMS_FULL = 0.55;            // Effektivwert, der die volle Höhe füllt (feste Skala für alle)
+const RMS_GAMMA = 0.7;            // < 1: leise Stellen etwas anheben, ohne alles zu füllen
+
+/** Effektivwert → relative Balkenhöhe 0…1 (feste Skala, leicht komprimiert). */
+const waveHeight = rms => Math.pow(Math.min(1, rms / RMS_FULL), RMS_GAMMA);
+const SNAP_PX = 14;               // Einrast-Abstand zum Aufnahmebeginn in Pixeln
+const SNAP_INSIDE_MS = 1500;      // innerhalb einer Aufnahme nur so nah am Anfang einrasten
+const WHEEL_FACTOR = 0.3;         // Mausrad/Touchpad-Empfindlichkeit
+const REFRESH_MS = 15_000;        // Index + aktuelle Stunde neu laden (neue Aufnahmen)
+const LIVE_HOUR_MAX_AGE = 12_000; // Stunden-Dateien der letzten Zeit öfter neu laden
+const LIVE_KEEP_MS = 2 * HOUR;    // so lange nach Stundenende noch auf Nachzügler prüfen
+
+const WEEKDAYS = ["Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"];
+const MONTHS = ["Januar", "Februar", "März", "April", "Mai", "Juni", "Juli",
+                "August", "September", "Oktober", "November", "Dezember"];
+
+// ------------------------------------------------------------------ Zeit-Helfer
+
+const pad = n => String(n).padStart(2, "0");
+
+const zoneFmt = new Intl.DateTimeFormat("en-GB", {
+  timeZone: TZ, year: "numeric", month: "2-digit", day: "2-digit",
+  hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23",
+});
+
+/** Kalender- und Uhrzeitteile eines Zeitpunkts in der Anzeige-Zeitzone. */
+function zparts(ms) {
+  const o = {};
+  for (const p of zoneFmt.formatToParts(new Date(ms))) o[p.type] = p.value;
+  return { y: +o.year, m: +o.month, d: +o.day, h: +o.hour, mi: +o.minute, s: +o.second };
+}
+
+/** Abstand der Anzeige-Zeitzone zu UTC in ms (Sommer-/Winterzeit). */
+function tzOffset(ms) {
+  const p = zparts(ms);
+  return Date.UTC(p.y, p.m - 1, p.d, p.h, p.mi, p.s) - Math.floor(ms / 1000) * 1000;
+}
+
+/** UTC-Zeitpunkt von 00:00 Uhr Ortszeit des angegebenen Tages. */
+function localMidnight(y, m, d) {
+  const base = Date.UTC(y, m - 1, d);
+  let t = base - tzOffset(base);
+  t = base - tzOffset(t);
+  return t;
+}
+
+const dayKey = ms => { const p = zparts(ms); return `${p.y}-${pad(p.m)}-${pad(p.d)}`; };
+const fmtClock = ms => { const p = zparts(ms); return `${pad(p.h)}:${pad(p.mi)}:${pad(p.s)}`; };
+const fmtHM = ms => { const p = zparts(ms); return `${pad(p.h)}:${pad(p.mi)}`; };
+const fmtDate = ms => new Date(ms).toLocaleDateString("de-DE", {
+  timeZone: TZ, weekday: "long", day: "2-digit", month: "2-digit", year: "numeric",
+});
+const fmtDur = s => s >= 60 ? `${Math.floor(s / 60)}:${pad(Math.round(s % 60))} min` : `${Math.round(s)} s`;
+
+/** ISO-Zeit mit Mikrosekunden robust einlesen (nicht jeder Browser kann >3 Nachkommastellen). */
+const parseTime = s => Date.parse(String(s).replace(/(\.\d{3})\d+/, "$1"));
+
+const hourOf = ms => Math.floor(ms / HOUR) * HOUR;
+
+/** Farben aus player.css (einmal gelesen). */
+let colorCache = null;
+function themeColors() {
+  if (!colorCache) {
+    const css = getComputedStyle(document.documentElement);
+    const v = name => css.getPropertyValue(name).trim();
+    colorCache = {
+      accent: v("--accent"), wave: v("--wave"), seg: v("--seg"),
+      markSeg: v("--mark-seg") || "#4a1f24",
+      markWave: v("--mark-wave") || "#c07078",
+      markAccent: v("--mark-accent") || "#e07078",
+    };
+  }
+  return colorCache;
+}
+
+function fetchJson(url, { bust = false } = {}) {
+  // Index-Dateien: no-store + optional Cache-Bust, sonst bleiben neue Aufnahmen unsichtbar
+  const u = bust ? `${url}${url.includes("?") ? "&" : "?"}_=${Date.now()}` : url;
+  return fetch(u, { cache: bust ? "no-store" : "no-cache" })
+    .then(r => (r.ok ? r.json() : null))
+    .catch(() => null);
+}
+
+// ------------------------------------------------------------------ Player
+
+class RelayPlayer {
+  constructor(root, relay) {
+    this.relay = relay;
+    this.id = relay.id;
+    this.root = root;
+
+    this.t = Date.now();          // Zeitposition unter dem Abspielmarker (UTC ms)
+    this.hourStarts = [];         // belegte Stunden (UTC ms), sortiert
+    this.hourSet = new Set();
+    this.localDays = new Set();   // Ortszeit-Tage mit Aufnahmen (für den Kalender)
+    this.hourCache = new Map();   // Stunde → { at, promise, recs }
+    this.wfCache = new Map();     // Aufnahme-id → Waveform | "loading" | "error"
+
+    this.current = null;          // gerade gespielte/ausgewählte Aufnahme
+    this.playing = false;         // Wunsch des Benutzers (Play gedrückt)
+    this.group = null;            // gekoppelte Ausgabe/Eingabe (PlayerGroup)
+    this.clock = null;            // stilles Weiterlaufen, solange nur der Partner eine Aufnahme hat
+    this.scrubbing = false;       // Zeitleiste wird gerade bewegt
+    this.drag = null;
+    this.pointers = new Map();    // aktive Finger/Mauszeiger (für Zwei-Finger-Zoom)
+    this.pinch = null;
+    this.span = DEFAULT_SPAN;     // sichtbarer Zeitraum (zoombar)
+    this.dirty = true;
+    this.shownDay = "";
+    this.calMonth = null;         // { y, m } des angezeigten Kalendermonats
+
+    this.audio = new Audio();
+    this.audio.preload = "none";  // MP3 erst beim Abspielen laden
+    this.audio.addEventListener("ended", () => this.onEnded());
+    // Pause/Play von außen (Medientasten, Headset, Browser-/Windows-Mediensteuerung)
+    // übernehmen, sonst startet das nächste Verschieben die Wiedergabe wieder
+    this.audio.addEventListener("pause", () => {
+      if (this.internalAudio || this.scrubbing || this.clock || this.audio.ended || !this.playing) return;
+      this.playing = false;
+      this.updateUi();
+    });
+    this.audio.addEventListener("play", () => {
+      if (this.internalAudio || this.playing) return;
+      this.playing = true;
+      this.updateUi();
+    });
+    this.audio.addEventListener("error", () => {
+      if (!this.audio.getAttribute("src")) return;
+      this.playing = false;
+      this.setInfo("MP3 konnte nicht geladen werden");
+      this.updateUi();
+    });
+
+    this.buildDom();
+  }
+
+  // ---------------------------------------------------------------- Aufbau
+
+  buildDom() {
+    const q = sel => this.root.querySelector(sel);
+    q(".p-name").textContent = this.relay.name || this.id;
+    q(".p-freq").textContent = this.relay.frequency_hz
+      ? `${(this.relay.frequency_hz / 1e6).toFixed(4).replace(".", ",").replace(/0$/, "")} MHz` : "";
+    const kind = q(".p-kind");
+    kind.textContent = { input: "Eingabe", output: "Ausgabe" }[this.relay.kind] || "";
+    kind.classList.toggle("out", this.relay.kind === "output");
+
+    this.el = {
+      calTitle: q(".cal-title"), calGrid: q(".cal-grid"),
+      date: q(".tl-date"), time: q(".tl-time"),
+      tl: q(".tl"), canvas: q("canvas"), empty: q(".tl-empty"),
+      play: q(".btn-play"), prev: q(".btn-prev"), next: q(".btn-next"),
+      dl: q(".btn-dl"), mark: q(".btn-mark"), markLabel: q(".mark-label"),
+      info: q(".rec-info"), sound: q(".p-sound"),
+      zoomIn: q(".btn-zoom-in"), zoomOut: q(".btn-zoom-out"), zoomLabel: q(".zoom-label"),
+      calToggle: q(".cal-toggle"), calToggleDate: q(".cal-toggle-date"),
+    };
+    this.el.calToggle.addEventListener("click", () => this.setCalOpen(!this.root.classList.contains("cal-open")));
+    this.el.zoomIn.addEventListener("click", () => this.zoomStep(1));
+    this.el.zoomOut.addEventListener("click", () => this.zoomStep(-1));
+    this.setSpan(DEFAULT_SPAN);
+    this.ctx = this.el.canvas.getContext("2d");
+
+    q(".cal-prev").addEventListener("click", () => this.shiftMonth(-1));
+    q(".cal-next").addEventListener("click", () => this.shiftMonth(1));
+    this.el.play.addEventListener("click", () => this.togglePlay());
+    this.el.prev.addEventListener("click", () => this.jumpPrev());
+    this.el.next.addEventListener("click", () => this.jumpNext());
+    this.el.dl.addEventListener("click", () => this.download());
+    this.el.mark.addEventListener("click", () => this.toggleMark());
+
+    // Zeitleiste ziehen (Maus, Touch, Stift)
+    const tl = this.el.tl;
+    tl.addEventListener("pointerdown", e => this.onPointerDown(e));
+    tl.addEventListener("pointermove", e => this.onPointerMove(e));
+    tl.addEventListener("pointerup", e => this.onPointerUp(e));
+    tl.addEventListener("pointercancel", e => this.onPointerUp(e));
+    tl.addEventListener("wheel", e => this.onWheel(e), { passive: false });
+
+    new ResizeObserver(() => this.resize()).observe(tl);
+  }
+
+  async init() {
+    await this.loadIndex();
+    // Start: Beginn der neuesten Aufnahme
+    const last = this.hourStarts[this.hourStarts.length - 1];
+    if (last !== undefined) {
+      const recs = await this.getHour(last);
+      this.t = recs.length ? recs[recs.length - 1].start : last;
+    }
+    this.dirty = true;
+    this.updateUi();
+    setInterval(() => this.refreshLive(), REFRESH_MS);
+  }
+
+  // ---------------------------------------------------------------- Daten
+
+  /** Index + Stunden um „jetzt“ aktiv nachladen (unabhängig vom Zeichen-dirty). */
+  async refreshLive() {
+    await this.loadIndex();
+    const now = Date.now();
+    const want = new Set([hourOf(now) - HOUR, hourOf(now)]);
+    // Sichtbare Stunden ebenfalls auffrischen, falls der Nutzer dort steht
+    const from = hourOf(this.t - this.span / 2) - HOUR;
+    const to = hourOf(this.t + this.span / 2) + HOUR;
+    for (let hs = from; hs <= to; hs += HOUR) want.add(hs);
+    await Promise.all([...want].map(hs => this.getHour(hs, true)));
+    this.dirty = true;
+  }
+
+  async loadIndex() {
+    const dj = await fetchJson(`data/${this.id}/days.json`, { bust: true });
+    if (!dj) return;
+    let hours = dj.hours;
+    if (!hours) {
+      // älteres Format ohne Stundenliste: aus den Tagesdateien ermitteln
+      hours = {};
+      for (const d of dj.days || []) {
+        const dd = await fetchJson(`data/${this.id}/${d}.json`, { bust: true });
+        hours[d] = dd ? Object.keys(dd.hours || {}) : [];
+      }
+    }
+    const hs = [];
+    for (const [d, list] of Object.entries(hours)) {
+      for (const h of list) hs.push(Date.parse(`${d}T${h}:00:00Z`));
+    }
+    hs.sort((a, b) => a - b);
+    this.hourStarts = hs;
+    this.hourSet = new Set(hs);
+    // Ortszeit-Offsets sind ganze Stunden → jede UTC-Stunde liegt in genau einem Ortstag
+    this.localDays = new Set(hs.map(dayKey));
+    this.renderCalendar();
+    this.dirty = true;
+  }
+
+  /** Aufnahmen einer UTC-Stunde (gecacht; laufende Stunden werden aufgefrischt). */
+  getHour(hs, force = false) {
+    if (!this.hourSet.has(hs)) return Promise.resolve([]);
+    const old = this.hourCache.get(hs);
+    if (old && !force) {
+      // Nach Stundenende noch LIVE_KEEP_MS auf Upload-Nachzügler prüfen
+      const finished = hs + HOUR < Date.now() - LIVE_KEEP_MS;
+      if (!old.recs || finished || Date.now() - old.at < LIVE_HOUR_MAX_AGE) return old.promise;
+    }
+    const d = new Date(hs);
+    const day = d.toISOString().slice(0, 10);
+    const entry = { at: Date.now(), recs: old ? old.recs : null, promise: null };
+    entry.promise = fetchJson(
+      `data/${this.id}/${day}/${pad(d.getUTCHours())}.json`,
+      { bust: true }
+    ).then(j => {
+      const recs = ((j && j.recordings) || [])
+        .map(e => this.makeRec(e, day))
+        .filter(r => Number.isFinite(r.start))
+        .sort((a, b) => a.start - b.start);
+      entry.recs = recs;
+      this.dirty = true;
+      return recs;
+    });
+    this.hourCache.set(hs, entry);
+    return entry.promise;
+  }
+
+  makeRec(e, day) {
+    const start = parseTime(e.start_utc);
+    let dur = (+e.duration_s || 0) * 1000;
+    if (!dur && e.end_utc) dur = parseTime(e.end_utc) - start;
+    const base = `rec/${this.id}/${day}`;
+    return {
+      id: e.id,
+      start,
+      end: start + Math.max(dur, 1),
+      dur: dur / 1000,
+      mp3: e.mp3_url || `${base}/${e.mp3}`,
+      wf: e.waveform_url || (e.waveform ? `${base}/${e.waveform}` : ""),
+      file: e.mp3,
+    };
+  }
+
+  cachedRecs(hs) {
+    const c = this.hourCache.get(hs);
+    return (c && c.recs) || [];
+  }
+
+  /** Aufnahmen im sichtbaren Bereich; lädt fehlende Stunden (inkl. davor/danach) nach. */
+  visibleRecs() {
+    const from = hourOf(this.t - this.span / 2) - HOUR;  // Stunde davor: lange Aufnahmen ragen hinein
+    const to = hourOf(this.t + this.span / 2) + HOUR;    // Stunde danach im Hintergrund vorladen
+    const out = [];
+    for (let hs = from; hs <= to; hs += HOUR) {
+      this.getHour(hs);
+      out.push(...this.cachedRecs(hs));
+    }
+    return out;
+  }
+
+  /** Aufnahme, in der der Zeitpunkt liegt (aus dem Cache). */
+  recAt(t) {
+    for (const hs of [hourOf(t), hourOf(t) - HOUR]) {
+      const r = this.cachedRecs(hs).find(r => r.start <= t && t <= r.end);
+      if (r) return r;
+    }
+    return null;
+  }
+
+  /** Erste Aufnahme, die nach `after` beginnt – auch über Tage hinweg. */
+  async nextRec(after) {
+    const h0 = hourOf(after);
+    for (const hs of this.hourStarts) {
+      if (hs < h0) continue;
+      const r = (await this.getHour(hs)).find(r => r.start > after);
+      if (r) return r;
+    }
+    return null;
+  }
+
+  /** Letzte Aufnahme, die vor `before` beginnt. */
+  async prevRec(before) {
+    for (let i = this.hourStarts.length - 1; i >= 0; i--) {
+      const hs = this.hourStarts[i];
+      if (hs > before) continue;
+      const recs = await this.getHour(hs);
+      for (let k = recs.length - 1; k >= 0; k--) if (recs[k].start < before) return recs[k];
+    }
+    return null;
+  }
+
+  waveform(rec) {
+    const c = this.wfCache.get(rec.id);
+    if (c !== undefined) return typeof c === "object" ? c : null;
+    if (!rec.wf) { this.wfCache.set(rec.id, "error"); return null; }
+    this.wfCache.set(rec.id, "loading");
+    // ?v=: Waveform-Dateien werden lange gecacht; bei neuem Format Version erhöhen
+    fetch(`${rec.wf}?v=${WAVEFORM_VERSION}`).then(r => (r.ok ? r.json() : null)).then(j => {
+      if (!j || !Array.isArray(j.min)) throw new Error();
+      // Effektivwert je Abschnitt; ältere Dateien ohne rms: aus Min/Max abschätzen
+      const rms = Array.isArray(j.rms) && j.rms.length === j.min.length
+        ? j.rms
+        : j.min.map((lo, i) => (j.max[i] - lo) * 0.2);
+      this.wfCache.set(rec.id, { rms, n: rms.length });
+      this.dirty = true;
+    }).catch(() => this.wfCache.set(rec.id, "error"));
+    return null;
+  }
+
+  // ---------------------------------------------------------------- Wiedergabe
+
+  async togglePlay() {
+    // Play beim stummen Partner: Ton wechselt hierher, die Zeit läuft weiter
+    if (this.activate()) return this.play();
+    if (this.playing) this.pause();
+    else await this.play();
+  }
+
+  /**
+   * Gekoppelte Player: dieser wird der mit Ton, übernimmt Zeit und Play-Zustand.
+   * Liefert true, wenn umgeschaltet wurde.
+   */
+  activate() {
+    const g = this.group;
+    if (!g || g.active === this) return false;
+    const old = g.active;
+    this.t = old.t;
+    this.playing = old.playing;
+    if (old.anim) { cancelAnimationFrame(old.anim); old.anim = null; }
+    clearTimeout(old.wheelTimer);
+    old.playing = false;
+    old.scrubbing = false;
+    old.drag = null;
+    old.clock = null;
+    old.audio.pause();
+    g.active = this;
+    for (const m of g.members) { m.dirty = true; m.updateUi(); }
+    return true;
+  }
+
+  /** Andere Relais anhalten (gekoppelte Ausgabe/Eingabe bleibt synchron). */
+  silenceOthers() {
+    for (const p of window.relayPlayers || []) {
+      if (p === this) continue;
+      if (this.group && p.group === this.group) continue;
+      if (!p.playing && !p.scrubbing && !p.clock && p.audio.paused) continue;
+      if (p.anim) { cancelAnimationFrame(p.anim); p.anim = null; }
+      clearTimeout(p.wheelTimer);
+      p.playing = false;
+      p.scrubbing = false;
+      p.drag = null;
+      p.clock = null;
+      p.pinch = null;
+      p.pointers.clear();
+      p.el.tl.classList.remove("dragging");
+      p.audio.pause();
+      p.updateUi();
+    }
+  }
+
+  pause() {
+    this.playing = false;
+    this.clock = null;
+    this.audio.pause();
+    this.updateUi();
+  }
+
+  /** Ab der Markerposition spielen; in einer Lücke die nächste Aufnahme wählen. */
+  async play() {
+    this.silenceOthers();
+    this.playing = true;
+    this.updateUi();
+    await this.continueAt(this.t);
+  }
+
+  /**
+   * Wiedergabe bei Zeitpunkt t fortsetzen. Eigene Aufnahme → mit Ton; hat nur der
+   * gekoppelte Partner dort eine Aufnahme → still weiterlaufen; sonst zur nächsten
+   * Aufnahme (in der Gruppe: der nächsten von Ausgabe oder Eingabe).
+   */
+  async continueAt(t) {
+    const members = this.group ? this.group.members : [this];
+    await Promise.all(members.flatMap(m => [m.getHour(hourOf(t)), m.getHour(hourOf(t) - HOUR)]));
+    if (!this.playing) return;  // inzwischen pausiert
+    const live = m => { const r = m.recAt(t); return r && t < r.end - 50 ? r : null; };
+    const own = live(this);
+    if (own) {
+      this.t = t;
+      this.startRec(own, (t - own.start) / 1000);
+      return;
+    }
+    if (members.some(m => m !== this && live(m))) {
+      this.t = t;
+      this.startClock();
+      return;
+    }
+    const nexts = await Promise.all(members.map(m => m.nextRec(t)));
+    if (!this.playing) return;
+    const n = nexts.filter(Boolean).sort((a, b) => a.start - b.start)[0];
+    if (!n) {
+      this.playing = false;
+      this.t = t;
+      this.setInfo("Keine weitere Aufnahme");
+      this.updateUi();
+      return;
+    }
+    return this.continueAt(n.start);
+  }
+
+  startClock() {
+    this.audio.pause();
+    this.clock = { wall: performance.now(), t: this.t };
+    this.dirty = true;
+    this.updateUi();
+  }
+
+  /** Stilles Weiterlaufen: eigene Aufnahme erreicht → Ton; Partner fertig → nächste suchen. */
+  tickClock() {
+    const t = this.clock.t + (performance.now() - this.clock.wall);
+    this.t = t;
+    this.dirty = true;
+    const own = this.recAt(t);
+    const partnerBusy = this.group.members.some(m => {
+      if (m === this) return false;
+      const r = m.recAt(t);
+      return r && t < r.end - 50;
+    });
+    if ((own && t < own.end - 50) || !partnerBusy) {
+      this.clock = null;
+      this.continueAt(t);
+    }
+  }
+
+  startRec(rec, offsetS) {
+    const a = this.audio;
+    this.clock = null;
+    this.current = rec;
+    this.internalAudio = true;
+    if (a.dataset.id !== rec.id) {
+      a.src = rec.mp3;
+      a.dataset.id = rec.id;
+    }
+    const seek = () => {
+      try { a.currentTime = Math.max(0, offsetS); } catch (_) { /* noch nicht bereit */ }
+    };
+    if (a.readyState >= 1) seek();
+    else a.addEventListener("loadedmetadata", seek, { once: true });
+    a.play().then(() => {
+      this.internalAudio = false;
+      // inzwischen Pause gedrückt, während die MP3 noch lud
+      if (!this.playing) a.pause();
+    }).catch(err => {
+      this.internalAudio = false;
+      if (err.name === "AbortError") return;
+      this.playing = false;
+      // Browser erlauben Ton erst nach einem Klick/Tipp auf die Seite (Mausrad zählt nicht)
+      this.setInfo(err.name === "NotAllowedError"
+        ? "Zum Abspielen einmal in die Zeitleiste klicken"
+        : "Wiedergabe nicht möglich");
+      this.updateUi();
+    });
+    this.dirty = true;
+    this.updateUi();
+  }
+
+  /** Aufnahme zu Ende: Lücke überspringen und die nächste starten (auch am nächsten Tag). */
+  async onEnded() {
+    const cur = this.current;
+    if (!cur || !this.playing || this.scrubbing) return;
+    await this.continueAt(cur.end);
+  }
+
+  /** Bezugsaufnahme für Vor/Zurück/Download. */
+  selected() {
+    const r = this.recAt(this.t);
+    if (r) return r;
+    return this.playing ? this.current : null;
+  }
+
+  async jumpPrev() {
+    this.activate();
+    const cur = this.selected();
+    // Mehr als 3 s in einer Aufnahme: erst an deren Anfang, sonst zur vorherigen
+    if (cur && this.t - cur.start > 3000) return this.goTo(cur);
+    const r = await this.prevRec(cur ? cur.start : this.t);
+    if (r) this.goTo(r);
+  }
+
+  async jumpNext() {
+    this.activate();
+    const cur = this.selected();
+    const r = await this.nextRec(cur ? cur.start : this.t);
+    if (r) this.goTo(r);
+  }
+
+  goTo(rec) {
+    this.t = rec.start;
+    this.current = rec;
+    this.dirty = true;
+    if (this.playing) this.startRec(rec, 0);
+    else this.updateUi();
+  }
+
+  download() {
+    const r = this.selected() || this.current;
+    if (!r) return;
+    const a = document.createElement("a");
+    a.href = r.mp3;
+    a.download = r.file || `${r.id}.mp3`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+  }
+
+  /** Aufnahme unter dem Marker (oder die gerade gespielte) markieren/entfernen. */
+  toggleMark() {
+    const r = this.selected() || this.current;
+    if (!r || typeof Marks === "undefined") return;
+    Marks.toggle({
+      id: r.id,
+      relay_id: this.id,
+      relay_name: this.relay.name || this.id,
+      kind: this.relay.kind || "output",
+      start: r.start,
+      dur: r.dur,
+      mp3: r.mp3,
+      file: r.file || `${r.id}.mp3`,
+    });
+    this.dirty = true;
+    this.updateUi();
+  }
+
+  // ---------------------------------------------------------------- Zeitleiste bedienen
+
+  get msPerPx() {
+    return this.span / Math.max(1, this.el.tl.clientWidth);
+  }
+
+  // ---------------------------------------------------------------- Zoom
+
+  /** Sichtbaren Zeitraum setzen (1 min … 24 h); gezoomt wird um den Marker. */
+  setSpan(span, fromGroup = false) {
+    this.span = Math.min(MAX_SPAN, Math.max(MIN_SPAN, span));
+    if (this.group && !fromGroup) {
+      for (const m of this.group.members) if (m !== this) m.setSpan(this.span, true);
+    }
+    const s = this.span;
+    let label;
+    if (s < MIN) label = `${Math.round(s / 1000)} s`;
+    else if (s < 2 * HOUR) label = `${Math.round(s / MIN)} min`;
+    else label = `${(Math.round(s / HOUR * 10) / 10).toString().replace(".", ",")} h`;
+    this.el.zoomLabel.textContent = label;
+    this.el.zoomIn.disabled = s <= MIN_SPAN;
+    this.el.zoomOut.disabled = s >= MAX_SPAN;
+    this.dirty = true;
+  }
+
+  /** Zoom-Tasten: zur nächsten Stufe (dir > 0 = hineinzoomen). */
+  zoomStep(dir) {
+    const s = this.span;
+    const next = dir > 0
+      ? [...ZOOM_STEPS].reverse().find(z => z < s * 0.99)
+      : ZOOM_STEPS.find(z => z > s * 1.01);
+    if (next) this.setSpan(next);
+  }
+
+  /** Benutzer bewegt die Zeitleiste: Wiedergabe startet automatisch. */
+  beginScrub() {
+    this.activate();
+    this.silenceOthers();
+    this.scrubbing = true;
+    this.clock = null;
+    this.lastScrubT = this.t;
+    if (this.anim) cancelAnimationFrame(this.anim);
+    if (!this.playing) {
+      this.playing = true;
+      this.infoText = "";
+      this.updateUi();
+    }
+  }
+
+  /**
+   * Während des Verschiebens bei laufender Wiedergabe: immer das spielen, was
+   * unter dem Marker liegt; in einer Lücke ist es still.
+   */
+  followScrub() {
+    const now = performance.now();
+    if (this.lastScrubSeek && now - this.lastScrubSeek < 120) return;
+    const a = this.audio;
+    const r = this.recAt(this.t);
+    if (!r) {
+      if (!a.paused) a.pause();
+      return;
+    }
+    const offset = (this.t - r.start) / 1000;
+    const sameRec = this.current && this.current.id === r.id && a.dataset.id === r.id;
+    // Zeitleiste steht still (Maus gedrückt, aber nicht bewegt): einfach weiterlaufen lassen
+    if (sameRec && !a.paused && Math.abs(this.t - this.lastScrubT) < 300) return;
+    this.lastScrubSeek = now;
+    this.lastScrubT = this.t;
+    this.startRec(r, offset);
+  }
+
+  /** Nach dem Verschieben: sanft einrasten, dann ggf. an der neuen Stelle weiterspielen. */
+  settle() {
+    // vor dem Beginn großzügig einrasten, innerhalb der Aufnahme nur ganz am Anfang,
+    // damit jede Stelle einer Aufnahme erreichbar bleibt
+    const tolBefore = SNAP_PX * this.msPerPx;
+    const tolInside = Math.min(tolBefore, SNAP_INSIDE_MS);
+    let target = null;
+    for (const r of this.visibleRecs()) {
+      const d = r.start - this.t;
+      const ok = d >= 0 ? d <= tolBefore : -d <= tolInside;
+      if (ok && (target === null || Math.abs(d) < Math.abs(target - this.t))) target = r.start;
+    }
+    if (target !== null && this.recAt(this.t) && this.recAt(this.t).start !== target) target = null;
+    const done = () => {
+      this.scrubbing = false;
+      const r = this.recAt(this.t);
+      if (r) this.current = r;
+      if (this.playing) this.play();
+      this.updateUi();
+    };
+    if (target === null) return done();
+    const from = this.t;
+    const t0 = performance.now();
+    const step = now => {
+      const k = Math.min(1, (now - t0) / 160);
+      this.t = from + (target - from) * (1 - Math.pow(1 - k, 3));
+      this.dirty = true;
+      if (k < 1) this.anim = requestAnimationFrame(step);
+      else { this.anim = null; done(); }
+    };
+    this.anim = requestAnimationFrame(step);
+  }
+
+  /** Abstand zweier Finger (für Pinch-Zoom). */
+  pinchDist(a, b) {
+    return Math.max(20, Math.hypot(a.x - b.x, a.y - b.y));
+  }
+
+  onPointerDown(e) {
+    if (e.button !== 0) return;
+    this.activate();
+    this.el.tl.setPointerCapture(e.pointerId);
+    this.pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (this.pointers.size === 2) {
+      // zweiter Finger: Ziehen abbrechen, stattdessen zoomen
+      const [a, b] = [...this.pointers.values()];
+      this.pinch = { dist: this.pinchDist(a, b), span: this.span };
+      if (this.drag) {
+        this.t = this.drag.t0;
+        if (this.drag.startedPlay) { this.playing = false; this.audio.pause(); }
+        this.drag = null;
+      }
+      this.scrubbing = false;
+      this.el.tl.classList.remove("dragging");
+      this.updateUi();
+      return;
+    }
+    if (this.pinch) return;
+    this.el.tl.classList.add("dragging");
+    this.drag = { x: e.clientX, t0: this.t, moved: false, startedPlay: !this.playing };
+    this.beginScrub();
+  }
+
+  onPointerMove(e) {
+    if (this.pointers.has(e.pointerId)) this.pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (this.pinch && this.pointers.size === 2) {
+      const [a, b] = [...this.pointers.values()];
+      this.setSpan(this.pinch.span * this.pinch.dist / this.pinchDist(a, b));
+      return;
+    }
+    if (!this.drag) return;
+    const dx = e.clientX - this.drag.x;
+    if (Math.abs(dx) > 3) this.drag.moved = true;
+    if (!this.drag.moved) return;
+    this.t = this.drag.t0 - dx * this.msPerPx;
+    this.dirty = true;
+  }
+
+  onPointerUp(e) {
+    this.pointers.delete(e.pointerId);
+    if (this.pinch) {
+      if (this.pointers.size === 0) this.pinch = null;
+      return;
+    }
+    if (!this.drag) return;
+    this.el.tl.classList.remove("dragging");
+    if (!this.drag.moved && e.type === "pointerup") {
+      // einfacher Klick: angeklickte Zeit unter den Marker holen
+      const rect = this.el.tl.getBoundingClientRect();
+      this.t = this.drag.t0 + (e.clientX - rect.left - rect.width / 2) * this.msPerPx;
+    }
+    this.drag = null;
+    this.dirty = true;
+    this.settle();
+  }
+
+  onWheel(e) {
+    e.preventDefault();
+    const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? this.el.tl.clientWidth : 1;
+    if (e.ctrlKey) {
+      // Strg + Mausrad (und Touchpad-Pinch, den Browser als Strg+Rad melden): zoomen
+      this.setSpan(this.span * Math.exp(e.deltaY * unit * 0.002));
+      return;
+    }
+    const delta = (Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY) * unit;
+    if (!this.scrubbing) this.beginScrub();
+    // gedämpft: eine Mausrad-Raste (100 px) ≈ 2 Minuten statt 6–7 Minuten
+    this.t += delta * this.msPerPx * WHEEL_FACTOR;
+    this.dirty = true;
+    clearTimeout(this.wheelTimer);
+    this.wheelTimer = setTimeout(() => this.settle(), 250);
+  }
+
+  // ---------------------------------------------------------------- Kalender
+
+  shiftMonth(delta) {
+    let { y, m } = this.calMonth;
+    m += delta;
+    if (m < 1) { m = 12; y--; }
+    if (m > 12) { m = 1; y++; }
+    this.calMonth = { y, m };
+    this.renderCalendar();
+  }
+
+  /** Handy: Kalender über der Zeitleiste auf-/zuklappen (Desktop: immer sichtbar). */
+  setCalOpen(open) {
+    this.root.classList.toggle("cal-open", open);
+    this.el.calToggle.setAttribute("aria-expanded", String(open));
+  }
+
+  /** Tag gewählt: Zeitleiste auf 00:00 Uhr dieses Tages. */
+  /**
+   * Tag gewählt: Marker auf die aktuelle Uhrzeit an diesem Tag; kommt danach an dem
+   * Tag keine Aufnahme mehr, auf die letzte Aufnahme des Tages (heute: die neueste).
+   */
+  async selectDay(y, m, d) {
+    this.activate();
+    this.setCalOpen(false);
+    if (this.playing) this.pause();
+    this.current = null;
+    const now = zparts(Date.now());
+    let target = localMidnight(y, m, d) + ((now.h * 60 + now.mi) * 60 + now.s) * 1000;
+    const day = `${y}-${pad(m)}-${pad(d)}`;
+    if (dayKey(target) !== day) target = localMidnight(y, m, d);  // Zeitumstellung
+    this.t = target;
+    this.dirty = true;
+    this.updateUi();
+
+    const [prev, next] = await Promise.all([this.prevRec(target + 1), this.nextRec(target)]);
+    if (this.t !== target) return;  // inzwischen bewegt
+    const laterToday = next && dayKey(next.start) === day;
+    if (!laterToday && prev && dayKey(prev.start) === day && prev.end < target) {
+      this.t = prev.start;
+      this.current = prev;
+      this.dirty = true;
+      this.updateUi();
+    }
+  }
+
+  renderCalendar() {
+    const sel = zparts(this.t);
+    if (!this.calMonth) this.calMonth = { y: sel.y, m: sel.m };
+    const { y, m } = this.calMonth;
+    this.el.calTitle.textContent = `${MONTHS[m - 1]} ${y}`;
+
+    const grid = this.el.calGrid;
+    grid.textContent = "";
+    for (const wd of WEEKDAYS) {
+      const s = document.createElement("span");
+      s.className = "wd";
+      s.textContent = wd;
+      grid.appendChild(s);
+    }
+    const firstWd = (new Date(Date.UTC(y, m - 1, 1)).getUTCDay() + 6) % 7;  // Montag = 0
+    for (let i = 0; i < firstWd; i++) grid.appendChild(document.createElement("span"));
+
+    const days = new Date(Date.UTC(y, m, 0)).getUTCDate();
+    const today = dayKey(Date.now());
+    const selKey = dayKey(this.t);
+    for (let d = 1; d <= days; d++) {
+      const key = `${y}-${pad(m)}-${pad(d)}`;
+      const b = document.createElement("button");
+      b.type = "button";
+      b.textContent = d;
+      if (this.localDays.has(key)) { b.classList.add("has"); b.title = "Aufnahmen vorhanden"; }
+      if (key === today) b.classList.add("today");
+      if (key === selKey) b.classList.add("sel");
+      b.addEventListener("click", () => this.selectDay(y, m, d));
+      grid.appendChild(b);
+    }
+    this.shownDay = selKey;
+  }
+
+  // ---------------------------------------------------------------- Anzeige
+
+  setInfo(text) {
+    this.infoText = text;
+    this.infoUntil = Date.now() + 3000;
+    this.updateUi();
+  }
+
+  updateUi() {
+    this.root.classList.toggle("playing", this.playing);
+    if (this.group) {
+      const active = this.group.active === this;
+      this.root.classList.toggle("muted", !active);
+      this.el.sound.hidden = false;
+      this.el.sound.textContent = active ? "Ton" : "Stumm";
+      this.el.sound.title = active
+        ? "Ausgabe und Eingabe laufen gemeinsam; der Ton kommt von hier"
+        : "Läuft mit dem Partner mit; Play oder Ziehen holt den Ton hierher";
+    }
+    this.el.play.title = this.playing ? "Pause" : "Abspielen";
+    this.el.play.setAttribute("aria-label", this.el.play.title);
+    const has = this.hourStarts.length > 0;
+    this.el.prev.disabled = !has;
+    this.el.next.disabled = !has;
+    this.el.play.disabled = !has;
+    this.el.empty.hidden = has;
+
+    const r = this.scrubbing ? null : this.selected();
+    this.el.dl.disabled = !r;
+    this.el.mark.disabled = !r;
+    const marked = Boolean(r && typeof Marks !== "undefined" && Marks.has(r.id));
+    this.el.mark.classList.toggle("marked", marked);
+    this.el.mark.setAttribute("aria-pressed", String(marked));
+    this.el.mark.title = marked ? "Markierung entfernen" : "Aufnahme markieren";
+    this.el.markLabel.textContent = marked ? "Markiert" : "Markieren";
+    if (this.infoText && Date.now() < this.infoUntil) this.el.info.textContent = this.infoText;
+    else if (r) this.el.info.textContent = `Aufnahme ${fmtClock(r.start)} · ${fmtDur(r.dur)}`;
+    else this.el.info.textContent = has ? "keine Aufnahme an dieser Stelle" : "";
+  }
+
+  resize() {
+    const dpr = window.devicePixelRatio || 1;
+    const c = this.el.canvas;
+    c.width = Math.round(this.el.tl.clientWidth * dpr);
+    c.height = Math.round(this.el.tl.clientHeight * dpr);
+    this.dirty = true;
+  }
+
+  /** Wird pro Bildschirmbild aufgerufen. */
+  frame() {
+    const a = this.audio;
+    const lead = this.group && this.group.active !== this ? this.group.active : null;
+    if (lead) {
+      // stummer Partner: Zeit des Players mit Ton übernehmen
+      if (lead.t !== this.t) {
+        this.t = lead.t;
+        this.dirty = true;
+        const r = this.recAt(this.t);
+        if (r) this.current = r;
+      }
+    } else if (this.playing && this.scrubbing) {
+      this.followScrub();
+    } else if (this.playing && this.clock) {
+      this.tickClock();
+    } else if (this.playing && this.current && !a.paused && !a.seeking && a.readyState >= 2) {
+      this.t = this.current.start + a.currentTime * 1000;
+      this.dirty = true;
+    }
+    if (!this.dirty) return;
+    this.dirty = false;
+
+    // Tageswechsel (Ziehen über Mitternacht, Autoplay): Kalender mitführen
+    const key = dayKey(this.t);
+    if (key !== this.shownDay) {
+      const p = zparts(this.t);
+      this.calMonth = { y: p.y, m: p.m };
+      this.renderCalendar();
+    }
+    const dateText = fmtDate(this.t);
+    if (dateText !== this.lastDateText) {
+      this.lastDateText = dateText;
+      this.el.date.textContent = dateText;
+      this.el.calToggleDate.textContent = dateText;
+    }
+    this.el.time.textContent = fmtClock(this.t);
+    const now = performance.now();
+    if (!this.lastUi || now - this.lastUi > 250) {
+      this.lastUi = now;
+      this.updateUi();
+    }
+    this.draw();
+  }
+
+  draw() {
+    const ctx = this.ctx;
+    const dpr = window.devicePixelRatio || 1;
+    const W = this.el.canvas.width / dpr;
+    const H = this.el.canvas.height / dpr;
+    if (W <= 0 || H <= 0) return;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+    const span = this.span;
+    const msPx = span / W;
+    const t0 = this.t - span / 2;
+    const axisH = 20;
+    const waveH = H - axisH;
+    const mid = waveH / 2;
+
+    ctx.fillStyle = "#101921";
+    ctx.fillRect(0, 0, W, H);
+
+    // Raster passend zur Zoomstufe: Linien ≥ 16 px, Beschriftungen ≥ 72 px auseinander.
+    // Ausgerichtet an der Ortszeit (volle Stunde betont, Mitternacht mit Datum).
+    const minor = TICK_STEPS.find(s => s / msPx >= 16) || TICK_STEPS[TICK_STEPS.length - 1];
+    const major = TICK_STEPS.find(s => s >= minor && s % minor === 0 && s / msPx >= 72)
+      || TICK_STEPS[TICK_STEPS.length - 1];
+    const iter = Math.min(minor, HOUR);  // Ortszeit-Offset ist eine ganze Stunde
+    ctx.font = "11px system-ui, sans-serif";
+    ctx.textBaseline = "middle";
+    ctx.textAlign = "center";
+    for (let tick = Math.ceil(t0 / iter) * iter; tick <= t0 + span; tick += iter) {
+      const p = zparts(tick);
+      const msOfDay = ((p.h * 60 + p.mi) * 60 + p.s) * 1000;
+      if (msOfDay % minor !== 0) continue;
+      const x = Math.round((tick - t0) / msPx) + 0.5;
+      const isHour = msOfDay % HOUR === 0;
+      const isMidnight = msOfDay === 0;
+      ctx.strokeStyle = isMidnight ? "#7a5a2a" : isHour ? "#2f4152" : "#1b2733";
+      ctx.lineWidth = isMidnight ? 2 : 1;
+      ctx.beginPath();
+      ctx.moveTo(x, 0);
+      ctx.lineTo(x, waveH);
+      ctx.stroke();
+      if (msOfDay % major === 0 || isMidnight) {
+        ctx.fillStyle = isMidnight ? "#f0c674" : isHour ? "#c3ced8" : "#71828f";
+        let label = major < MIN ? fmtClock(tick) : fmtHM(tick);
+        if (isMidnight) label = major >= 6 * HOUR ? `${pad(p.d)}.${pad(p.m)}.` : `${pad(p.d)}.${pad(p.m)}. 00:00`;
+        ctx.fillText(label, x, waveH + axisH / 2);
+      }
+    }
+    ctx.strokeStyle = "#273544";
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(0, waveH + 0.5);
+    ctx.lineTo(W, waveH + 0.5);
+    ctx.stroke();
+
+    // Aufnahmen als Waveform-Segmente an ihrer echten Position
+    const { accent, wave, seg, markSeg, markWave, markAccent } = themeColors();
+    const amp = mid - 6;
+    for (const r of this.visibleRecs()) {
+      const x0 = (r.start - t0) / msPx;
+      const x1 = Math.max(x0 + 1, (r.end - t0) / msPx);
+      if (x1 < 0 || x0 > W) continue;
+      const isCur = this.current && this.current.id === r.id;
+      const isMark = typeof Marks !== "undefined" && Marks.has(r.id);
+      if (x1 - x0 < SMALL_SEG_PX) {
+        // zu schmal für eine Waveform (z.B. 24-h-Ansicht): nur ein Balken, nichts nachladen
+        ctx.fillStyle = isMark ? markAccent : isCur ? accent : wave;
+        ctx.fillRect(Math.floor(x0), mid - amp * 0.6, Math.max(1, Math.round(x1 - x0)), amp * 1.2);
+        continue;
+      }
+      ctx.fillStyle = isMark ? markSeg : seg;
+      ctx.fillRect(x0, 2, x1 - x0, waveH - 4);
+      if (isMark || isCur) {
+        ctx.strokeStyle = isMark ? markAccent : accent;
+        ctx.lineWidth = isMark ? 1.5 : 1;
+        ctx.strokeRect(x0 + 0.5, 2.5, x1 - x0 - 1, waveH - 5);
+        ctx.lineWidth = 1;
+      }
+
+      const wf = this.waveform(r);
+      const playedX = (this.t - t0) / msPx;
+      const pxFrom = Math.max(0, Math.floor(x0));
+      const pxTo = Math.min(W, Math.ceil(x1));
+      for (let px = pxFrom; px < pxTo; px++) {
+        let h = 0.08;  // Platzhalter, bis die Waveform geladen ist
+        if (wf) {
+          const i0 = Math.max(0, Math.floor(((px - x0) / (x1 - x0)) * wf.n));
+          const i1 = Math.min(wf.n, Math.max(i0 + 1, Math.ceil(((px + 1 - x0) / (x1 - x0)) * wf.n)));
+          let v = 0;
+          for (let i = i0; i < i1; i++) if (wf.rms[i] > v) v = wf.rms[i];
+          h = waveHeight(v);
+        }
+        const played = isCur && px < playedX;
+        ctx.fillStyle = isMark
+          ? (played ? markAccent : markWave)
+          : (played ? accent : wave);
+        const half = Math.max(0.5, h * amp);
+        ctx.fillRect(px, mid - half, 1, half * 2);
+      }
+    }
+  }
+}
+
+// ------------------------------------------------------------------ Start
+
+async function main() {
+  const box = document.getElementById("players");
+  const tpl = document.getElementById("player-tpl");
+  const idx = await fetchJson("data/relays.json");
+  if (!idx || !Array.isArray(idx.relays)) {
+    box.innerHTML = '<p class="loading">Noch keine Daten vorhanden.</p>';
+    return;
+  }
+
+  box.textContent = "";
+  const players = [];
+  for (const relay of idx.relays) {
+    // Aktivierte Kanäle immer; deaktivierte nur, wenn noch Aufnahmen vorhanden
+    // (lokaler Player: Historie auf USB/NAS/SD bleibt sichtbar)
+    if (!relay.enabled) {
+      const dj = await fetchJson(`data/${relay.id}/days.json`);
+      if (!dj || !(dj.days || []).length) continue;
+    }
+    const root = tpl.content.firstElementChild.cloneNode(true);
+    box.appendChild(root);
+    const p = new RelayPlayer(root, relay);
+    players.push(p);
+    p.init();
+  }
+  if (!players.length) box.innerHTML = '<p class="loading">Keine Relais konfiguriert.</p>';
+
+  // Eingabe direkt unter ihre Ausgabe hängen und beide koppeln
+  for (const p of players) {
+    if (p.relay.kind !== "input" || !p.relay.parent_id) continue;
+    const parent = players.find(o => o.id === p.relay.parent_id);
+    if (!parent || parent.group) continue;
+    // Gruppe: Ausgabe, Klappknopf, Eingabe (beim Laden immer eingeklappt)
+    const wrap = document.createElement("div");
+    wrap.className = "relay-group";
+    parent.root.before(wrap);
+    const toggle = document.createElement("div");
+    toggle.className = "in-toggle";
+    toggle.innerHTML = '<button type="button" aria-expanded="false" title="Eingabe ein-/ausblenden">'
+      + '<svg viewBox="0 0 24 24"><path d="M7 10l5 5 5-5z"/></svg><span>Eingabe</span></button>';
+    wrap.append(parent.root, toggle, p.root);
+    parent.root.classList.add("linked-top");
+    p.root.classList.add("linked-bottom");
+    const btn = toggle.querySelector("button");
+    btn.addEventListener("click", () => {
+      const open = !wrap.classList.contains("open");
+      wrap.classList.toggle("open", open);
+      btn.setAttribute("aria-expanded", String(open));
+      // eingeklappt: Ton gehört wieder der Ausgabe
+      if (!open) parent.activate();
+    });
+    const g = { members: [parent, p], active: parent };
+    parent.group = g;
+    p.group = g;
+    p.setSpan(parent.span, true);
+    parent.updateUi();
+    p.updateUi();
+  }
+
+  // Desktop: Kalender seitlich wegklappen (bei Ausgabe + Eingabe für beide zusammen)
+  for (const p of players) {
+    if (p.root.classList.contains("linked-bottom")) continue;
+    const scope = p.root.closest(".relay-group") || p.root;
+    const side = document.createElement("button");
+    side.type = "button";
+    side.className = "cal-side";
+    side.title = "Kalender ein-/ausklappen";
+    side.setAttribute("aria-label", side.title);
+    side.setAttribute("aria-expanded", "false");
+    scope.classList.add("cal-closed");
+    side.innerHTML = '<svg viewBox="0 0 24 24"><path d="M14 7l-5 5 5 5z"/></svg>';
+    side.addEventListener("click", () => {
+      const closed = scope.classList.toggle("cal-closed");
+      side.setAttribute("aria-expanded", String(!closed));
+    });
+    scope.append(side);
+  }
+  window.relayPlayers = players;  // für die Fehlersuche in der Browser-Konsole
+
+  // Zähler „Markiert (N)“ im Kopf; bei Änderung Zeitleisten neu zeichnen
+  const marksCount = document.querySelector(".marks-count");
+  const refreshMarks = () => {
+    if (marksCount && typeof Marks !== "undefined") {
+      marksCount.textContent = `(${Marks.count()})`;
+    }
+    for (const p of players) { p.dirty = true; p.updateUi(); }
+  };
+  if (typeof Marks !== "undefined") {
+    Marks.onChange(refreshMarks);
+    refreshMarks();
+  }
+
+  // Neue/entfernte Relais (z.B. Eingabe aktiviert) ohne manuelles Neuladen übernehmen;
+  // während der Wiedergabe warten, damit nichts abbricht
+  const signature = j => JSON.stringify((j.relays || []).map(r => [r.id, r.kind, r.enabled, r.parent_id]));
+  const known = signature(idx);
+  let changed = false;
+  setInterval(async () => {
+    if (!changed) {
+      const j = await fetchJson("data/relays.json");
+      if (j && Array.isArray(j.relays) && signature(j) !== known) changed = true;
+    }
+    if (changed && !players.some(p => p.playing || p.scrubbing)) location.reload();
+  }, REFRESH_MS);
+
+  const loop = () => {
+    // Player mit Ton zuerst, damit stumme Partner im selben Bild dieselbe Zeit zeigen
+    for (const p of players) if (!p.group || p.group.active === p) p.frame();
+    for (const p of players) if (p.group && p.group.active !== p) p.frame();
+    requestAnimationFrame(loop);
+  };
+  requestAnimationFrame(loop);
+}
+
+main();

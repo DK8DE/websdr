@@ -1,0 +1,241 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+Steuerung der WebSDR-systemd-Dienste (nur Whitelist).
+
+Aktionen: start / stop / restart / enable / disable.
+Status ohne sudo; Änderungen mit sudo -n (siehe sudoers-websdr).
+"""
+
+from __future__ import annotations
+
+import json
+import subprocess
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Optional
+
+HOME = Path.home() / "websdr"
+RUN_DIR = HOME / "run"
+RESTART_NEEDED_PATH = RUN_DIR / "restart_needed.json"
+
+# Kurzname → Unit
+SERVICES: dict[str, str] = {
+    "multi-rx": "websdr-multi-rx",
+    "upload": "websdr-upload",
+    "web": "websdr-web",
+}
+
+ACTIONS = frozenset({"start", "stop", "restart", "enable", "disable"})
+
+# Labels für die UI
+SERVICE_LABELS = {
+    "multi-rx": "Empfang (multi_rx)",
+    "upload": "Upload",
+    "web": "Config-Web",
+}
+
+
+def _run(cmd: list[str], *, sudo: bool = False, timeout: float = 60) -> tuple[int, str, str]:
+    full = (["sudo", "-n"] + cmd) if sudo else cmd
+    try:
+        r = subprocess.run(
+            full,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            check=False,
+        )
+        return r.returncode, (r.stdout or "").strip(), (r.stderr or "").strip()
+    except FileNotFoundError:
+        return 127, "", "Befehl nicht gefunden"
+    except subprocess.TimeoutExpired:
+        return 124, "", "Timeout"
+
+
+def unit_name(key: str) -> Optional[str]:
+    return SERVICES.get(key)
+
+
+def list_keys() -> list[str]:
+    return list(SERVICES.keys())
+
+
+def _show(unit: str, props: list[str]) -> dict[str, str]:
+    code, out, _err = _run(["systemctl", "show", unit, "--no-pager", *[f"-p{p}" for p in props]])
+    result: dict[str, str] = {}
+    if code != 0:
+        return result
+    for line in out.splitlines():
+        if "=" in line:
+            k, v = line.split("=", 1)
+            result[k] = v
+    return result
+
+
+def _last_journal_error(unit: str) -> str:
+    code, out, _ = _run(
+        [
+            "journalctl",
+            "-u",
+            unit,
+            "-n",
+            "30",
+            "--no-pager",
+            "-o",
+            "cat",
+            "--priority",
+            "0..3",
+        ]
+    )
+    if code != 0 or not out:
+        # Fallback: letzte Zeilen mit Fehler-Stichwort
+        code, out, _ = _run(
+            ["journalctl", "-u", unit, "-n", "8", "--no-pager", "-o", "short-iso"]
+        )
+        if code != 0:
+            return ""
+        for line in reversed(out.splitlines()):
+            low = line.lower()
+            if "error" in low or "fail" in low or "traceback" in low:
+                return line[-200:]
+        return ""
+    lines = [ln.strip() for ln in out.splitlines() if ln.strip()]
+    return lines[-1][-200:] if lines else ""
+
+
+def service_status(key: str) -> dict[str, Any]:
+    unit = unit_name(key)
+    if not unit:
+        return {"key": key, "ok": False, "error": "unbekannter Dienst"}
+    props = _show(
+        unit,
+        [
+            "Id",
+            "ActiveState",
+            "SubState",
+            "UnitFileState",
+            "ActiveEnterTimestamp",
+            "InactiveEnterTimestamp",
+            "Result",
+            "NRestarts",
+            "MainPID",
+            "FragmentPath",
+        ],
+    )
+    active = props.get("ActiveState", "unknown")
+    enabled = props.get("UnitFileState", "unknown")
+    entered = props.get("ActiveEnterTimestamp") or ""
+    runtime_s = None
+    if active == "active" and entered and entered != "n/a":
+        # z.B. "Wed 2026-11-25 14:34:07 GMT"
+        try:
+            # systemctl --property=ActiveEnterTimestampMonotonic is easier
+            mono = _show(unit, ["ActiveEnterTimestampMonotonic"])
+            mono_us = int(mono.get("ActiveEnterTimestampMonotonic") or "0")
+            # Compare to now via /proc/uptime roughly: use ExecMainStartTimestampMonotonic
+            boot = Path("/proc/uptime").read_text().split()[0]
+            uptime_us = int(float(boot) * 1_000_000)
+            if mono_us > 0 and uptime_us >= mono_us:
+                runtime_s = int((uptime_us - mono_us) / 1_000_000)
+        except (OSError, ValueError):
+            runtime_s = None
+
+    return {
+        "key": key,
+        "unit": unit,
+        "label": SERVICE_LABELS.get(key, key),
+        "ok": True,
+        "active": active,
+        "sub": props.get("SubState", ""),
+        "enabled": enabled,
+        "enabled_bool": enabled in ("enabled", "enabled-runtime", "static"),
+        "result": props.get("Result", ""),
+        "restarts": int(props.get("NRestarts") or 0),
+        "pid": int(props.get("MainPID") or 0),
+        "active_since": entered if entered != "n/a" else "",
+        "runtime_s": runtime_s,
+        "runtime_human": _fmt_runtime(runtime_s),
+        "last_error": _last_journal_error(unit) if active != "active" else "",
+    }
+
+
+def _fmt_runtime(seconds: Optional[int]) -> str:
+    if seconds is None:
+        return "—"
+    s = int(seconds)
+    if s < 60:
+        return f"{s} s"
+    m, s = divmod(s, 60)
+    if m < 60:
+        return f"{m} min"
+    h, m = divmod(m, 60)
+    if h < 48:
+        return f"{h} h {m} min"
+    d, h = divmod(h, 24)
+    return f"{d} d {h} h"
+
+
+def all_statuses() -> list[dict[str, Any]]:
+    return [service_status(k) for k in list_keys()]
+
+
+def control(key: str, action: str) -> tuple[bool, str]:
+    unit = unit_name(key)
+    if not unit:
+        return False, "Unbekannter Dienst."
+    if action not in ACTIONS:
+        return False, f"Aktion nicht erlaubt: {action}"
+    # web stop/restart: erlaubt, aber Hinweis
+    code, _out, err = _run(["systemctl", action, unit], sudo=True, timeout=90)
+    if code != 0:
+        return False, err or f"systemctl {action} fehlgeschlagen ({code})"
+    if key == "multi-rx" and action in ("start", "restart"):
+        clear_restart_needed()
+    label = SERVICE_LABELS.get(key, unit)
+    verbs = {
+        "start": "gestartet",
+        "stop": "gestoppt",
+        "restart": "neu gestartet",
+        "enable": "Autostart aktiviert",
+        "disable": "Autostart deaktiviert",
+    }
+    return True, f"{label}: {verbs.get(action, action)}."
+
+
+def mark_restart_needed(reason: str) -> None:
+    RUN_DIR.mkdir(parents=True, exist_ok=True)
+    data = {
+        "multi_rx": True,
+        "reason": reason,
+        "at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+    }
+    RESTART_NEEDED_PATH.write_text(
+        json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
+    )
+
+
+def clear_restart_needed() -> None:
+    try:
+        RESTART_NEEDED_PATH.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def restart_needed() -> Optional[dict[str, Any]]:
+    try:
+        return json.loads(RESTART_NEEDED_PATH.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+
+
+def wait_inactive(unit: str, timeout_s: float = 30) -> bool:
+    """Wartet bis Dienst nicht mehr active (nach stop) – für Flush-Fenster."""
+    deadline = time.time() + timeout_s
+    while time.time() < deadline:
+        st = _show(unit, ["ActiveState"]).get("ActiveState")
+        if st in ("inactive", "failed", "dead"):
+            return True
+        time.sleep(0.4)
+    return False

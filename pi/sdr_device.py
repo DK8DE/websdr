@@ -1,0 +1,274 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+Einheitliche SDR-Schnittstelle.
+
+Aktuell: RTL-SDR / DX Patrol. Später erweiterbar (Airspy, SDRplay, …).
+
+Frequenzen in der Config und auf Webseiten = Amateurfunkfrequenz (Empfang).
+Hardware-LO: f_hardware = f_empfang + hardware_offset_hz
+"""
+
+from __future__ import annotations
+
+from abc import ABC, abstractmethod
+from dataclasses import dataclass
+from typing import Any, Callable, Optional
+
+import numpy as np
+
+
+@dataclass
+class SdrDeviceInfo:
+    """Erkanntes Gerät (für die Web-UI)."""
+
+    index: int
+    serial: str
+    label: str
+    driver: str = "rtl-sdr"
+    vendor_product: str = ""
+
+
+@dataclass
+class SdrOpenConfig:
+    """Öffnungsparameter aus config.json → sdr."""
+
+    device_index: Optional[int] = None
+    serial: str = ""
+    sample_rate_hz: float = 1_024_000.0
+    center_freq_hz: float = 145_662_500.0  # Amateurfunk-Mitte
+    hardware_offset_hz: float = 0.0
+    gain_db: float = 40.2
+    ppm: int = 0
+
+
+def hardware_freq_hz(receive_hz: float, hardware_offset_hz: float) -> float:
+    """Zentrale Umrechnung: Empfangsfrequenz → SDR-Hardwarefrequenz."""
+    return float(receive_hz) + float(hardware_offset_hz or 0.0)
+
+
+def list_rtl_devices() -> list[SdrDeviceInfo]:
+    """Angeschlossene RTL-SDR auflisten (ohne Gerät zu blockieren, wenn möglich)."""
+    try:
+        from rtlsdr import RtlSdr
+    except ImportError:
+        return []
+
+    serials: list[str] = []
+    try:
+        serials = list(RtlSdr.get_device_serial_addresses() or [])
+    except Exception:
+        return []
+
+    out: list[SdrDeviceInfo] = []
+    for i, ser in enumerate(serials):
+        ser_s = str(ser or "").strip() or f"index-{i}"
+        out.append(
+            SdrDeviceInfo(
+                index=i,
+                serial=ser_s,
+                label=f"RTL-SDR #{i} · SN {ser_s}",
+                driver="rtl-sdr",
+                vendor_product="RTL2832U",
+            )
+        )
+    return out
+
+
+class SdrSource(ABC):
+    """Abstrakte IQ-Quelle."""
+
+    @abstractmethod
+    def open(self, cfg: SdrOpenConfig) -> None:
+        ...
+
+    @abstractmethod
+    def close(self) -> None:
+        ...
+
+    @abstractmethod
+    def start_async(self, on_bytes: Callable[[bytes, Any], None], num_bytes: int) -> None:
+        ...
+
+    @abstractmethod
+    def cancel_async(self) -> None:
+        ...
+
+    @property
+    @abstractmethod
+    def sample_rate_hz(self) -> float:
+        ...
+
+    @property
+    @abstractmethod
+    def center_freq_hz(self) -> float:
+        """Tatsächlich eingestellte Hardware-Mittenfrequenz."""
+        ...
+
+    @property
+    @abstractmethod
+    def receive_center_hz(self) -> float:
+        """Amateurfunk-Mitte (ohne Hardware-Offset)."""
+        ...
+
+    @property
+    def driver_name(self) -> str:
+        return "unknown"
+
+    @property
+    def device_label(self) -> str:
+        return ""
+
+
+class RtlSdrSource(SdrSource):
+    """RTL-SDR über pyrtlsdr."""
+
+    def __init__(self) -> None:
+        self._sdr = None
+        self._cfg: Optional[SdrOpenConfig] = None
+        self._receive_center = 0.0
+        self._label = ""
+
+    @property
+    def driver_name(self) -> str:
+        return "rtl-sdr"
+
+    @property
+    def device_label(self) -> str:
+        return self._label
+
+    def open(self, cfg: SdrOpenConfig) -> None:
+        from rtlsdr import RtlSdr
+
+        self._cfg = cfg
+        self._receive_center = float(cfg.center_freq_hz)
+        kwargs: dict[str, Any] = {}
+        serial = (cfg.serial or "").strip()
+        if serial:
+            kwargs["serial_number"] = serial
+            self._label = f"RTL-SDR SN {serial}"
+        elif cfg.device_index is not None:
+            kwargs["device_index"] = int(cfg.device_index)
+            self._label = f"RTL-SDR #{int(cfg.device_index)}"
+        else:
+            kwargs["device_index"] = 0
+            self._label = "RTL-SDR #0"
+
+        self._sdr = RtlSdr(**kwargs)
+        self._sdr.sample_rate = float(cfg.sample_rate_hz)
+        hw = hardware_freq_hz(cfg.center_freq_hz, cfg.hardware_offset_hz)
+        self._sdr.center_freq = hw
+        self._sdr.gain = float(cfg.gain_db)
+        try:
+            self._sdr.freq_correction = int(cfg.ppm)
+        except Exception:
+            pass
+
+        # Seriennummer nach dem Öffnen ergänzen
+        try:
+            serials = list(RtlSdr.get_device_serial_addresses() or [])
+            idx = int(kwargs.get("device_index", 0))
+            if 0 <= idx < len(serials) and not serial:
+                self._label = f"RTL-SDR #{idx} · SN {serials[idx]}"
+        except Exception:
+            pass
+
+    def close(self) -> None:
+        if self._sdr is not None:
+            try:
+                self._sdr.close()
+            except Exception:
+                pass
+            self._sdr = None
+
+    def start_async(self, on_bytes: Callable[[bytes, Any], None], num_bytes: int) -> None:
+        if self._sdr is None:
+            raise RuntimeError("SDR nicht geöffnet")
+        self._sdr.read_bytes_async(on_bytes, num_bytes=num_bytes)
+
+    def cancel_async(self) -> None:
+        if self._sdr is None:
+            return
+        try:
+            self._sdr.cancel_read_async()
+        except Exception:
+            pass
+
+    @property
+    def sample_rate_hz(self) -> float:
+        if self._sdr is None:
+            return 0.0
+        return float(self._sdr.sample_rate)
+
+    @property
+    def center_freq_hz(self) -> float:
+        if self._sdr is None:
+            return 0.0
+        return float(self._sdr.center_freq)
+
+    @property
+    def receive_center_hz(self) -> float:
+        return float(self._receive_center)
+
+
+def open_sdr_from_config(sdr_section: dict[str, Any], center_receive_hz: float, sample_rate_hz: float) -> SdrSource:
+    """
+    SDR aus Config-Abschnitt öffnen.
+
+    center_receive_hz / Anzeige = Amateurfunk; Offset nur hier addieren.
+    """
+    driver = str(sdr_section.get("driver") or "rtl-sdr").lower()
+    if driver not in ("rtl-sdr", "rtlsdr", "rtl", "dx-patrol", "dxpatrol"):
+        raise ValueError(f"Unbekannter SDR-Treiber: {driver}")
+
+    serial = str(sdr_section.get("serial") or "").strip()
+    idx_raw = sdr_section.get("device_index")
+    device_index: Optional[int]
+    try:
+        device_index = int(idx_raw) if idx_raw is not None and str(idx_raw) != "" else None
+    except (TypeError, ValueError):
+        device_index = None
+
+    cfg = SdrOpenConfig(
+        device_index=device_index,
+        serial=serial,
+        sample_rate_hz=float(sample_rate_hz),
+        center_freq_hz=float(center_receive_hz),
+        hardware_offset_hz=float(sdr_section.get("hardware_offset_hz") or 0.0),
+        gain_db=float(sdr_section.get("gain_db", 40.2)),
+        ppm=int(sdr_section.get("ppm") or 0),
+    )
+    src = RtlSdrSource()
+    src.open(cfg)
+    return src
+
+
+def validate_center_with_offset(
+    receive_center_hz: float,
+    hardware_offset_hz: float,
+    sample_rate_hz: float,
+    channel_freqs_hz: list[float],
+) -> list[str]:
+    """Bandbreiten-Check auf Empfangsfrequenzen; Hinweis auf Hardware-LO."""
+    warnings: list[str] = []
+    half = 0.4 * float(sample_rate_hz)
+    for f in channel_freqs_hz:
+        off = abs(float(f) - float(receive_center_hz))
+        if off > half:
+            warnings.append(
+                f"Kanal {f/1e6:.4f} MHz: Offset {off/1e3:.1f} kHz außerhalb "
+                f"±{half/1e3:.0f} kHz bei {sample_rate_hz/1e3:.0f} kS/s"
+            )
+    hw = hardware_freq_hz(receive_center_hz, hardware_offset_hz)
+    if abs(hardware_offset_hz) >= 1.0:
+        warnings.append(
+            f"Hardware-LO {hw/1e6:.4f} MHz "
+            f"(Empfang {receive_center_hz/1e6:.4f} MHz + Offset {hardware_offset_hz/1e3:+.1f} kHz)"
+        )
+    # Plausibilität RTL-SDR typischer Bereich ~24–1766 MHz
+    if hw < 24e6 or hw > 1766e6:
+        warnings.append(
+            f"Hardwarefrequenz {hw/1e6:.3f} MHz liegt außerhalb des typischen RTL-SDR-Bereichs "
+            f"(24–1766 MHz) – Offset prüfen"
+        )
+    return warnings

@@ -1,0 +1,10 @@
+{
+  "host": "",
+  "port": 21,
+  "user": "",
+  "password": "",
+  "remote_dir": "/public_html/websdr",
+  "secure": true,
+  "verify_tls": true,
+  "passive": true
+}

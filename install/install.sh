@@ -1,0 +1,138 @@
+#!/bin/bash
+# WebSDR – Idiotensichere Neuinstallation (Raspberry Pi OS / Debian)
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+VERSION="$(tr -d '[:space:]' < "$ROOT/VERSION" 2>/dev/null || echo "0.0.0")"
+
+if [[ "$(id -u)" -ne 0 ]]; then
+  echo "Bitte mit sudo starten:  sudo ./install/install.sh"
+  exit 1
+fi
+
+if [[ -n "${SUDO_USER:-}" && "${SUDO_USER}" != "root" ]]; then
+  REAL_USER="$SUDO_USER"
+else
+  REAL_USER="$(logname 2>/dev/null || echo pi)"
+fi
+REAL_HOME="$(getent passwd "$REAL_USER" | cut -d: -f6)"
+WEBSDR_HOME="${REAL_HOME}/websdr"
+
+echo "=========================================="
+echo " WebSDR ${VERSION} – Installation"
+echo " Benutzer: ${REAL_USER}"
+echo " Ziel:     ${WEBSDR_HOME}"
+echo "=========================================="
+
+if ! command -v apt-get >/dev/null; then
+  echo "Fehler: apt-get nicht gefunden. Nur Debian/Raspberry Pi OS."
+  exit 1
+fi
+
+export DEBIAN_FRONTEND=noninteractive
+echo "[1/8] Pakete …"
+apt-get update -y
+apt-get install -y \
+  python3 python3-venv python3-pip \
+  rtl-sdr librtlsdr0 \
+  lame cifs-utils exfatprogs \
+  network-manager usbutils curl ca-certificates
+
+echo "[2/8] RTL-SDR Kernel-Treiber deaktivieren …"
+install -m 644 "$ROOT/packaging/blacklist-rtl-dvb.conf" /etc/modprobe.d/blacklist-rtl-dvb.conf
+install -m 644 "$ROOT/packaging/99-websdr-rtl-sdr.rules" /etc/udev/rules.d/99-websdr-rtl-sdr.rules
+udevadm control --reload-rules || true
+udevadm trigger || true
+for m in dvb_usb_rtl28xxu dvb_usb_v2 rtl2832_sdr rtl2832 rtl2830 r820t dvb_core; do
+  modprobe -r "$m" 2>/dev/null || true
+done
+
+echo "[3/8] Gruppen & Mounts …"
+usermod -aG plugdev,video "$REAL_USER" || true
+mkdir -p /mnt/websdr-usb /mnt/websdr-nas
+chown "${REAL_USER}:${REAL_USER}" /mnt/websdr-usb /mnt/websdr-nas || true
+
+echo "[4/8] journald begrenzen …"
+mkdir -p /etc/systemd/journald.conf.d
+install -m 644 "$ROOT/packaging/journald-websdr.conf" /etc/systemd/journald.conf.d/websdr.conf
+systemctl restart systemd-journald || true
+
+echo "[5/8] Dateien nach ${WEBSDR_HOME} …"
+mkdir -p "$WEBSDR_HOME"/{bin,site,recordings,logs,index,run,config_backups}
+# Code
+rsync -a --delete --exclude '__pycache__' --exclude '*.pyc' "$ROOT/pi/" "$WEBSDR_HOME/bin/"
+rsync -a --delete "$ROOT/site/" "$WEBSDR_HOME/site/"
+install -m 644 "$ROOT/VERSION" "$WEBSDR_HOME/VERSION"
+install -m 644 "$ROOT/requirements.txt" "$WEBSDR_HOME/requirements.txt"
+# Config nur wenn fehlend
+if [[ ! -f "$WEBSDR_HOME/config.json" ]]; then
+  if [[ -f "$ROOT/config.example.json" ]]; then
+    install -m 644 "$ROOT/config.example.json" "$WEBSDR_HOME/config.json"
+  fi
+fi
+chown -R "${REAL_USER}:${REAL_USER}" "$WEBSDR_HOME"
+
+echo "[6/8] Python-venv …"
+if [[ ! -x "$WEBSDR_HOME/venv/bin/python" ]]; then
+  sudo -u "$REAL_USER" python3 -m venv "$WEBSDR_HOME/venv"
+fi
+sudo -u "$REAL_USER" "$WEBSDR_HOME/venv/bin/pip" install --upgrade pip
+sudo -u "$REAL_USER" "$WEBSDR_HOME/venv/bin/pip" install -r "$WEBSDR_HOME/requirements.txt"
+
+# Web-Secret
+ENV_FILE="/etc/websdr.env"
+if [[ ! -f "$ENV_FILE" ]]; then
+  SECRET="$(openssl rand -hex 24 2>/dev/null || head -c 48 /dev/urandom | xxd -p)"
+  umask 077
+  cat > "$ENV_FILE" <<EOF
+WEBSDR_WEB_SECRET=${SECRET}
+WEBSDR_CONFIG=${WEBSDR_HOME}/config.json
+WEBSDR_GITHUB_REPO=${WEBSDR_GITHUB_REPO:-}
+EOF
+  chmod 600 "$ENV_FILE"
+fi
+
+echo "[7/8] systemd + sudoers …"
+subst() {
+  sed -e "s|__WEBSDR_USER__|${REAL_USER}|g" \
+      -e "s|/home/__WEBSDR_USER__/websdr|${WEBSDR_HOME}|g" \
+      "$1"
+}
+
+for unit in websdr-multi-rx.service websdr-upload.service websdr-web.service \
+            websdr-net-rollback.service websdr-net-rollback.timer; do
+  src="$ROOT/packaging/systemd/$unit"
+  [[ -f "$src" ]] || src="$ROOT/pi/$unit"
+  subst "$src" > "/etc/systemd/system/$unit"
+done
+
+subst "$ROOT/packaging/sudoers-websdr.in" > /etc/sudoers.d/websdr
+chmod 440 /etc/sudoers.d/websdr
+if ! visudo -cf /etc/sudoers.d/websdr; then
+  echo "Fehler: sudoers ungültig – abgebrochen."
+  rm -f /etc/sudoers.d/websdr
+  exit 1
+fi
+
+chmod +x "$WEBSDR_HOME/bin/"*.sh 2>/dev/null || true
+chmod +x "$WEBSDR_HOME/bin/websdr_update_apply.sh" 2>/dev/null || true
+
+systemctl daemon-reload
+systemctl enable websdr-multi-rx.service websdr-upload.service websdr-web.service
+systemctl restart websdr-web.service || systemctl start websdr-web.service
+systemctl restart websdr-upload.service || systemctl start websdr-upload.service
+systemctl restart websdr-multi-rx.service || systemctl start websdr-multi-rx.service || true
+
+echo "[8/8] Kurzcheck …"
+IP="$(hostname -I 2>/dev/null | awk '{print $1}')"
+IP="${IP:-<IP-des-Pi>}"
+sudo -u "$REAL_USER" "$WEBSDR_HOME/venv/bin/python" -c "import flask, numpy; print('Python-Module OK')" || true
+
+echo
+echo "=========================================="
+echo " Installation fertig."
+echo " Config-UI:  http://${IP}:8088/"
+echo " Login:      Admin / Admin  (Passwort sofort ändern)"
+echo " Rufzeichen & Relais in der Web-UI eintragen."
+echo " SDR neu einstecken falls rtl_test noch scheitert."
+echo "=========================================="

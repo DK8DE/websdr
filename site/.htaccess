@@ -1,0 +1,25 @@
+# WebSDR-Player: eigene Regeln für /websdr/
+
+# mod_pagespeed benennt player.js/css um; die umbenannten Adressen gibt es
+# nicht als Datei und würden von der Hauptseite nach /de/ umgeleitet
+<IfModule pagespeed_module>
+  ModPagespeed off
+</IfModule>
+
+# Eigene RewriteEngine: die Umleitungsregeln der Hauptseite gelten hier nicht
+RewriteEngine On
+
+<IfModule mod_headers.c>
+  # Index ändert sich laufend
+  <FilesMatch "\.(json|html|js|css)$">
+    Header set Cache-Control "no-cache"
+  </FilesMatch>
+  # Aufnahmen ändern sich nie
+  <FilesMatch "\.(mp3)$|\.waveform\.json$">
+    Header set Cache-Control "public, max-age=2592000, immutable"
+  </FilesMatch>
+</IfModule>
+
+<IfModule mod_mime.c>
+  AddType audio/mpeg .mp3
+</IfModule>

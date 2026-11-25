@@ -1,0 +1,40 @@
+# Secrets & lokal
+EINRICHTUNG.md
+pi/config.json
+pi/sdr_config.env
+# Live-Config bleibt lokal; Example ist config.example.json
+**/ftp.json
+**/nas.json
+**/auth.json
+**/upload_state.json
+**/site_manifest.json
+**/live_status.json
+**/config.factory.json
+**/config_backups/
+**/recordings/
+**/logs/
+**/index/
+**/run/
+**/venv/
+**/.venv/
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+*.swp
+.idea/
+.vscode/
+*.tmp
+_tmp_*.py
+_migrate_websdr.py
+
+# Build / Release lokal
+dist/
+*.tar.gz
+*.sha256

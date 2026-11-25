@@ -1,0 +1,121 @@
+{
+  "version": 1,
+  "comment": "Beispiel-Konfiguration – beim Install nach ~/websdr/config.json kopieren und anpassen",
+  "station_callsign": "",
+
+  "sdr": {
+    "driver": "rtl-sdr",
+    "device_index": 0,
+    "serial": "",
+    "hardware_offset_hz": 0,
+    "ppm": 0,
+    "gain_db": 40.2,
+    "sample_rate_hz": "auto",
+    "center_freq_mode": "auto",
+    "center_freq_hz": null,
+    "block_ms": 100,
+    "channel_bw_hz": 12500
+  },
+
+  "audio": {
+    "sample_rate_hz": 16000,
+    "mp3_bitrate_kbps": 64
+  },
+
+  "paths": {
+    "recordings": "~/websdr/recordings",
+    "logs": "~/websdr/logs",
+    "index": "~/websdr/index"
+  },
+
+  "logging": {
+    "level": "INFO",
+    "dir": "~/websdr/logs",
+    "max_file_mb": 5,
+    "max_total_mb": 40,
+    "retain_days": 90
+  },
+
+  "upload": {
+    "enabled": false,
+    "interval_s": 20
+  },
+
+  "storage": {
+    "ftp": { "enabled": false },
+    "usb": {
+      "enabled": false,
+      "uuid": "",
+      "mount_point": "/mnt/websdr-usb",
+      "subdir": "websdr",
+      "min_free_gb": 10,
+      "target_free_gb": 20,
+      "cleanup_enabled": true
+    },
+    "nas": {
+      "enabled": false,
+      "mount_point": "/mnt/websdr-nas",
+      "subdir": "websdr"
+    },
+    "ignore_nas_if_ftp_ok": false
+  },
+
+  "retention": {
+    "local_days": 7,
+    "remote_days": 60,
+    "remote_max_files": 50000
+  },
+
+  "sd_guard": {
+    "warn_gb": 2.0,
+    "stop_gb": 1.0,
+    "resume_gb": 3.0,
+    "check_interval_s": 30
+  },
+
+  "player": {
+    "enabled": true,
+    "public_https_base": "",
+    "https_timeout_s": 12
+  },
+
+  "defaults": {
+    "squelch": {
+      "open_ratio": 0.92,
+      "close_ratio": 0.97,
+      "hang_s": 3.0,
+      "tail_s": 1.5,
+      "prebuffer_s": 0.5,
+      "calibrate_s": 4.0,
+      "threshold": 0
+    },
+    "filter": {
+      "notch_hz": [],
+      "highpass_hz": 300,
+      "lowpass_hz": 3200
+    },
+    "record": true,
+    "volume": 8.0
+  },
+
+  "relays": [
+    {
+      "id": "example",
+      "name": "Beispiel-Relais",
+      "enabled": false,
+      "frequency_hz": 145700000,
+      "record": true,
+      "filter": {
+        "notch_hz": [],
+        "highpass_hz": 300,
+        "lowpass_hz": 3200
+      },
+      "squelch": {},
+      "input": {
+        "enabled": false,
+        "shift_hz": -600000
+      },
+      "comment": "Frequenz und Name anpassen, dann aktivieren"
+    }
+  ]
+}
