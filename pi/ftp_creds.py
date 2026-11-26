@@ -18,7 +18,8 @@ import time
 from pathlib import Path
 from typing import Any, Optional
 
-HOME = Path.home() / "websdr"
+from runtime_home import HOME  # noqa: E402
+
 DEFAULT_PATH = HOME / "ftp.json"
 
 # Felder, die die Web-UI sehen darf (ohne Passwortwert)
@@ -34,7 +35,7 @@ PUBLIC_KEYS = (
 
 
 def cred_path() -> Path:
-    return Path(os.environ.get("WEBSDR_FTP", str(DEFAULT_PATH)))
+    return Path(os.environ.get("WEBSDR_FTP") or os.environ.get("AUFZEICHNEN_FTP") or str(DEFAULT_PATH))
 
 
 def default_cred() -> dict[str, Any]:

@@ -33,7 +33,7 @@ from storage_targets import (
 )
 from storage_usb import status_for_config
 
-HOME = Path.home() / "websdr"
+from runtime_home import HOME  # noqa: E402
 STEM_DAY_RE = re.compile(r"_(\d{8})T")
 
 
@@ -314,9 +314,15 @@ def connections(cfg) -> dict[str, Any]:
     player = get_player_cfg(cfg.raw)
     services = {s["key"]: s for s in all_statuses()}
 
-    # SDR: Geräte auflisten (leicht) + Dienst
+    # SDR: Gerät auflisten + Empfangsdienst. Liste kann bei belegtem Stick
+    # leer sein — laufender multi-rx gilt dann trotzdem als OK.
     sdr_ok = False
     sdr_label = "kein Gerät"
+    rx_active = False
+    try:
+        rx_active = (services.get("multi-rx") or {}).get("active") == "active"
+    except Exception:
+        rx_active = False
     try:
         from sdr_device import list_rtl_devices
 
@@ -324,11 +330,20 @@ def connections(cfg) -> dict[str, Any]:
         if devs:
             sdr_ok = True
             d0 = devs[0]
-            sdr_label = d0.get("label") or d0.get("serial") or "RTL-SDR"
+            sdr_label = getattr(d0, "label", None) or getattr(d0, "serial", None) or "RTL-SDR"
+        elif rx_active:
+            # Stick ist vom Empfang belegt → Auflisten oft leer/fehlerhaft
+            sdr_ok = True
+            serial = str((cfg.sdr or {}).get("serial") or "").strip()
+            sdr_label = f"RTL-SDR SN {serial}" if serial else "RTL-SDR (in Betrieb)"
         else:
             sdr_label = "nicht gefunden"
     except Exception:
-        sdr_label = "Prüfung fehlgeschlagen"
+        if rx_active:
+            sdr_ok = True
+            sdr_label = "RTL-SDR (in Betrieb)"
+        else:
+            sdr_label = "Prüfung fehlgeschlagen"
 
     ftp = storage.get("ftp") or {}
     from ftp_creds import load_cred
@@ -338,17 +353,30 @@ def connections(cfg) -> dict[str, Any]:
 
     usb = storage.get("usb") or {}
     usb_st = status_for_config(usb)
+    usb_mp = str(usb_st.get("mount_point") or usb.get("mount_point") or "").strip()
+    usb_detail = usb_mp or (
+        usb_st.get("message") or ("OK" if usb_st.get("mounted") else "nicht gemountet")
+    )
+
     nas = storage.get("nas") or {}
     nas_ok, nas_msg = (False, "deaktiviert")
+    nas_detail = "deaktiviert"
     if nas.get("enabled"):
+        from storage_nas import load_nas_cred, unc_path
+
+        nas_cred = load_nas_cred()
+        share = unc_path(nas_cred) if (nas_cred.get("server") and nas_cred.get("share")) else ""
+        sub = str(nas_cred.get("subdir") or nas.get("subdir") or "").strip().strip("/")
+        if share and sub:
+            nas_detail = f"{share}/{sub}"
+        elif share:
+            nas_detail = share
+        else:
+            nas_detail = "Freigabe nicht konfiguriert"
         nas_mp = Path(str(nas.get("mount_point") or "/mnt/websdr-nas"))
         nas_ok, nas_msg = is_mount_usable(nas_mp)
-        if nas_ok:
-            try:
-                nf, nt = free_space_gb(nas_mp)
-                nas_msg = f"{round(nf, 1)} / {round(nt, 1)} GB frei"
-            except OSError:
-                pass
+        if not nas_ok and nas_msg:
+            nas_detail = f"{nas_detail} · {nas_msg}"
 
     def _svc(key: str) -> dict[str, Any]:
         s = services.get(key) or {}
@@ -363,19 +391,59 @@ def connections(cfg) -> dict[str, Any]:
             return {"state": "disabled", "ok": True if disabled_ok else False, "detail": detail or "deaktiviert"}
         return {"state": "ok" if ok else "error", "ok": ok, "detail": detail}
 
+    # Zeitserver / NTP-Sync
+    ntp_enabled = False
+    ntp_sync = False
+    ntp_servers = ""
+    try:
+        from time_ctl import time_status
+
+        ts = time_status()
+        ntp_enabled = bool(ts.get("ntp_enabled"))
+        ntp_sync = bool(ts.get("ntp_synchronized"))
+        ntp_servers = str(ts.get("ntp_servers") or "").strip()
+        if not ntp_servers:
+            # Runtime-Server aus timesyncd, falls Config leer
+            out = _run(["timedatectl", "show-timesync", "-p", "ServerName"])
+            for line in (out or "").splitlines():
+                if line.startswith("ServerName="):
+                    ntp_servers = line.split("=", 1)[1].strip()
+                    break
+    except Exception:
+        pass
+
+    from i18n_lib import t as i18n_t
+
+    loc = "de"
+    try:
+        from flask import g
+
+        loc = getattr(g, "locale", "de") or "de"
+    except Exception:
+        pass
+
+    if not ntp_enabled:
+        ntp_detail = i18n_t("conn.ntp_off", loc)
+        ntp_ok = False
+    else:
+        sync_lab = i18n_t("conn.ntp_sync", loc) if ntp_sync else i18n_t("conn.ntp_not_sync", loc)
+        ntp_detail = f"{ntp_servers or '—'} · {sync_lab}"
+        ntp_ok = ntp_sync
+
     return {
-        "sdr": _conn(True, sdr_ok and _svc("multi-rx")["active"], sdr_label, disabled_ok=False),
+        "sdr": _conn(True, sdr_ok and rx_active, sdr_label, disabled_ok=False),
         "usb": _conn(
             bool(usb.get("enabled")),
             bool(usb_st.get("mounted")),
-            usb_st.get("message") or ("OK" if usb_st.get("mounted") else "nicht gemountet"),
+            usb_detail,
         ),
-        "nas": _conn(bool(nas.get("enabled")), nas_ok, nas_msg if nas.get("enabled") else "deaktiviert"),
+        "nas": _conn(bool(nas.get("enabled")), nas_ok, nas_detail),
         "ftp": _conn(
             bool(ftp.get("enabled")),
             ftp_configured,
             f"{cred.get('host') or '—'}" if ftp_configured else "Zugangsdaten unvollständig",
         ),
+        "ntp": _conn(True, ntp_ok if ntp_enabled else False, ntp_detail, disabled_ok=False),
         "player": (
             {"state": "ok", "ok": True, "detail": "aktiv (/player/)"}
             if player.get("enabled")
@@ -499,12 +567,36 @@ def build_dashboard(cfg, *, heavy: bool = True) -> dict[str, Any]:
     svcs = all_statuses()
     multi = next((s for s in svcs if s["key"] == "multi-rx"), {})
 
+    channels = list(cfg.channels)
+    active_outputs = sum(1 for c in channels if c.kind != "input")
+    active_inputs = sum(1 for c in channels if c.kind == "input")
+    from i18n_lib import t as i18n_t
+
+    loc = "de"
+    try:
+        from flask import g
+
+        loc = getattr(g, "locale", "de") or "de"
+    except Exception:
+        pass
+
+    relay_parts: list[str] = []
+    if active_inputs:
+        relay_parts.append(i18n_t("dash.inputs", loc, n=active_inputs))
+    if active_outputs:
+        relay_parts.append(i18n_t("dash.outputs", loc, n=active_outputs))
+    if not relay_parts:
+        relay_parts.append(i18n_t("common.none", loc))
+
     return {
         "ts": time.time(),
         "heavy": heavy,
         "service": multi.get("active") or "unknown",
         "enabled_relays": len(cfg.enabled_relays),
         "total_relays": len(cfg.relays),
+        "active_inputs": active_inputs,
+        "active_outputs": active_outputs,
+        "relays_line": " · ".join(relay_parts),
         "recording_count": stats["total"],
         "disk_free_gb": store["sd"]["free_gb"],
         "disk_total_gb": store["sd"]["total_gb"],

@@ -184,13 +184,31 @@ def build_index(cfg: Optional[AppConfig] = None, index_dir: Optional[Path] = Non
         encoding="utf-8",
     )
 
-    # station.json – Rufzeichen für Player-Titel (FTP → data/station.json)
+    # station.json – Rufzeichen + Branding (FTP → data/station.json)
     callsign = str((cfg.raw or {}).get("station_callsign") or "").strip().upper()
+    from player_sources import get_player_cfg
+
+    pl = get_player_cfg(cfg.raw or {})
+    default_lang = str(pl.get("default_lang") or "de").strip().lower()
+    if default_lang not in ("de", "en"):
+        default_lang = "de"
+    heading = str(pl.get("title") or "WebSDR").strip() or "WebSDR"
+    doc_title = f"{heading} · {callsign}" if callsign and callsign not in heading.upper() else heading
     (index_dir / "station.json").write_text(
         json.dumps(
             {
                 "callsign": callsign,
-                "title": f"WebSDR · {callsign}" if callsign else "WebSDR",
+                "title": doc_title,
+                "heading": heading,
+                "copyright": str(pl.get("copyright") or ""),
+                "hide_header": bool(pl.get("hide_header")),
+                "hide_footer": bool(pl.get("hide_footer")),
+                "marks_enabled": bool(pl.get("marks_enabled", True)),
+                "calendar_open": bool(pl.get("calendar_open")),
+                "start_zoom_min": int(pl.get("start_zoom_min") or 60),
+                "default_theme": str(pl.get("default_theme") or "system"),
+                "logo_v": int(pl.get("logo_v") or 0),
+                "default_lang": default_lang,
             },
             indent=2,
             ensure_ascii=False,
@@ -198,6 +216,14 @@ def build_index(cfg: Optional[AppConfig] = None, index_dir: Optional[Path] = Non
         + "\n",
         encoding="utf-8",
     )
+
+    # Einzelplayer-Embeds (site/{ID}.html) mit Relais-Liste abgleichen
+    try:
+        from player_embeds import sync_embed_pages
+
+        sync_embed_pages(cfg.raw or {}, cfg, player=pl)
+    except Exception:
+        pass
 
     # Tage ohne Aufnahmen mehr (Aufbewahrung abgelaufen) aus dem Index entfernen
     for relay_dir in [p for p in index_dir.iterdir() if p.is_dir()]:

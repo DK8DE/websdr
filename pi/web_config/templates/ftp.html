@@ -1,87 +1,82 @@
 {% extends "base.html" %}
-{% block title %}Speicher · WebSDR{% endblock %}
+{% block title %}{{ _('storage.title') }}{% endblock %}
 {% block body %}
 <div id="storage-feedback" class="storage-feedback" aria-live="polite"></div>
 
 <div class="card" data-storage-section="targets">
-  <h2>Speicherziele</h2>
+  <h2>{{ _('storage.targets') }}</h2>
   <p class="muted">
-    FTP, USB und NAS sind unabhängig. Mindestens ein Ziel muss aktiv sein, sonst startet der Empfang nicht.
-    Gleiche Ordnerlogik: <code>rec/&lt;relais&gt;/&lt;Tag&gt;/</code>
+    {{ _('storage.targets_help') }}
+    {{ _('storage.folder_logic') }}
   </p>
   <form method="post" data-ajax="1">
     <input type="hidden" name="section" value="targets">
-    <label class="row-check"><input type="checkbox" name="ftp_enabled" value="1" {% if storage.ftp.enabled %}checked{% endif %}> FTP / FTPS (externer Webserver)</label>
-    <label class="row-check"><input type="checkbox" name="usb_enabled" value="1" {% if storage.usb.enabled %}checked{% endif %}> USB-Festplatte</label>
-    <label class="row-check"><input type="checkbox" name="nas_enabled" value="1" {% if storage.nas.enabled %}checked{% endif %}> NAS / SMB</label>
-    <label class="row-check"><input type="checkbox" name="ignore_nas_if_ftp_ok" value="1" {% if storage.ignore_nas_if_ftp_ok %}checked{% endif %}> NAS-Ausfall ignorieren nach bestätigtem FTP-Upload</label>
-    <p class="muted">Die Sonderregel erlaubt lokales Aufräumen trotz offenem NAS – FTP ersetzt kein dauerhaftes Archiv.</p>
+    <label class="row-check"><input type="checkbox" name="ftp_enabled" value="1" {% if storage.ftp.enabled %}checked{% endif %}> {{ _('storage.ftp') }}</label>
+    <label class="row-check"><input type="checkbox" name="usb_enabled" value="1" {% if storage.usb.enabled %}checked{% endif %}> {{ _('storage.usb') }}</label>
+    <label class="row-check"><input type="checkbox" name="nas_enabled" value="1" {% if storage.nas.enabled %}checked{% endif %}> {{ _('storage.nas') }}</label>
+    <label class="row-check"><input type="checkbox" name="ignore_nas_if_ftp_ok" value="1" {% if storage.ignore_nas_if_ftp_ok %}checked{% endif %}> {{ _('storage.ignore_nas') }}</label>
+    <p class="muted">{{ _('storage.ignore_nas_help') }}</p>
     <div class="actions">
-      <button class="btn" type="submit" name="action" value="save_targets">Ziele speichern</button>
+      <button class="btn" type="submit" name="action" value="save_targets">{{ _('storage.save_targets') }}</button>
     </div>
   </form>
 </div>
 
 <div class="card" data-storage-section="ftp">
-  <h2>FTP / FTPS</h2>
-  <p class="muted">
-    Zugangsdaten nur in <code>~/websdr/ftp.json</code> (Rechte 600). Passwort wird nie an den Browser zurückgesendet.
-  </p>
+  <h2>{{ _('storage.ftp_h') }}</h2>
+  <p class="muted">{{ _('storage.ftp_creds') }}</p>
   <form method="post" data-ajax="1">
     <input type="hidden" name="section" value="ftp">
     <div class="grid2">
       <div>
-        <label for="host">Host</label>
+        <label for="host">{{ _('storage.host') }}</label>
         <input id="host" name="host" type="text" required value="{{ ftp.host }}" autocomplete="off">
-        <label for="port">Port</label>
+        <label for="port">{{ _('storage.port') }}</label>
         <input id="port" name="port" type="number" min="1" max="65535" value="{{ ftp.port }}">
-        <label for="user">Benutzer</label>
+        <label for="user">{{ _('storage.user') }}</label>
         <input id="user" name="user" type="text" required value="{{ ftp.user }}" autocomplete="username">
-        <label for="password">Passwort{% if ftp.has_password %} <span class="muted pw-hint">(gesetzt – leer lassen = behalten)</span>{% endif %}</label>
+        <label for="password">{{ _('storage.password') }}{% if ftp.has_password %} <span class="muted pw-hint">{{ _('storage.pw_set_hint') }}</span>{% endif %}</label>
         <input id="password" name="password" type="password" value="" autocomplete="new-password"
-               placeholder="{% if ftp.has_password %}••••••••{% else %}Passwort eingeben{% endif %}">
+               placeholder="{% if ftp.has_password %}••••••••{% else %}{{ _('storage.pw_enter') }}{% endif %}">
       </div>
       <div>
-        <label for="remote_dir">Remote-Verzeichnis</label>
+        <label for="remote_dir">{{ _('storage.remote_dir') }}</label>
         <input id="remote_dir" name="remote_dir" type="text" required value="{{ ftp.remote_dir }}">
-        <label class="row-check"><input type="checkbox" name="secure" value="1" {% if ftp.secure %}checked{% endif %}> FTPS (verschlüsselt)</label>
-        <label class="row-check"><input type="checkbox" name="verify_tls" value="1" {% if ftp.verify_tls %}checked{% endif %}> Serverzertifikat prüfen</label>
-        <label class="row-check"><input type="checkbox" name="passive" value="1" {% if ftp.passive %}checked{% endif %}> Passiv-Modus (PASV)</label>
-        <label for="remote_max_files">Max. MP3-Dateien auf dem Server</label>
+        <label class="row-check"><input type="checkbox" name="secure" value="1" {% if ftp.secure %}checked{% endif %}> {{ _('storage.ftps') }}</label>
+        <label class="row-check"><input type="checkbox" name="verify_tls" value="1" {% if ftp.verify_tls %}checked{% endif %}> {{ _('storage.verify_tls') }}</label>
+        <label class="row-check"><input type="checkbox" name="passive" value="1" {% if ftp.passive %}checked{% endif %}> {{ _('storage.passive') }}</label>
+        <label for="remote_max_files">{{ _('storage.remote_max_files') }}</label>
         <input id="remote_max_files" name="remote_max_files" type="number" min="1000" value="{{ retention.remote_max_files }}">
-        <label for="remote_days">Aufbewahrung Server (Tage)</label>
+        <label for="remote_days">{{ _('storage.remote_days') }}</label>
         <input id="remote_days" name="remote_days" type="number" min="1" value="{{ retention.remote_days }}">
       </div>
     </div>
     <div class="actions">
-      <button class="btn" type="submit" name="action" value="save">FTP speichern</button>
-      <button class="btn secondary" type="submit" name="action" value="test">FTP testen</button>
-      <button class="btn secondary" type="submit" name="action" value="save_test">Speichern &amp; testen</button>
+      <button class="btn" type="submit" name="action" value="save">{{ _('storage.save_ftp') }}</button>
+      <button class="btn secondary" type="submit" name="action" value="test">{{ _('storage.test_ftp') }}</button>
+      <button class="btn secondary" type="submit" name="action" value="save_test">{{ _('storage.save_test_ftp') }}</button>
     </div>
   </form>
 </div>
 
 <div class="card" data-storage-section="usb">
-  <h2>USB-Festplatte</h2>
+  <h2>{{ _('storage.usb_h') }}</h2>
   <p class="muted" id="usb-status-line">
-    Status:
-    {% if usb_status.mounted %}<span class="flash ok" style="display:inline;padding:0.15rem 0.5rem">gemountet</span>
-    {% else %}<span class="flash err" style="display:inline;padding:0.15rem 0.5rem">nicht bereit</span>{% endif %}
+    {{ _('storage.status_label') }}
+    {% if usb_status.mounted %}<span class="flash ok" style="display:inline;padding:0.15rem 0.5rem">{{ _('storage.mounted') }}</span>
+    {% else %}<span class="flash err" style="display:inline;padding:0.15rem 0.5rem">{{ _('storage.not_ready') }}</span>{% endif %}
     · <span id="usb-status-msg">{{ usb_status.message }}</span>
-    {% if usb_status.fstype %} · Dateisystem <code id="usb-fstype">{{ usb_status.fstype }}</code>{% endif %}
-    {% if usb_status.free_gb is not none %} · frei <span id="usb-free">{{ usb_status.free_gb }}</span> GB{% endif %}
+    {% if usb_status.fstype %} · {{ _('storage.fs_label') }} <code id="usb-fstype">{{ usb_status.fstype }}</code>{% endif %}
+    {% if usb_status.free_gb is not none %} · {{ _('storage.free_label') }} <span id="usb-free">{{ usb_status.free_gb }}</span> GB{% endif %}
   </p>
-  <p class="muted">
-    Empfohlen: <strong>exFAT</strong> (Windows und Linux lesen/schreiben, keine 4‑GB-Grenze wie bei FAT32/vfat).
-    Speichern hängt die Partition ein und setzt optional einen fstab-Eintrag (nofail).
-  </p>
+  <p class="muted">{{ _('storage.usb_exfat') }}</p>
   <form method="post" data-ajax="1" id="usb-form">
     <input type="hidden" name="section" value="usb">
     <div class="grid2">
       <div>
-        <label for="usb_uuid">Partition (UUID)</label>
+        <label for="usb_uuid">{{ _('storage.usb_uuid') }}</label>
         <select id="usb_uuid" name="uuid">
-          <option value="">— wählen —</option>
+          <option value="">{{ _('storage.pick') }}</option>
           {% for d in usb_status.disks %}
             {% for p in d.partitions %}
               {% if p.uuid %}
@@ -92,29 +87,28 @@
             {% endfor %}
           {% endfor %}
         </select>
-        <label for="usb_mount">Mount-Punkt</label>
+        <label for="usb_mount">{{ _('storage.mount_point') }}</label>
         <input id="usb_mount" name="mount_point" type="text" value="{{ storage.usb.mount_point }}">
-        <label for="usb_subdir">Unterverzeichnis</label>
+        <label for="usb_subdir">{{ _('storage.subdir') }}</label>
         <input id="usb_subdir" name="subdir" type="text" value="{{ storage.usb.subdir }}">
       </div>
       <div>
-        <label for="usb_min_free">Löschen beginnen unter (GB frei)</label>
+        <label for="usb_min_free">{{ _('storage.cleanup_min') }}</label>
         <input id="usb_min_free" name="min_free_gb" type="number" step="0.1" value="{{ storage.usb.min_free_gb }}">
-        <label for="usb_target_free">Löschen bis (GB frei)</label>
+        <label for="usb_target_free">{{ _('storage.cleanup_target') }}</label>
         <input id="usb_target_free" name="target_free_gb" type="number" step="0.1" value="{{ storage.usb.target_free_gb }}">
-        <label class="row-check"><input type="checkbox" name="cleanup_enabled" value="1" {% if storage.usb.cleanup_enabled %}checked{% endif %}> Automatische Speicherbereinigung</label>
+        <label class="row-check"><input type="checkbox" name="cleanup_enabled" value="1" {% if storage.usb.cleanup_enabled %}checked{% endif %}> {{ _('storage.cleanup_auto') }}</label>
       </div>
     </div>
     <div class="actions">
-      <button class="btn" type="submit" name="action" value="save_usb">Speichern &amp; einhängen</button>
-      <button class="btn secondary" type="submit" name="action" value="mount_usb">Nur einhängen</button>
-      <button class="btn secondary" type="submit" name="action" value="unmount_usb">Aushängen</button>
-      <button class="btn secondary" type="submit" name="action" value="test_usb">Schreiben testen</button>
-      <button class="btn secondary" type="submit" name="action" value="fstab_usb">fstab setzen</button>
-      <a class="btn secondary" href="{{ url_for('storage_explorer', target='usb') }}">Explorer öffnen</a>
+      <button class="btn" type="submit" name="action" value="save_usb">{{ _('storage.save_mount_usb') }}</button>
+      <button class="btn secondary" type="submit" name="action" value="mount_usb">{{ _('storage.mount_only') }}</button>
+      <button class="btn secondary" type="submit" name="action" value="unmount_usb">{{ _('storage.unmount_usb') }}</button>
+      <button class="btn secondary" type="submit" name="action" value="test_usb">{{ _('storage.test_write_usb') }}</button>
+      <a class="btn secondary" href="{{ url_for('storage_explorer', target='usb') }}">{{ _('storage.explorer') }}</a>
     </div>
   </form>
-  <form method="post" style="margin-top:1rem" data-ajax="1" data-confirm="ALLE DATEN auf der gewählten Partition werden gelöscht und als exFAT formatiert. Fortfahren?">
+  <form method="post" style="margin-top:1rem" data-ajax="1" data-confirm="{{ _('storage.format_confirm_msg') }}">
     <input type="hidden" name="section" value="usb">
     <input type="hidden" name="uuid" id="format_uuid" value="{{ storage.usb.uuid }}">
     <input type="hidden" name="mount_point" id="format_mount" value="{{ storage.usb.mount_point }}">
@@ -122,115 +116,79 @@
     <input type="hidden" name="min_free_gb" id="format_min" value="{{ storage.usb.min_free_gb }}">
     <input type="hidden" name="target_free_gb" id="format_target" value="{{ storage.usb.target_free_gb }}">
     <input type="hidden" name="cleanup_enabled" id="format_cleanup" value="{% if storage.usb.cleanup_enabled %}1{% endif %}">
-    <label for="format_confirm">Als exFAT formatieren – zur Bestätigung <code>FORMAT</code> tippen</label>
-    <input id="format_confirm" name="format_confirm" type="text" autocomplete="off" placeholder="FORMAT">
+    <label for="format_confirm">{{ _('storage.format_confirm_label') }}</label>
+    <input id="format_confirm" name="format_confirm" type="text" autocomplete="off" placeholder="{{ _('storage.format_confirm_ph') }}">
     <div class="actions">
-      <button class="btn danger" type="submit" name="action" value="format_exfat">Partition als exFAT formatieren</button>
+      <button class="btn danger" type="submit" name="action" value="format_exfat">{{ _('storage.format_exfat') }}</button>
     </div>
   </form>
 </div>
 
 <div class="card" data-storage-section="nas">
-  <h2>NAS / SMB</h2>
-  <p class="muted">Zugangsdaten in <code>~/websdr/nas.json</code> (600). Mount erfordert ggf. sudoers für <code>mount -t cifs</code>.</p>
+  <h2>{{ _('storage.nas_h') }}</h2>
+  <p class="muted">{{ _('storage.nas_creds') }}</p>
   <form method="post" data-ajax="1">
     <input type="hidden" name="section" value="nas">
     <div class="grid2">
       <div>
-        <label for="nas_server">Server</label>
+        <label for="nas_server">{{ _('storage.nas_server') }}</label>
         <input id="nas_server" name="server" type="text" value="{{ nas.server }}" placeholder="192.168.0.100">
-        <label for="nas_share">Freigabe</label>
+        <label for="nas_share">{{ _('storage.nas_share') }}</label>
         <input id="nas_share" name="share" type="text" value="{{ nas.share }}" placeholder="Aufzeichnungen">
-        <label for="nas_subdir">Unterverzeichnis</label>
+        <label for="nas_subdir">{{ _('storage.subdir') }}</label>
         <input id="nas_subdir" name="subdir" type="text" value="{{ nas.subdir }}" placeholder="SDR/Relais">
-        <label for="nas_user">Benutzer</label>
+        <label for="nas_user">{{ _('storage.user') }}</label>
         <input id="nas_user" name="username" type="text" value="{{ nas.username }}" autocomplete="username">
-        <label for="nas_password">Kennwort{% if nas.has_password %} <span class="muted pw-hint">(gesetzt – leer lassen = behalten)</span>{% endif %}</label>
+        <label for="nas_password">{{ _('storage.password') }}{% if nas.has_password %} <span class="muted pw-hint">{{ _('storage.pw_set_hint') }}</span>{% endif %}</label>
         <input id="nas_password" name="password" type="password" value="" autocomplete="new-password">
       </div>
       <div>
-        <label for="nas_domain">Domäne (optional)</label>
+        <label for="nas_domain">{{ _('storage.nas_domain') }}</label>
         <input id="nas_domain" name="domain" type="text" value="{{ nas.domain }}">
-        <label for="nas_vers">SMB-Version (leer = auto)</label>
+        <label for="nas_vers">{{ _('storage.nas_vers') }}</label>
         <input id="nas_vers" name="vers" type="text" value="{{ nas.vers }}" placeholder="3.0">
-        <label for="nas_mount">Mount-Punkt</label>
+        <label for="nas_mount">{{ _('storage.mount_point') }}</label>
         <input id="nas_mount" name="mount_point" type="text" value="{{ storage.nas.mount_point }}">
       </div>
     </div>
     <div class="actions">
-      <button class="btn" type="submit" name="action" value="save_nas">NAS speichern</button>
-      <button class="btn secondary" type="submit" name="action" value="test_nas">NAS testen</button>
-      <a class="btn secondary" href="{{ url_for('storage_explorer', target='nas') }}">Explorer öffnen</a>
-    </div>
-  </form>
-</div>
-
-<div class="card" data-storage-section="player">
-  <h2>Lokaler Player</h2>
-  <p class="muted">
-    Dieselbe Player-UI wie öffentlich, lokal unter <code>/player/</code>.
-    Unabhängig von den Speicherzielen. Quellen: USB → NAS → SD → HTTPS-Fallback.
-    Login wie diese Config-Seite.
-  </p>
-  <form method="post" data-ajax="1">
-    <input type="hidden" name="section" value="player">
-    <label class="row-check">
-      <input type="checkbox" name="player_enabled" value="1" {% if player.enabled %}checked{% endif %}>
-      Lokalen Player aktivieren
-    </label>
-    <div class="grid2">
-      <div>
-        <label for="public_https_base">HTTPS-Fallback (öffentliche Basis-URL)</label>
-        <input id="public_https_base" name="public_https_base" type="url"
-               value="{{ player.public_https_base }}" autocomplete="off">
-      </div>
-      <div>
-        <label for="https_timeout_s">HTTPS-Timeout (Sekunden)</label>
-        <input id="https_timeout_s" name="https_timeout_s" type="number" step="1" min="3"
-               value="{{ player.https_timeout_s|int }}">
-      </div>
-    </div>
-    <div class="actions">
-      <button class="btn" type="submit" name="action" value="save_player">Player speichern</button>
-      <a class="btn secondary" id="player-open-link" href="{{ url_for('player.index') }}" target="_blank" rel="noopener"
-         {% if not player.enabled %}hidden{% endif %}>Player öffnen</a>
+      <button class="btn" type="submit" name="action" value="save_nas">{{ _('storage.save_nas') }}</button>
+      <button class="btn secondary" type="submit" name="action" value="test_nas">{{ _('storage.test_nas') }}</button>
+      <a class="btn secondary" href="{{ url_for('storage_explorer', target='nas') }}">{{ _('storage.explorer') }}</a>
     </div>
   </form>
 </div>
 
 <div class="card" data-storage-section="sd">
-  <h2>SD-Kartenschutz</h2>
-  <p class="muted">
-    Schützt die System-/Aufnahme-SD. Unter Stopp-Schwelle keine neuen Aufnahmen (laufende werden beendet).
-    Upload-Dienst läuft weiter. Wiederaufnahme erst ab Wiederanlauf-Schwelle. Ein manuell gestoppter Empfangsdienst wird nicht automatisch gestartet.
-  </p>
+  <h2>{{ _('storage.sd_h') }}</h2>
+  <p class="muted">{{ _('storage.sd_help') }}</p>
   <p id="sd-status-line" class="{% if sd.status.state == 'storage_stop' %}flash err{% elif sd.status.state == 'warn' %}flash warn{% else %}muted{% endif %}">
-    Aktuell: <span id="sd-free">{{ '%.1f'|format(sd.free_gb) }}</span> GB frei · <span id="sd-msg">{{ sd.status.message }}</span>
+    {{ _('storage.sd_current') }} <span id="sd-free">{{ '%.1f'|format(sd.free_gb) }}</span> {{ _('storage.sd_gb_free') }} <span id="sd-msg">{{ sd.status.message }}</span>
   </p>
   <form method="post" data-ajax="1">
     <input type="hidden" name="section" value="sd_guard">
     <div class="grid2">
       <div>
-        <label for="warn_gb">Warnung unter (GB frei)</label>
+        <label for="warn_gb">{{ _('storage.sd_warn_label') }}</label>
         <input id="warn_gb" name="warn_gb" type="number" step="0.1" min="0.1" value="{{ sd.cfg.warn_gb }}">
-        <label for="stop_gb">Aufnahmestopp unter (GB frei)</label>
+        <label for="stop_gb">{{ _('storage.sd_stop_label') }}</label>
         <input id="stop_gb" name="stop_gb" type="number" step="0.1" min="0.1" value="{{ sd.cfg.stop_gb }}">
       </div>
       <div>
-        <label for="resume_gb">Wiederanlauf ab (GB frei)</label>
+        <label for="resume_gb">{{ _('storage.sd_resume_label') }}</label>
         <input id="resume_gb" name="resume_gb" type="number" step="0.1" min="0.1" value="{{ sd.cfg.resume_gb }}">
-        <label for="check_interval_s">Prüfintervall (Sekunden)</label>
+        <label for="check_interval_s">{{ _('storage.sd_check_interval') }}</label>
         <input id="check_interval_s" name="check_interval_s" type="number" step="1" min="5" value="{{ sd.cfg.check_interval_s|int }}">
       </div>
     </div>
     <div class="actions">
-      <button class="btn" type="submit" name="action" value="save_sd">SD-Schwellen speichern</button>
+      <button class="btn" type="submit" name="action" value="save_sd">{{ _('storage.save_sd') }}</button>
     </div>
   </form>
 </div>
 
 <div class="card" id="test-result-card" {% if not test_result %}hidden{% endif %}>
-  <h2>Testergebnis</h2>
+  <h2>{{ _('storage.test_result_h') }}</h2>
   <p id="test-result" class="flash {{ 'ok' if test_ok else 'err' }}">{{ test_result or '' }}</p>
 </div>
 {% endblock %}
@@ -238,6 +196,7 @@
 {% block scripts %}
 <script>
 (function () {
+  function t(k,p){return (window.WebsdrI18n&&WebsdrI18n.t)?WebsdrI18n.t(k,p):k;}
   const feedback = document.getElementById('storage-feedback');
   const testCard = document.getElementById('test-result-card');
   const testEl = document.getElementById('test-result');
@@ -248,11 +207,15 @@
     (messages || []).forEach(function (m) {
       const d = document.createElement('div');
       d.className = 'flash ' + (m.cat || 'ok');
+      d.setAttribute('data-autohide', '');
       d.textContent = m.text || '';
       feedback.appendChild(d);
     });
     if (messages && messages.length) {
       feedback.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      if (typeof window.websdrAutohideFlashes === 'function') {
+        window.websdrAutohideFlashes(feedback, 4000);
+      }
     }
   }
 
@@ -261,11 +224,11 @@
     const line = document.getElementById('usb-status-line');
     if (!line) return;
     const badge = st.mounted
-      ? '<span class="flash ok" style="display:inline;padding:0.15rem 0.5rem">gemountet</span>'
-      : '<span class="flash err" style="display:inline;padding:0.15rem 0.5rem">nicht bereit</span>';
-    let html = 'Status: ' + badge + ' · <span id="usb-status-msg">' + escapeHtml(st.message || '') + '</span>';
-    if (st.fstype) html += ' · Dateisystem <code id="usb-fstype">' + escapeHtml(st.fstype) + '</code>';
-    if (st.free_gb != null) html += ' · frei <span id="usb-free">' + st.free_gb + '</span> GB';
+      ? '<span class="flash ok" style="display:inline;padding:0.15rem 0.5rem">' + t('storage.mounted') + '</span>'
+      : '<span class="flash err" style="display:inline;padding:0.15rem 0.5rem">' + t('storage.not_ready') + '</span>';
+    let html = t('storage.status_label') + ' ' + badge + ' · <span id="usb-status-msg">' + escapeHtml(st.message || '') + '</span>';
+    if (st.fstype) html += ' · ' + t('storage.fs_label') + ' <code id="usb-fstype">' + escapeHtml(st.fstype) + '</code>';
+    if (st.free_gb != null) html += ' · ' + t('storage.free_label') + ' <span id="usb-free">' + st.free_gb + '</span> GB';
     line.innerHTML = html;
     const uuidSel = document.getElementById('usb_uuid');
     if (uuidSel && st.uuid && uuidSel.value !== st.uuid) {
@@ -291,7 +254,7 @@
     if (label && !label.querySelector('.pw-hint')) {
       const span = document.createElement('span');
       span.className = 'muted pw-hint';
-      span.textContent = ' (gesetzt – leer lassen = behalten)';
+      span.textContent = ' ' + t('storage.pw_set_hint');
       label.appendChild(span);
     }
   }
@@ -301,7 +264,11 @@
     if (data.test_result) {
       testCard.hidden = false;
       testEl.className = 'flash ' + (data.test_ok ? 'ok' : 'err');
+      testEl.setAttribute('data-autohide', '');
       testEl.textContent = data.test_result;
+      if (typeof window.websdrAutohideFlashes === 'function') {
+        window.websdrAutohideFlashes(testCard, 4000);
+      }
     }
     if (data.usb_status) updateUsbStatus(data.usb_status);
     if (data.nas && data.nas.has_password) markPasswordSet('nas_password');
@@ -359,7 +326,7 @@
 
       const buttons = form.querySelectorAll('button[type="submit"]');
       buttons.forEach(function (b) { b.disabled = true; });
-      showMessages([{ cat: 'warn', text: 'Bitte warten …' }]);
+      showMessages([{ cat: 'warn', text: t('storage.ajax_wait') }]);
 
       try {
         const res = await fetch(window.location.pathname, {
@@ -373,13 +340,13 @@
         });
         const ct = res.headers.get('content-type') || '';
         if (!ct.includes('application/json')) {
-          showMessages([{ cat: 'err', text: 'Unerwartete Antwort vom Server (HTTP ' + res.status + ').' }]);
+          showMessages([{ cat: 'err', text: t('storage.ajax_bad_response', {status: res.status}) }]);
           return;
         }
         const data = await res.json();
         applyPayload(data, form);
       } catch (err) {
-        showMessages([{ cat: 'err', text: 'Netzwerkfehler: ' + (err && err.message ? err.message : err) }]);
+        showMessages([{ cat: 'err', text: t('storage.ajax_network', {msg: (err && err.message ? err.message : String(err))}) }]);
       } finally {
         buttons.forEach(function (b) { b.disabled = false; });
       }

@@ -29,6 +29,7 @@ from flask import (
     Response,
     abort,
     flash,
+    g,
     jsonify,
     redirect,
     render_template,
@@ -103,6 +104,7 @@ from time_ctl import (  # noqa: E402
     set_timezone,
     time_status,
 )
+from player_embeds import embed_filename, iframe_snippet  # noqa: E402
 from player_sources import get_player_cfg  # noqa: E402
 from services_ctl import (  # noqa: E402
     all_statuses,
@@ -131,10 +133,18 @@ from storage_usb import (  # noqa: E402
 )
 from player_routes import player_bp  # noqa: E402
 from power_ctl import schedule_poweroff  # noqa: E402
+from i18n_lib import (  # noqa: E402
+    COOKIE_NAME as I18N_COOKIE,
+    all_catalogs,
+    normalize_lang,
+    resolve_request_lang,
+    t as i18n_t,
+    ui_default_lang,
+)
 
 app = Flask(__name__)
-app.secret_key = os.environ.get(
-    "WEBSDR_WEB_SECRET",
+app.secret_key = os.environ.get("WEBSDR_WEB_SECRET") or os.environ.get(
+    "AUFZEICHNEN_WEB_SECRET",
     "websdr-local-dev-change-me",
 )
 app.config.update(
@@ -142,15 +152,67 @@ app.config.update(
     SESSION_COOKIE_SAMESITE="Lax",
 )
 
-CONFIG_PATH = Path(
-    os.environ.get("WEBSDR_CONFIG", str(Path.home() / "websdr" / "config.json"))
+from runtime_home import HOME as RUNTIME_HOME  # noqa: E402
+from runtime_home import SERVICE_PREFIX, env_path, env_str  # noqa: E402
+
+CONFIG_PATH = env_path(
+    "WEBSDR_CONFIG",
+    "AUFZEICHNEN_CONFIG",
+    default=str(RUNTIME_HOME / "config.json"),
 )
-SERVICE_NAME = "websdr-multi-rx"
-LIVE_HUB = os.environ.get("WEBSDR_LIVE_HUB", "http://127.0.0.1:8090")
-LIVE_STATUS_FILE = Path.home() / "websdr" / "live_status.json"
+SERVICE_NAME = f"{SERVICE_PREFIX}-multi-rx"
+LIVE_HUB = env_str("WEBSDR_LIVE_HUB", "AUFZEICHNEN_LIVE_HUB", default="http://127.0.0.1:8090")
+LIVE_STATUS_FILE = RUNTIME_HOME / "live_status.json"
 app.config["WEBSDR_CONFIG"] = str(CONFIG_PATH)
-app.config["PLAYER_SITE_DIR"] = str(Path.home() / "websdr" / "site")
+app.config["PLAYER_SITE_DIR"] = str(RUNTIME_HOME / "site")
 app.register_blueprint(player_bp)
+
+
+@app.before_request
+def _i18n_before_request():
+    default = "de"
+    try:
+        default = ui_default_lang(_cfg().raw)
+    except Exception:
+        pass
+    lang = resolve_request_lang(
+        arg=request.args.get("lang"),
+        cookie=request.cookies.get(I18N_COOKIE),
+        default=default,
+    )
+    g.locale = lang
+
+
+@app.context_processor
+def _i18n_context():
+    locale = getattr(g, "locale", "de")
+
+    def _(key: str, **kwargs):
+        return i18n_t(key, locale, **kwargs)
+
+    return {
+        "_": _,
+        "locale": locale,
+        "i18n_catalogs": all_catalogs(),
+    }
+
+
+@app.after_request
+def _i18n_after_request(resp):
+    lang = getattr(g, "locale", None)
+    if lang and request.args.get("lang"):
+        resp.set_cookie(
+            I18N_COOKIE,
+            lang,
+            max_age=365 * 24 * 3600,
+            samesite="Lax",
+            httponly=False,
+        )
+    return resp
+
+
+def _flash(key: str, category: str = "message", **kwargs) -> None:
+    flash(i18n_t(key, getattr(g, "locale", "de"), **kwargs), category)
 
 
 def _cfg():
@@ -236,18 +298,18 @@ def login():
         pw = request.form.get("password", "")
         if verify_login(user, pw):
             session["user"] = user
-            flash("Angemeldet.", "ok")
+            _flash("flash.logged_in", "ok")
             if must_change_password():
                 return redirect(url_for("change_password"))
             return redirect(url_for("dashboard"))
-        flash("Login fehlgeschlagen.", "err")
+        _flash("flash.login_failed", "err")
     return render_template("login.html")
 
 
 @app.route("/logout")
 def logout():
     session.clear()
-    flash("Abgemeldet.", "ok")
+    _flash("flash.logged_out", "ok")
     return redirect(url_for("login"))
 
 
@@ -261,13 +323,13 @@ def change_password():
         pw = request.form.get("password", "")
         pw2 = request.form.get("password2", "")
         if len(pw) < 6:
-            flash("Passwort mindestens 6 Zeichen.", "err")
+            _flash("flash.pw_min", "err")
         elif pw != pw2:
-            flash("Passwörter stimmen nicht überein.", "err")
+            _flash("flash.pw_mismatch", "err")
         else:
             change_credentials(user, pw)
             session["user"] = user
-            flash("Zugangsdaten gespeichert.", "ok")
+            _flash("flash.credentials_saved", "ok")
             return redirect(url_for("dashboard"))
     return render_template(
         "change_password.html",
@@ -350,7 +412,7 @@ def sdr_settings():
             sdr.get("hardware_offset_hz"),
             sdr.get("ppm"),
         )
-        flash("SDR-Einstellungen gespeichert.", "ok")
+        _flash("flash.sdr_saved", "ok")
         if request.form.get("action") == "save_restart":
             ok, msg = _restart_multi_rx()
             flash(msg, "ok" if ok else "err")
@@ -415,7 +477,7 @@ def relay_edit(relay_id: str):
     entries = cfg.raw.get("relays", [])
     entry = next((e for e in entries if e.get("id") == relay_id), None)
     if entry is None:
-        flash("Relais nicht gefunden.", "err")
+        _flash("flash.relay_missing", "err")
         return redirect(url_for("relays"))
     if request.method == "POST":
         return _save_relay(cfg, relay_id, is_new=False)
@@ -437,8 +499,17 @@ def _save_relay(cfg, relay_id: str | None, is_new: bool):
         raw["_allow_relay_delete"] = True  # bewusste Löschung in der UI
         cfg.raw = raw
         save_config(cfg, CONFIG_PATH)
-        flash("Relais gelöscht.", "ok")
+        _flash("flash.relay_deleted", "ok")
         _queue_online_purge([relay_id, f"{relay_id}-in"])
+        try:
+            from player_embeds import remove_embed
+
+            if remove_embed(relay_id):
+                from ftp_upload import queue_site_resync
+
+                queue_site_resync(full=False, reason=f"Embed entfernt: {relay_id}")
+        except Exception:
+            pass
         _rebuild_index_quiet()
         ok, msg = _restart_multi_rx()
         flash(msg, "ok" if ok else "warn")
@@ -447,11 +518,11 @@ def _save_relay(cfg, relay_id: str | None, is_new: bool):
     # Kennung wird Ordnername auf dem Webserver: klein, nur a-z 0-9 - _
     new_id = re.sub(r"[^a-z0-9_-]", "", (request.form.get("id") or "").strip().lower())
     if not new_id:
-        flash("ID fehlt (erlaubt: a-z, 0-9, - und _).", "err")
+        _flash("flash.relay_id_missing", "err")
         return redirect(url_for("relays"))
 
     if is_new and any(e.get("id") == new_id for e in relays):
-        flash("ID existiert bereits.", "err")
+        _flash("flash.relay_id_exists", "err")
         return redirect(url_for("relay_new"))
 
     mhz = float(request.form.get("frequency_mhz") or 0)
@@ -498,14 +569,11 @@ def _save_relay(cfg, relay_id: str | None, is_new: bool):
 
     cfg.raw = raw
     save_config(cfg, CONFIG_PATH)
-    flash("Relais gespeichert.", "ok")
+    _flash("flash.relay_saved", "ok")
     purged = _purge_ids_after_relay_change(prev, entry)
     if purged:
         _queue_online_purge(purged)
-        flash(
-            "Online (FTP) wird für deaktivierte Kanäle bereinigt – USB/NAS bleiben erhalten.",
-            "warn",
-        )
+        _flash("flash.relay_purge_online", "warn")
 
     # Bandbreiten-Hinweis
     cfg2 = load_config(CONFIG_PATH)
@@ -514,14 +582,30 @@ def _save_relay(cfg, relay_id: str | None, is_new: bool):
 
     # Relais-Liste für die öffentliche Seite sofort aktualisieren (Upload-Dienst überträgt sie)
     _rebuild_index_quiet()
+    # Embed-HTML bei ID-Wechsel: alte Datei weg
+    if not is_new and prev and str(prev.get("id") or "") != str(entry.get("id") or ""):
+        try:
+            from player_embeds import remove_embed
+
+            remove_embed(str(prev.get("id") or ""))
+        except Exception:
+            pass
+    try:
+        from ftp_upload import queue_site_resync
+        from player_embeds import sync_embed_pages
+        from player_sources import get_player_cfg as _gpc
+
+        sync_embed_pages(cfg.raw, cfg, player=_gpc(cfg.raw))
+        queue_site_resync(full=False, reason="Relais → Embeds")
+    except Exception:
+        pass
 
     if action == "save_restart":
         ok, msg = _restart_multi_rx()
         flash(msg, "ok" if ok else "err")
     else:
         mark_restart_needed(f"Relais „{entry['id']}“ geändert")
-        flash("Gespeichert, aber der Empfänger läuft noch mit der alten Einstellung – "
-              "„Speichern & neu starten“ übernimmt sie.", "warn")
+        _flash("flash.relay_save_restart_hint", "warn")
     return redirect(url_for("relay_edit", relay_id=entry["id"]))
 
 
@@ -531,7 +615,34 @@ def _rebuild_index_quiet() -> None:
 
         build_index(load_config(CONFIG_PATH))
     except Exception as exc:  # noqa: BLE001
-        flash(f"Index konnte nicht aktualisiert werden: {exc}", "warn")
+        _flash("flash.index_update_fail", "warn", exc=exc)
+
+
+def _embed_relay_rows(cfg, player: dict) -> list[dict]:
+    base = str((player or {}).get("public_https_base") or "").rstrip("/")
+    rows: list[dict] = []
+    for r in getattr(cfg, "relays", None) or []:
+        if not getattr(r, "enabled", True):
+            continue
+        rid = str(r.id)
+        fname = embed_filename(rid)
+        rows.append(
+            {
+                "id": rid,
+                "name": r.name,
+                "file": fname,
+                "snippet": iframe_snippet(base, rid),
+                "preview_url": f"{base}/{fname}" if base else "",
+            }
+        )
+    return rows
+
+
+def _player_colors_ui(player: dict) -> dict:
+    from player_branding import COLOR_KEYS, effective_colors
+
+    eff = effective_colors(player or {})
+    return {"color_keys": list(COLOR_KEYS), "dark": eff["dark"], "light": eff["light"]}
 
 
 def _purge_ids_after_relay_change(prev: dict | None, entry: dict) -> list[str]:
@@ -567,7 +678,7 @@ def _queue_online_purge(channel_ids: list[str]) -> None:
         if queued:
             get_logger("WEB").warning("FTP-Purge vorgemerkt: %s", ", ".join(queued))
     except Exception as exc:  # noqa: BLE001
-        flash(f"Online-Löschung konnte nicht vorgemerkt werden: {exc}", "warn")
+        _flash("flash.online_purge_fail", "warn", exc=exc)
 
 
 @app.route("/account", methods=["GET", "POST"])
@@ -596,31 +707,57 @@ def account():
                 queue_site_resync(full=False)
             except Exception:
                 pass
-            flash(
-                "Rufzeichen gespeichert"
-                + (f": {call}" if call else " (Anzeige nur WebSDR)."),
+            _flash(
+                "flash.callsign_saved",
                 "ok",
+                suffix=(
+                    i18n_t("flash.callsign_suffix_call", getattr(g, "locale", "de"), call=call)
+                    if call
+                    else i18n_t("flash.callsign_suffix_plain", getattr(g, "locale", "de"))
+                ),
             )
             return redirect(url_for("account"))
+
+        if section == "ui_lang":
+            raw = deepcopy(cfg.raw)
+            ui = raw.setdefault("ui", {})
+            lang = normalize_lang(request.form.get("ui_default_lang") or "de")
+            ui["default_lang"] = lang
+            raw["ui"] = ui
+            cfg.raw = raw
+            save_config(cfg, CONFIG_PATH)
+            g.locale = lang
+            resp = redirect(url_for("account"))
+            resp.set_cookie(
+                I18N_COOKIE,
+                lang,
+                max_age=365 * 24 * 3600,
+                samesite="Lax",
+                httponly=False,
+            )
+            _flash("flash.ui_lang_saved", "ok")
+            return resp
 
         user = request.form.get("username", "").strip()
         pw = request.form.get("password", "")
         pw2 = request.form.get("password2", "")
         if not pw:
-            flash("Passwort leer – nichts geändert.", "warn")
+            _flash("flash.pw_empty", "warn")
         elif len(pw) < 6:
-            flash("Passwort mindestens 6 Zeichen.", "err")
+            _flash("flash.pw_min", "err")
         elif pw != pw2:
-            flash("Passwörter stimmen nicht überein.", "err")
+            _flash("flash.pw_mismatch", "err")
         else:
             change_credentials(user, pw)
             session["user"] = user
-            flash("Konto aktualisiert.", "ok")
+            _flash("flash.account_updated", "ok")
             return redirect(url_for("account"))
+    ui = (cfg.raw or {}).get("ui") if isinstance((cfg.raw or {}).get("ui"), dict) else {}
     return render_template(
         "account.html",
         username=auth.get("username", "Admin"),
         station_callsign=str((cfg.raw or {}).get("station_callsign") or ""),
+        ui_default_lang=normalize_lang((ui or {}).get("default_lang")),
     )
 
 
@@ -636,7 +773,7 @@ def restart_service():
 @login_required
 def poweroff():
     if not check_csrf(session, request.form.get("csrf")):
-        flash("Ungültige Anfrage (CSRF). Bitte Seite neu laden.", "err")
+        _flash("flash.csrf", "err")
         return redirect(url_for("dashboard"))
     ok, msg = schedule_poweroff(delay_s=1.2)
     get_logger("WEB").warning("Poweroff angefordert von %s: %s", session.get("user"), msg)
@@ -660,7 +797,7 @@ def backup_page():
         if section == "import" or request.form.get("action") == "import":
             f = request.files.get("bundle")
             if not f or not f.filename:
-                flash("Keine Datei gewählt.", "err")
+                _flash("flash.no_file", "err")
                 return redirect(url_for("backup_page"))
             raw = f.read(MAX_IMPORT_BYTES + 1)
             bundle, msg = parse_upload(raw)
@@ -686,11 +823,14 @@ def backup_page():
             if ok:
                 mark_restart_needed("Factory-Reset")
                 session.clear()
-                flash(msg + " Bitte neu anmelden (Admin/Admin).", "warn")
+                flash(
+                    msg + i18n_t("flash.factory_relogin_suffix", getattr(g, "locale", "de")),
+                    "warn",
+                )
                 return redirect(url_for("login"))
             return redirect(url_for("backup_page"))
 
-    bak_dir = Path.home() / "websdr" / "config_backups"
+    bak_dir = RUNTIME_HOME / "config_backups"
     last = []
     if bak_dir.is_dir():
         items = sorted(bak_dir.iterdir(), key=lambda p: p.stat().st_mtime, reverse=True)
@@ -742,7 +882,7 @@ def services_page():
 def network_page():
     log = get_logger("WEB")
     if not nm_available():
-        flash("NetworkManager ist nicht aktiv – Netzwerk-UI nicht verfügbar.", "err")
+        _flash("flash.nm_inactive", "err")
         return render_template(
             "network.html", devices=[], detail=None, pending=None
         )
@@ -860,11 +1000,11 @@ def storage_explorer_download(target: str):
 def storage_explorer_delete(target: str):
     target = (target or "").strip().lower()
     if not check_csrf(session, request.form.get("csrf")):
-        flash("Sicherheits-Token ungültig – Seite neu laden.", "err")
+        _flash("flash.csrf_token", "err")
         return redirect(url_for("storage_explorer", target=target))
     root, err = explorer_root(_cfg(), target)
     if root is None:
-        flash(err or "Ziel nicht bereit", "err")
+        flash(err or i18n_t("flash.target_not_ready", getattr(g, "locale", "de")), "err")
         return redirect(url_for("storage_explorer", target=target))
     rel = (request.form.get("path") or "").strip()
     recursive = (request.form.get("recursive") or "") in ("1", "true", "yes")
@@ -880,6 +1020,146 @@ def storage_explorer_delete(target: str):
     # Zurück in den Elternordner
     parent = rel.rsplit("/", 1)[0] if "/" in rel else ""
     return redirect(url_for("storage_explorer", target=target, path=parent))
+
+
+def _apply_player_form(raw: dict, cfg, note, log) -> dict:
+    """Webplayer-Formular speichern, Branding/Embeds anwenden. raw wird aktualisiert zurückgegeben."""
+    from player_branding import (
+        apply_branding_to_site,
+        apply_logo_uploads,
+        colors_from_form,
+        default_copyright,
+        normalize_ancestors,
+        normalize_theme,
+        normalize_zoom_min,
+    )
+    from player_embeds import sync_embed_pages
+
+    pl = raw.setdefault("player", {})
+    pl["enabled"] = "player_enabled" in request.form
+    pl["public_https_base"] = (
+        request.form.get("public_https_base") or ""
+    ).strip().rstrip("/")
+    pl["https_timeout_s"] = float(request.form.get("https_timeout_s") or 12)
+    pl["default_lang"] = normalize_lang(request.form.get("player_default_lang") or "de")
+    pl["title"] = (request.form.get("player_title") or "WebSDR").strip() or "WebSDR"
+    copyright_in = (request.form.get("player_copyright") or "").strip()
+    pl["copyright"] = copyright_in or default_copyright(raw)
+    pl["hide_header"] = "player_hide_header" in request.form
+    pl["hide_footer"] = "player_hide_footer" in request.form
+    pl["marks_enabled"] = "player_marks_enabled" in request.form
+    pl["calendar_open"] = "player_calendar_open" in request.form
+    pl["start_zoom_min"] = normalize_zoom_min(request.form.get("player_start_zoom"))
+    pl["default_theme"] = normalize_theme(request.form.get("player_default_theme"))
+    pl["publish_site"] = "player_publish_site" in request.form
+    pl["publish_embeds"] = "player_publish_embeds" in request.form
+    pl["embed_ancestors"] = normalize_ancestors(request.form.get("player_embed_ancestors") or "*")
+    pl["bg_transparent"] = "player_bg_transparent" in request.form
+    if "player_colors_reset" in request.form:
+        pl["colors"] = {"dark": {}, "light": {}}
+    else:
+        pl["colors"] = colors_from_form(request.form)
+    try:
+        pl["logo_v"] = int((raw.get("player") or {}).get("logo_v") or pl.get("logo_v") or 0)
+    except (TypeError, ValueError):
+        pl["logo_v"] = 0
+    pl, logo_notes = apply_logo_uploads(
+        pl,
+        logo_dark=request.files.get("logo_dark"),
+        logo_light=request.files.get("logo_light"),
+    )
+    raw["player"] = get_player_cfg(raw)
+    if logo_notes:
+        raw["player"]["logo_v"] = int(pl.get("logo_v") or raw["player"].get("logo_v") or 0)
+    cfg.raw = raw
+    save_config(cfg, CONFIG_PATH)
+    try:
+        apply_branding_to_site(raw["player"], raw)
+    except Exception as exc:  # noqa: BLE001
+        note(f"Branding site/: {exc}", "warn")
+    try:
+        sync_embed_pages(raw, cfg, player=raw["player"])
+    except Exception as exc:  # noqa: BLE001
+        note(f"Embeds: {exc}", "warn")
+    try:
+        from json_index import build_index
+
+        build_index(cfg)
+    except Exception as exc:  # noqa: BLE001
+        note(f"Index/station.json: {exc}", "warn")
+    logos_changed = any("aktualisiert" in n for n in logo_notes)
+    try:
+        from ftp_upload import queue_site_resync
+
+        queue_site_resync(full=logos_changed, reason="Webplayer-Branding/Embeds")
+    except Exception:
+        pass
+    for n in logo_notes:
+        note(n, "ok" if "aktualisiert" in n else "warn")
+    if raw["player"].get("publish_embeds") and not raw["player"].get("public_https_base"):
+        note(
+            "HTTPS-Basis-URL fehlt – Embed-Code braucht die öffentliche Adresse.",
+            "warn",
+        )
+    note(
+        "Webplayer "
+        + ("aktiviert" if raw["player"]["enabled"] else "deaktiviert")
+        + f" · „{raw['player']['title']}“"
+        + f" · {raw['player']['default_lang'].upper()}"
+        + " – Site-Sync für FTP vorgemerkt"
+        + f" – {url_for('player.index')}",
+        "ok",
+    )
+    log.info(
+        "Player: enabled=%s title=%s theme=%s embeds=%s site=%s",
+        raw["player"]["enabled"],
+        raw["player"]["title"],
+        raw["player"]["default_theme"],
+        raw["player"]["publish_embeds"],
+        raw["player"]["publish_site"],
+    )
+    return raw
+
+
+@app.route("/webplayer", methods=["GET", "POST"])
+@login_required
+def webplayer_settings():
+    """Webplayer-Einstellungen (Branding, Embeds, Farben)."""
+    log = get_logger("WEB")
+    ajax = request.method == "POST" and _wants_ajax()
+    messages: list[dict[str, str]] = []
+
+    def note(msg: str, cat: str = "ok") -> None:
+        messages.append({"cat": cat, "text": str(msg)})
+        if not ajax:
+            flash(msg, cat)
+
+    if request.method == "POST":
+        cfg = _cfg()
+        raw = deepcopy(cfg.raw)
+        _apply_player_form(raw, cfg, note, log)
+        if ajax:
+            player_now = get_player_cfg(_cfg().raw)
+            return jsonify(
+                {
+                    "ok": not any(m["cat"] == "err" for m in messages),
+                    "messages": messages,
+                    "player": player_now,
+                    "player_url": url_for("player.index"),
+                    "player_colors": _player_colors_ui(player_now),
+                    "embed_relays": _embed_relay_rows(_cfg(), player_now),
+                }
+            )
+        return redirect(url_for("webplayer_settings"))
+
+    cfg = _cfg()
+    player_now = get_player_cfg(cfg.raw)
+    return render_template(
+        "player_settings.html",
+        player=player_now,
+        player_colors=_player_colors_ui(player_now),
+        embed_relays=_embed_relay_rows(cfg, player_now),
+    )
 
 
 @app.route("/storage", methods=["GET", "POST"])
@@ -973,29 +1253,6 @@ def ftp_settings():
             )
             return finish(redirect_now=True)
 
-        if section == "player" or action == "save_player":
-            pl = raw.setdefault("player", {})
-            pl["enabled"] = "player_enabled" in request.form
-            pl["public_https_base"] = (
-                request.form.get("public_https_base") or ""
-            ).strip().rstrip("/")
-            pl["https_timeout_s"] = float(request.form.get("https_timeout_s") or 12)
-            raw["player"] = get_player_cfg(raw)
-            cfg.raw = raw
-            save_config(cfg, CONFIG_PATH)
-            note(
-                "Lokaler Player "
-                + ("aktiviert" if raw["player"]["enabled"] else "deaktiviert")
-                + f" – {url_for('player.index')}",
-                "ok",
-            )
-            log.info(
-                "Player: enabled=%s base=%s",
-                raw["player"]["enabled"],
-                raw["player"]["public_https_base"],
-            )
-            return finish(redirect_now=True)
-
         if section == "targets" or action == "save_targets":
             prev_storage = get_storage(raw)
             was_ftp = bool((prev_storage.get("ftp") or {}).get("enabled"))
@@ -1041,7 +1298,6 @@ def ftp_settings():
             "mount_usb",
             "unmount_usb",
             "format_exfat",
-            "fstab_usb",
         ):
             storage = get_storage(raw)
             usb = storage["usb"]
@@ -1072,18 +1328,18 @@ def ftp_settings():
                 cfg.raw = raw
                 save_config(cfg, CONFIG_PATH)
                 ok, msg = usb_ensure_mounted(usb)
-                note(msg, "ok" if ok else "err")
+                if ok:
+                    fok, fmsg = install_fstab(usb)
+                    if fok:
+                        note(f"{msg} · fstab gesetzt", "ok")
+                    else:
+                        note(f"{msg} · fstab: {fmsg}", "warn")
+                else:
+                    note(msg, "err")
                 return finish(redirect_now=True)
 
             if action == "unmount_usb":
                 ok, msg = unmount_usb(usb)
-                note(msg, "ok" if ok else "err")
-                return finish(redirect_now=True)
-
-            if action == "fstab_usb":
-                cfg.raw = raw
-                save_config(cfg, CONFIG_PATH)
-                ok, msg = install_fstab(usb)
                 note(msg, "ok" if ok else "err")
                 return finish(redirect_now=True)
 
@@ -1092,8 +1348,11 @@ def ftp_settings():
                 save_config(cfg, CONFIG_PATH)
                 ok, msg = usb_ensure_mounted(usb)
                 if ok:
-                    note("USB-Einstellungen gespeichert und eingehängt.", "ok")
-                    install_fstab(usb)  # best effort
+                    fok, fmsg = install_fstab(usb)
+                    if fok:
+                        note("USB-Einstellungen gespeichert und eingehängt · fstab gesetzt", "ok")
+                    else:
+                        note(f"USB gespeichert und eingehängt · fstab: {fmsg}", "warn")
                 else:
                     note(f"USB gespeichert, aber Mount: {msg}", "warn")
                 return finish(redirect_now=True)
@@ -1232,7 +1491,7 @@ def logs_view():
             lg["max_total_mb"],
             lg["retain_days"],
         )
-        flash("Logging-Einstellungen gespeichert.", "ok")
+        _flash("flash.logging_saved", "ok")
         return redirect(url_for("logs_view"))
 
     lg = cfg.raw.get("logging") or {}
@@ -1268,10 +1527,10 @@ def rebuild_index():
         from json_index import build_index
 
         out = build_index(load_config(CONFIG_PATH))
-        flash(f"Index aktualisiert: {out}", "ok")
+        _flash("flash.index_rebuilt", "ok", out=out)
     except Exception as exc:  # noqa: BLE001
-        flash(f"Index-Fehler: {exc}", "err")
-    return redirect(url_for("dashboard"))
+        _flash("flash.index_error", "err", exc=exc)
+    return redirect(url_for("backup_page"))
 
 
 @app.route("/api/update/check")
@@ -1362,9 +1621,9 @@ def main():
         configure_logging("WEB", _cfg().raw)
     except Exception:
         configure_logging("WEB")
-    host = os.environ.get("WEBSDR_WEB_HOST", "0.0.0.0")
-    port = int(os.environ.get("WEBSDR_WEB_PORT", "8088"))
-    get_logger("WEB").info("Lokale Config-UI startet auf Port %s", port)
+    host = env_str("WEBSDR_WEB_HOST", "AUFZEICHNEN_WEB_HOST", default="0.0.0.0")
+    port = int(env_str("WEBSDR_WEB_PORT", "AUFZEICHNEN_WEB_PORT", default="8088"))
+    get_logger("WEB").info("Lokale Config-UI startet auf Port %s (%s)", port, CONFIG_PATH)
     # threaded: Stream + Status-Poll parallel
     app.run(host=host, port=port, debug=False, threaded=True)
 

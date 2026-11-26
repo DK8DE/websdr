@@ -26,6 +26,21 @@ DEFAULT_PLAYER: dict[str, Any] = {
     "enabled": False,
     "public_https_base": "",
     "https_timeout_s": 12,
+    "default_lang": "de",
+    "title": "WebSDR",
+    "copyright": "",
+    "hide_header": False,
+    "hide_footer": False,
+    "marks_enabled": True,
+    "calendar_open": False,
+    "start_zoom_min": 60,
+    "default_theme": "system",
+    "publish_site": True,
+    "publish_embeds": True,
+    "embed_ancestors": "*",
+    "bg_transparent": False,
+    "colors": {"dark": {}, "light": {}},
+    "logo_v": 0,
 }
 
 HOUR_RE = re.compile(r"^\d{2}$")
@@ -33,6 +48,14 @@ DAY_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 
 def get_player_cfg(raw: dict[str, Any]) -> dict[str, Any]:
+    from player_branding import (
+        default_copyright,
+        normalize_ancestors,
+        normalize_colors,
+        normalize_theme,
+        normalize_zoom_min,
+    )
+
     src = raw.get("player") if isinstance(raw.get("player"), dict) else {}
     out = dict(DEFAULT_PLAYER)
     if "enabled" in src:
@@ -43,6 +66,31 @@ def get_player_cfg(raw: dict[str, Any]) -> dict[str, Any]:
         out["https_timeout_s"] = max(3.0, float(src.get("https_timeout_s", out["https_timeout_s"])))
     except (TypeError, ValueError):
         pass
+    lang = str(src.get("default_lang") or out["default_lang"] or "de").strip().lower()
+    out["default_lang"] = "en" if lang.startswith("en") else "de"
+    title = re.sub(r"[\x00-\x1f]", "", str(src.get("title") or out["title"] or "WebSDR").strip()) or "WebSDR"
+    out["title"] = title[:64]
+    copyright_ = re.sub(r"[\x00-\x1f]", "", str(src.get("copyright") or "").strip())
+    out["copyright"] = (copyright_ or default_copyright(raw))[:120]
+    out["hide_header"] = bool(src.get("hide_header"))
+    out["hide_footer"] = bool(src.get("hide_footer"))
+    # marks_enabled: fehlendes Key = an (Default); explizit False respektieren
+    if "marks_enabled" in src:
+        out["marks_enabled"] = bool(src["marks_enabled"])
+    out["calendar_open"] = bool(src.get("calendar_open"))
+    out["start_zoom_min"] = normalize_zoom_min(src.get("start_zoom_min", out["start_zoom_min"]))
+    out["default_theme"] = normalize_theme(src.get("default_theme", out["default_theme"]))
+    if "publish_site" in src:
+        out["publish_site"] = bool(src["publish_site"])
+    if "publish_embeds" in src:
+        out["publish_embeds"] = bool(src["publish_embeds"])
+    out["embed_ancestors"] = normalize_ancestors(src.get("embed_ancestors", out["embed_ancestors"]))
+    out["bg_transparent"] = bool(src.get("bg_transparent"))
+    out["colors"] = normalize_colors(src.get("colors"))
+    try:
+        out["logo_v"] = max(0, int(src.get("logo_v") or 0))
+    except (TypeError, ValueError):
+        out["logo_v"] = 0
     return out
 
 

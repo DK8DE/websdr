@@ -16,14 +16,16 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Optional
 
-HOME = Path.home() / "websdr"
+from runtime_home import HOME  # noqa: E402
 RUN_DIR = HOME / "run"
 BACKUP_PATH = RUN_DIR / "net_backup.json"
 PENDING_PATH = RUN_DIR / "net_pending.json"
 CONFIRM_PATH = RUN_DIR / "net_confirm.ok"
 
 ROLLBACK_SECONDS = 120
-TIMER_UNIT = "websdr-net-rollback.timer"
+from runtime_home import SERVICE_PREFIX  # noqa: E402
+
+TIMER_UNIT = f"{SERVICE_PREFIX}-net-rollback.timer"
 
 IPV4_RE = re.compile(
     r"^(?:(?:25[0-5]|2[0-4]\d|[01]?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|[01]?\d?\d)$"

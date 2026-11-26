@@ -1,0 +1,242 @@
+{% extends "base.html" %}
+{% block title %}{{ _('webplayer.title') }}{% endblock %}
+{% block body %}
+<div id="storage-feedback" class="storage-feedback" aria-live="polite"></div>
+
+<div class="card" data-storage-section="player">
+  <h2>{{ _('storage.webplayer') }}</h2>
+  <p class="muted">{{ _('storage.player_desc') }} {{ _('storage.player_help') }}</p>
+  <form method="post" data-ajax="1" enctype="multipart/form-data">
+    <input type="hidden" name="section" value="player">
+    <label class="row-check">
+      <input type="checkbox" name="player_enabled" value="1" {% if player.enabled %}checked{% endif %}>
+      {{ _('storage.player_enable') }}
+    </label>
+    <label class="row-check">
+      <input type="checkbox" name="player_publish_site" value="1" {% if player.publish_site %}checked{% endif %}>
+      {{ _('storage.player_publish_site') }}
+    </label>
+    <label class="row-check">
+      <input type="checkbox" name="player_publish_embeds" value="1" {% if player.publish_embeds %}checked{% endif %}>
+      {{ _('storage.player_publish_embeds') }}
+    </label>
+    <div class="grid2">
+      <div>
+        <label for="player_default_lang">{{ _('storage.player_default_lang') }}</label>
+        <select id="player_default_lang" name="player_default_lang">
+          <option value="de" {% if (player.default_lang or 'de') == 'de' %}selected{% endif %}>{{ _('lang.de') }} – Deutsch</option>
+          <option value="en" {% if player.default_lang == 'en' %}selected{% endif %}>{{ _('lang.en') }} – English</option>
+        </select>
+        <p class="muted">{{ _('storage.player_default_lang_help') }}</p>
+      </div>
+      <div>
+        <label for="player_default_theme">{{ _('storage.player_default_theme') }}</label>
+        <select id="player_default_theme" name="player_default_theme">
+          <option value="system" {% if (player.default_theme or 'system') == 'system' %}selected{% endif %}>{{ _('storage.player_theme_auto') }}</option>
+          <option value="dark" {% if player.default_theme == 'dark' %}selected{% endif %}>{{ _('storage.player_theme_dark') }}</option>
+          <option value="light" {% if player.default_theme == 'light' %}selected{% endif %}>{{ _('storage.player_theme_light') }}</option>
+        </select>
+      </div>
+      <div>
+        <label for="https_timeout_s">{{ _('storage.https_timeout') }}</label>
+        <input id="https_timeout_s" name="https_timeout_s" type="number" step="1" min="3"
+               value="{{ player.https_timeout_s|int }}">
+      </div>
+      <div>
+        <label for="public_https_base">{{ _('storage.public_base_url') }}</label>
+        <input id="public_https_base" name="public_https_base" type="url"
+               value="{{ player.public_https_base }}" autocomplete="off"
+               placeholder="https://example.org/websdr">
+        <p class="muted">{{ _('storage.public_base_url_help') }}</p>
+        {% if player.publish_embeds and not player.public_https_base %}
+        <p class="flash warn" style="margin-top:0.4rem">{{ _('storage.player_https_embed_warn') }}</p>
+        {% endif %}
+      </div>
+      <div>
+        <label for="player_title">{{ _('storage.player_title') }}</label>
+        <input id="player_title" name="player_title" type="text" maxlength="64"
+               value="{{ player.title or 'WebSDR' }}" autocomplete="off">
+        <p class="muted">{{ _('storage.player_title_help') }}</p>
+      </div>
+      <div>
+        <label for="player_copyright">{{ _('storage.player_copyright') }}</label>
+        <input id="player_copyright" name="player_copyright" type="text" maxlength="120"
+               value="{{ player.copyright }}" autocomplete="off"
+               placeholder="2026 (C) DK8DE">
+        <p class="muted">{{ _('storage.player_copyright_help') }}</p>
+      </div>
+      <div>
+        <label for="player_start_zoom">{{ _('storage.player_start_zoom') }}</label>
+        <select id="player_start_zoom" name="player_start_zoom">
+          <option value="15" {% if player.start_zoom_min == 15 %}selected{% endif %}>15 {{ _('storage.player_zoom_min') }}</option>
+          <option value="60" {% if (player.start_zoom_min or 60) == 60 %}selected{% endif %}>60 {{ _('storage.player_zoom_min') }}</option>
+          <option value="1440" {% if player.start_zoom_min == 1440 %}selected{% endif %}>24 {{ _('storage.player_zoom_h') }}</option>
+        </select>
+      </div>
+    </div>
+    <div class="grid2">
+      <div>
+        <label for="logo_dark">{{ _('storage.player_logo_dark') }}</label>
+        <input id="logo_dark" name="logo_dark" type="file" accept=".jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp">
+        {% if player.enabled and player.logo_v %}
+        <p class="muted"><img src="{{ url_for('player.static_asset', asset='logo-dark.jpg') }}?v={{ player.logo_v }}" alt="" height="36" style="vertical-align:middle;border-radius:4px"> {{ _('storage.player_logo_current') }}</p>
+        {% elif player.logo_v %}
+        <p class="muted">{{ _('storage.player_logo_current') }} (v={{ player.logo_v }})</p>
+        {% endif %}
+      </div>
+      <div>
+        <label for="logo_light">{{ _('storage.player_logo_light') }}</label>
+        <input id="logo_light" name="logo_light" type="file" accept=".jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp">
+        {% if player.enabled and player.logo_v %}
+        <p class="muted"><img src="{{ url_for('player.static_asset', asset='logo-light.jpg') }}?v={{ player.logo_v }}" alt="" height="36" style="vertical-align:middle;border-radius:4px;background:#eee;padding:2px"> {{ _('storage.player_logo_current') }}</p>
+        {% elif player.logo_v %}
+        <p class="muted">{{ _('storage.player_logo_current') }} (v={{ player.logo_v }})</p>
+        {% endif %}
+      </div>
+    </div>
+    <label class="row-check">
+      <input type="checkbox" name="player_marks_enabled" value="1" {% if player.marks_enabled %}checked{% endif %}>
+      {{ _('storage.player_marks_enabled') }}
+    </label>
+    <label class="row-check">
+      <input type="checkbox" name="player_hide_header" value="1" {% if player.hide_header %}checked{% endif %}>
+      {{ _('storage.player_hide_header') }}
+    </label>
+    <label class="row-check">
+      <input type="checkbox" name="player_hide_footer" value="1" {% if player.hide_footer %}checked{% endif %}>
+      {{ _('storage.player_hide_footer') }}
+    </label>
+    <label class="row-check">
+      <input type="checkbox" name="player_calendar_open" value="1" {% if player.calendar_open %}checked{% endif %}>
+      {{ _('storage.player_calendar_open') }}
+    </label>
+    <label class="row-check">
+      <input type="checkbox" name="player_bg_transparent" value="1" {% if player.bg_transparent %}checked{% endif %}>
+      {{ _('storage.player_bg_transparent') }}
+    </label>
+    <h3 style="margin-top:1.2rem">{{ _('storage.player_colors_h') }}</h3>
+    <p class="muted">{{ _('storage.player_colors_help') }}</p>
+    {% set pc = player_colors or {} %}
+    <div class="grid2">
+      <div>
+        <p><strong>{{ _('storage.player_theme_dark') }}</strong></p>
+        {% for key in pc.color_keys or [] %}
+        <label for="color_dark_{{ key }}">{{ _('storage.player_color_' ~ key) }}</label>
+        <input id="color_dark_{{ key }}" name="color_dark_{{ key }}" type="color"
+               value="{{ pc.dark[key] }}">
+        {% endfor %}
+      </div>
+      <div>
+        <p><strong>{{ _('storage.player_theme_light') }}</strong></p>
+        {% for key in pc.color_keys or [] %}
+        <label for="color_light_{{ key }}">{{ _('storage.player_color_' ~ key) }}</label>
+        <input id="color_light_{{ key }}" name="color_light_{{ key }}" type="color"
+               value="{{ pc.light[key] }}">
+        {% endfor %}
+      </div>
+    </div>
+    <label class="row-check">
+      <input type="checkbox" name="player_colors_reset" value="1">
+      {{ _('storage.player_colors_reset') }}
+    </label>
+    <div>
+      <label for="player_embed_ancestors">{{ _('storage.player_embed_ancestors') }}</label>
+      <textarea id="player_embed_ancestors" name="player_embed_ancestors" rows="3" placeholder="*">{{ player.embed_ancestors if player.embed_ancestors != '*' else '' }}</textarea>
+      <p class="muted">{{ _('storage.player_embed_ancestors_help') }}</p>
+    </div>
+    <p class="muted">{{ _('storage.player_branding_ftp_help') }}</p>
+    <div class="actions">
+      <button class="btn" type="submit" name="action" value="save_player">{{ _('storage.save_player') }}</button>
+      <a class="btn secondary" id="player-open-link" href="{{ url_for('player.index') }}" target="_blank" rel="noopener"
+         {% if not player.enabled %}hidden{% endif %}>{{ _('storage.player_open') }}</a>
+    </div>
+  </form>
+
+  <h3 style="margin-top:1.4rem">{{ _('storage.player_embed_h') }}</h3>
+  <p class="muted">{{ _('storage.player_embed_help') }}</p>
+  {% if embed_relays %}
+  {% for er in embed_relays %}
+  <div class="embed-snip" style="margin:0.8rem 0">
+    <p><strong>{{ er.name }}</strong> · <code>{{ er.file }}</code>
+      {% if er.preview_url %}
+      <a class="btn secondary" style="margin-left:0.5rem" href="{{ er.preview_url }}" target="_blank" rel="noopener">{{ _('storage.player_embed_preview') }}</a>
+      {% endif %}
+    </p>
+    <textarea readonly rows="4" class="embed-code" style="width:100%;font-family:ui-monospace,monospace;font-size:0.78rem"
+      onclick="this.select()">{{ er.snippet }}</textarea>
+  </div>
+  {% endfor %}
+  {% else %}
+  <p class="muted">{{ _('storage.player_embed_none') }}</p>
+  {% endif %}
+</div>
+
+{% endblock %}
+
+{% block scripts %}
+<script>
+(function () {
+  function t(k,p){return (window.WebsdrI18n&&WebsdrI18n.t)?WebsdrI18n.t(k,p):k;}
+  const feedback = document.getElementById('storage-feedback');
+
+  function showMessages(messages) {
+    if (!feedback) return;
+    feedback.innerHTML = '';
+    (messages || []).forEach(function (m) {
+      const d = document.createElement('div');
+      d.className = 'flash ' + (m.cat || 'ok');
+      d.setAttribute('data-autohide', '');
+      d.textContent = m.text || '';
+      feedback.appendChild(d);
+    });
+    if (messages && messages.length) {
+      feedback.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      if (typeof window.websdrAutohideFlashes === 'function') {
+        window.websdrAutohideFlashes(feedback, 4000);
+      }
+    }
+  }
+
+  function applyPayload(data) {
+    showMessages(data.messages || []);
+    if (data.player) {
+      const link = document.getElementById('player-open-link');
+      if (link) {
+        link.hidden = !data.player.enabled;
+        if (data.player_url) link.href = data.player_url;
+      }
+    }
+  }
+
+  document.querySelectorAll('form[data-ajax]').forEach(function (form) {
+    form.addEventListener('submit', async function (ev) {
+      ev.preventDefault();
+      const submitter = ev.submitter;
+      const fd = new FormData(form);
+      if (submitter && submitter.name) fd.set(submitter.name, submitter.value);
+      const buttons = form.querySelectorAll('button[type="submit"]');
+      buttons.forEach(function (b) { b.disabled = true; });
+      showMessages([{ cat: 'warn', text: t('storage.ajax_wait') }]);
+      try {
+        const res = await fetch(window.location.pathname, {
+          method: 'POST',
+          body: fd,
+          credentials: 'same-origin',
+          headers: { 'X-Requested-With': 'XMLHttpRequest', 'Accept': 'application/json' },
+        });
+        const ct = res.headers.get('content-type') || '';
+        if (!ct.includes('application/json')) {
+          showMessages([{ cat: 'err', text: t('storage.ajax_bad_response', {status: res.status}) }]);
+          return;
+        }
+        applyPayload(await res.json());
+      } catch (err) {
+        showMessages([{ cat: 'err', text: t('storage.ajax_network', {msg: (err && err.message) || String(err)}) }]);
+      } finally {
+        buttons.forEach(function (b) { b.disabled = false; });
+      }
+    });
+  });
+})();
+</script>
+{% endblock %}

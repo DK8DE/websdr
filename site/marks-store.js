@@ -8,7 +8,12 @@
   const KEY = "websdr.marks";
   const listeners = new Set();
 
+  function storageOk() {
+    return !global.WebsdrConsent || global.WebsdrConsent.allowed();
+  }
+
   function load() {
+    if (!storageOk()) return {};
     try {
       const raw = localStorage.getItem(KEY);
       if (!raw) return {};
@@ -20,10 +25,15 @@
   }
 
   function save(map) {
+    if (!storageOk()) {
+      notify();
+      return false;
+    }
     try {
       localStorage.setItem(KEY, JSON.stringify(map));
     } catch (_) { /* privater Modus / voll */ }
     notify();
+    return true;
   }
 
   function notify() {
@@ -50,7 +60,7 @@
     },
 
     add(entry) {
-      if (!entry || !entry.id) return false;
+      if (!storageOk() || !entry || !entry.id) return false;
       const map = load();
       map[entry.id] = {
         id: entry.id,
@@ -63,12 +73,11 @@
         file: entry.file || `${entry.id}.mp3`,
         marked_at: Date.now(),
       };
-      save(map);
-      return true;
+      return save(map) !== false;
     },
 
     remove(id) {
-      if (!id) return false;
+      if (!storageOk() || !id) return false;
       const map = load();
       if (!map[id]) return false;
       delete map[id];
@@ -77,6 +86,7 @@
     },
 
     removeMany(ids) {
+      if (!storageOk()) return 0;
       const map = load();
       let n = 0;
       for (const id of ids || []) {
@@ -88,13 +98,24 @@
 
     /** Setzt oder entfernt die Markierung. Liefert true, wenn jetzt markiert. */
     toggle(entry) {
-      if (!entry || !entry.id) return false;
+      if (!storageOk() || !entry || !entry.id) return false;
       if (this.has(entry.id)) {
         this.remove(entry.id);
         return false;
       }
       this.add(entry);
       return true;
+    },
+
+    clear() {
+      try {
+        localStorage.removeItem(KEY);
+      } catch (_) {}
+      notify();
+    },
+
+    storageAllowed() {
+      return storageOk();
     },
 
     onChange(fn) {

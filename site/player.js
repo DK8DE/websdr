@@ -12,30 +12,26 @@
  */
 "use strict";
 
+function t(k, p) {
+  return (window.WebsdrI18n && WebsdrI18n.t) ? WebsdrI18n.t(k, p) : k;
+}
+
 // Anzeige-Zeitzone (Dateien/Metas bleiben UTC). Lokal: window.WEBSDR_TZ vom Pi.
 const TZ = (typeof window !== "undefined" && window.WEBSDR_TZ) || "Europe/Berlin";
 
-/** Rufzeichen in Titel/Überschrift (Config oder data/station.json). */
-(function applyStationBrand() {
-  function paint(call) {
-    call = String(call || "").trim().toUpperCase();
-    const title = call ? ("WebSDR · " + call) : "WebSDR";
-    document.title = title;
-    const h1 = document.querySelector("header.site-head h1");
-    if (h1) h1.textContent = title;
-  }
-  if (typeof window !== "undefined" && window.WEBSDR_CALLSIGN) {
-    paint(window.WEBSDR_CALLSIGN);
-    return;
-  }
-  fetch("data/station.json", { cache: "no-store" })
-    .then((r) => (r.ok ? r.json() : null))
-    .then((d) => { if (d) paint(d.callsign || ""); })
-    .catch(() => {});
-})();
+/* Titel/Überschrift: branding.js (WEBSDR_BRANDING / branding.json). */
 const MIN = 60_000;
 const HOUR = 60 * MIN;
-const DEFAULT_SPAN = HOUR;        // sichtbarer Zeitraum beim Start: 60 Minuten
+function brandOpt() {
+  return (typeof window !== "undefined" && window.WEBSDR_BRANDING) || {};
+}
+function startSpanMs() {
+  const m = parseInt(brandOpt().start_zoom_min, 10);
+  if (m === 15) return 15 * MIN;
+  if (m === 1440) return 24 * HOUR;
+  return HOUR;
+}
+const DEFAULT_SPAN = HOUR;        // Fallback; Start-Zoom: startSpanMs()
 const MIN_SPAN = MIN;             // stärkster Zoom: 1 Minute
 const MAX_SPAN = 24 * HOUR;       // kleinster Zoom: 24 Stunden
 // Stufen der Zoom-Tasten (Minuten)
@@ -57,9 +53,14 @@ const REFRESH_MS = 15_000;        // Index + aktuelle Stunde neu laden (neue Auf
 const LIVE_HOUR_MAX_AGE = 12_000; // Stunden-Dateien der letzten Zeit öfter neu laden
 const LIVE_KEEP_MS = 2 * HOUR;    // so lange nach Stundenende noch auf Nachzügler prüfen
 
-const WEEKDAYS = ["Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"];
-const MONTHS = ["Januar", "Februar", "März", "April", "Mai", "Juni", "Juli",
-                "August", "September", "Oktober", "November", "Dezember"];
+function monthName(m) { return t(`player.month.${m}`); }
+function weekdayName(i) { return t(`player.wd.${i}`); }
+function kindLabel(kind) {
+  return { input: t("player.input"), output: t("player.output") }[kind] || "";
+}
+function localeTag() {
+  return (window.WebsdrI18n && WebsdrI18n.localeTag) ? WebsdrI18n.localeTag() : "de-DE";
+}
 
 // ------------------------------------------------------------------ Zeit-Helfer
 
@@ -94,10 +95,12 @@ function localMidnight(y, m, d) {
 const dayKey = ms => { const p = zparts(ms); return `${p.y}-${pad(p.m)}-${pad(p.d)}`; };
 const fmtClock = ms => { const p = zparts(ms); return `${pad(p.h)}:${pad(p.mi)}:${pad(p.s)}`; };
 const fmtHM = ms => { const p = zparts(ms); return `${pad(p.h)}:${pad(p.mi)}`; };
-const fmtDate = ms => new Date(ms).toLocaleDateString("de-DE", {
+const fmtDate = ms => new Date(ms).toLocaleDateString(localeTag(), {
   timeZone: TZ, weekday: "long", day: "2-digit", month: "2-digit", year: "numeric",
 });
-const fmtDur = s => s >= 60 ? `${Math.floor(s / 60)}:${pad(Math.round(s % 60))} min` : `${Math.round(s)} s`;
+const fmtDur = s => s >= 60
+  ? `${Math.floor(s / 60)}:${pad(Math.round(s % 60))}${t("player.dur_min")}`
+  : `${Math.round(s)}${t("player.dur_s")}`;
 
 /** ISO-Zeit mit Mikrosekunden robust einlesen (nicht jeder Browser kann >3 Nachkommastellen). */
 const parseTime = s => Date.parse(String(s).replace(/(\.\d{3})\d+/, "$1"));
@@ -174,7 +177,7 @@ class RelayPlayer {
     this.audio.addEventListener("error", () => {
       if (!this.audio.getAttribute("src")) return;
       this.playing = false;
-      this.setInfo("MP3 konnte nicht geladen werden");
+      this.setInfo(t("player.mp3_fail"));
       this.updateUi();
     });
 
@@ -189,8 +192,9 @@ class RelayPlayer {
     q(".p-freq").textContent = this.relay.frequency_hz
       ? `${(this.relay.frequency_hz / 1e6).toFixed(4).replace(".", ",").replace(/0$/, "")} MHz` : "";
     const kind = q(".p-kind");
-    kind.textContent = { input: "Eingabe", output: "Ausgabe" }[this.relay.kind] || "";
+    kind.textContent = kindLabel(this.relay.kind);
     kind.classList.toggle("out", this.relay.kind === "output");
+    if (window.WebsdrI18n && WebsdrI18n.applyDom) WebsdrI18n.applyDom(this.root);
 
     this.el = {
       calTitle: q(".cal-title"), calGrid: q(".cal-grid"),
@@ -205,7 +209,7 @@ class RelayPlayer {
     this.el.calToggle.addEventListener("click", () => this.setCalOpen(!this.root.classList.contains("cal-open")));
     this.el.zoomIn.addEventListener("click", () => this.zoomStep(1));
     this.el.zoomOut.addEventListener("click", () => this.zoomStep(-1));
-    this.setSpan(DEFAULT_SPAN);
+    this.setSpan(startSpanMs());
     this.ctx = this.el.canvas.getContext("2d");
 
     q(".cal-prev").addEventListener("click", () => this.shiftMonth(-1));
@@ -225,6 +229,16 @@ class RelayPlayer {
     tl.addEventListener("wheel", e => this.onWheel(e), { passive: false });
 
     new ResizeObserver(() => this.resize()).observe(tl);
+  }
+
+  applyStaticI18n() {
+    const kind = this.root.querySelector(".p-kind");
+    if (kind) kind.textContent = kindLabel(this.relay.kind);
+    if (window.WebsdrI18n && WebsdrI18n.applyDom) WebsdrI18n.applyDom(this.root);
+    this.lastDateText = "";
+    this.renderCalendar();
+    this.updateUi();
+    this.dirty = true;
   }
 
   async init() {
@@ -483,7 +497,7 @@ class RelayPlayer {
     if (!n) {
       this.playing = false;
       this.t = t;
-      this.setInfo("Keine weitere Aufnahme");
+      this.setInfo(t("player.no_more"));
       this.updateUi();
       return;
     }
@@ -538,8 +552,8 @@ class RelayPlayer {
       this.playing = false;
       // Browser erlauben Ton erst nach einem Klick/Tipp auf die Seite (Mausrad zählt nicht)
       this.setInfo(err.name === "NotAllowedError"
-        ? "Zum Abspielen einmal in die Zeitleiste klicken"
-        : "Wiedergabe nicht möglich");
+        ? t("player.click_timeline")
+        : t("marks.play_fail"));
       this.updateUi();
     });
     this.dirty = true;
@@ -599,6 +613,13 @@ class RelayPlayer {
   toggleMark() {
     const r = this.selected() || this.current;
     if (!r || typeof Marks === "undefined") return;
+    if (typeof Marks.storageAllowed === "function" && !Marks.storageAllowed()) {
+      this.setInfo(t("consent.marks_blocked", "Markieren erfordert Cookie-Zustimmung"));
+      if (window.WebsdrConsent && typeof window.WebsdrConsent.show === "function") {
+        window.WebsdrConsent.show();
+      }
+      return;
+    }
     Marks.toggle({
       id: r.id,
       relay_id: this.id,
@@ -629,8 +650,8 @@ class RelayPlayer {
     }
     const s = this.span;
     let label;
-    if (s < MIN) label = `${Math.round(s / 1000)} s`;
-    else if (s < 2 * HOUR) label = `${Math.round(s / MIN)} min`;
+    if (s < MIN) label = `${Math.round(s / 1000)}${t("player.dur_s")}`;
+    else if (s < 2 * HOUR) label = `${Math.round(s / MIN)}${t("player.dur_min")}`;
     else label = `${(Math.round(s / HOUR * 10) / 10).toString().replace(".", ",")} h`;
     this.el.zoomLabel.textContent = label;
     this.el.zoomIn.disabled = s <= MIN_SPAN;
@@ -847,14 +868,14 @@ class RelayPlayer {
     const sel = zparts(this.t);
     if (!this.calMonth) this.calMonth = { y: sel.y, m: sel.m };
     const { y, m } = this.calMonth;
-    this.el.calTitle.textContent = `${MONTHS[m - 1]} ${y}`;
+    this.el.calTitle.textContent = `${monthName(m)} ${y}`;
 
     const grid = this.el.calGrid;
     grid.textContent = "";
-    for (const wd of WEEKDAYS) {
+    for (let wi = 0; wi < 7; wi++) {
       const s = document.createElement("span");
       s.className = "wd";
-      s.textContent = wd;
+      s.textContent = weekdayName(wi);
       grid.appendChild(s);
     }
     const firstWd = (new Date(Date.UTC(y, m - 1, 1)).getUTCDay() + 6) % 7;  // Montag = 0
@@ -868,7 +889,7 @@ class RelayPlayer {
       const b = document.createElement("button");
       b.type = "button";
       b.textContent = d;
-      if (this.localDays.has(key)) { b.classList.add("has"); b.title = "Aufnahmen vorhanden"; }
+      if (this.localDays.has(key)) { b.classList.add("has"); b.title = t("player.has_recordings"); }
       if (key === today) b.classList.add("today");
       if (key === selKey) b.classList.add("sel");
       b.addEventListener("click", () => this.selectDay(y, m, d));
@@ -891,13 +912,12 @@ class RelayPlayer {
       const active = this.group.active === this;
       this.root.classList.toggle("muted", !active);
       this.el.sound.hidden = false;
-      this.el.sound.textContent = active ? "Ton" : "Stumm";
-      this.el.sound.title = active
-        ? "Ausgabe und Eingabe laufen gemeinsam; der Ton kommt von hier"
-        : "Läuft mit dem Partner mit; Play oder Ziehen holt den Ton hierher";
+      this.el.sound.textContent = active ? t("player.sound_on") : t("player.sound_off");
+      this.el.sound.title = active ? t("player.sound_title") : t("player.sound_partner");
     }
-    this.el.play.title = this.playing ? "Pause" : "Abspielen";
-    this.el.play.setAttribute("aria-label", this.el.play.title);
+    const playLabel = this.playing ? t("player.pause") : t("player.play");
+    this.el.play.title = playLabel;
+    this.el.play.setAttribute("aria-label", playLabel);
     const has = this.hourStarts.length > 0;
     this.el.prev.disabled = !has;
     this.el.next.disabled = !has;
@@ -906,15 +926,19 @@ class RelayPlayer {
 
     const r = this.scrubbing ? null : this.selected();
     this.el.dl.disabled = !r;
+    const marksOk = !window.WebsdrConsent || window.WebsdrConsent.allowed();
     this.el.mark.disabled = !r;
-    const marked = Boolean(r && typeof Marks !== "undefined" && Marks.has(r.id));
+    this.el.mark.classList.toggle("consent-blocked", Boolean(r && !marksOk));
+    const marked = Boolean(r && marksOk && typeof Marks !== "undefined" && Marks.has(r.id));
     this.el.mark.classList.toggle("marked", marked);
     this.el.mark.setAttribute("aria-pressed", String(marked));
-    this.el.mark.title = marked ? "Markierung entfernen" : "Aufnahme markieren";
-    this.el.markLabel.textContent = marked ? "Markiert" : "Markieren";
+    this.el.mark.title = !marksOk
+      ? t("consent.marks_blocked", "Markieren erfordert Cookie-Zustimmung")
+      : (marked ? t("player.unmark") : t("player.mark_title"));
+    this.el.markLabel.textContent = marked ? t("player.marked") : t("player.mark");
     if (this.infoText && Date.now() < this.infoUntil) this.el.info.textContent = this.infoText;
-    else if (r) this.el.info.textContent = `Aufnahme ${fmtClock(r.start)} · ${fmtDur(r.dur)}`;
-    else this.el.info.textContent = has ? "keine Aufnahme an dieser Stelle" : "";
+    else if (r) this.el.info.textContent = t("player.rec_info", { clock: fmtClock(r.start), dur: fmtDur(r.dur) });
+    else this.el.info.textContent = has ? t("player.no_rec_here") : "";
   }
 
   resize() {
@@ -1079,13 +1103,21 @@ async function main() {
   const tpl = document.getElementById("player-tpl");
   const idx = await fetchJson("data/relays.json");
   if (!idx || !Array.isArray(idx.relays)) {
-    box.innerHTML = '<p class="loading">Noch keine Daten vorhanden.</p>';
+    box.innerHTML = `<p class="loading">${t("player.no_data")}</p>`;
     return;
+  }
+
+  const only = (typeof window !== "undefined" && window.WEBSDR_RELAY)
+    ? String(window.WEBSDR_RELAY).trim().toLowerCase()
+    : "";
+  let relays = idx.relays;
+  if (only) {
+    relays = relays.filter(r => r.id === only || r.parent_id === only);
   }
 
   box.textContent = "";
   const players = [];
-  for (const relay of idx.relays) {
+  for (const relay of relays) {
     // Aktivierte Kanäle immer; deaktivierte nur, wenn noch Aufnahmen vorhanden
     // (lokaler Player: Historie auf USB/NAS/SD bleibt sichtbar)
     if (!relay.enabled) {
@@ -1098,7 +1130,7 @@ async function main() {
     players.push(p);
     p.init();
   }
-  if (!players.length) box.innerHTML = '<p class="loading">Keine Relais konfiguriert.</p>';
+  if (!players.length) box.innerHTML = `<p class="loading">${t("player.no_relays")}</p>`;
 
   // Eingabe direkt unter ihre Ausgabe hängen und beide koppeln
   for (const p of players) {
@@ -1111,8 +1143,9 @@ async function main() {
     parent.root.before(wrap);
     const toggle = document.createElement("div");
     toggle.className = "in-toggle";
-    toggle.innerHTML = '<button type="button" aria-expanded="false" title="Eingabe ein-/ausblenden">'
-      + '<svg viewBox="0 0 24 24"><path d="M7 10l5 5 5-5z"/></svg><span>Eingabe</span></button>';
+    toggle.innerHTML = `<button type="button" aria-expanded="false" title="${t("player.toggle_input")}">`
+      + '<svg viewBox="0 0 24 24"><path d="M7 10l5 5 5-5z"/></svg>'
+      + `<span>${t("player.input")}</span></button>`;
     wrap.append(parent.root, toggle, p.root);
     parent.root.classList.add("linked-top");
     p.root.classList.add("linked-bottom");
@@ -1139,10 +1172,12 @@ async function main() {
     const side = document.createElement("button");
     side.type = "button";
     side.className = "cal-side";
-    side.title = "Kalender ein-/ausklappen";
-    side.setAttribute("aria-label", side.title);
-    side.setAttribute("aria-expanded", "false");
-    scope.classList.add("cal-closed");
+    side.title = t("player.toggle_cal");
+    side.setAttribute("aria-label", t("player.toggle_cal"));
+    const calOpen = !!brandOpt().calendar_open;
+    side.setAttribute("aria-expanded", String(calOpen));
+    if (!calOpen) scope.classList.add("cal-closed");
+    else scope.classList.remove("cal-closed");
     side.innerHTML = '<svg viewBox="0 0 24 24"><path d="M14 7l-5 5 5 5z"/></svg>';
     side.addEventListener("click", () => {
       const closed = scope.classList.toggle("cal-closed");
@@ -1164,6 +1199,9 @@ async function main() {
     Marks.onChange(refreshMarks);
     refreshMarks();
   }
+  document.addEventListener("websdr:consent", () => {
+    refreshMarks();
+  });
 
   // Neue/entfernte Relais (z.B. Eingabe aktiviert) ohne manuelles Neuladen übernehmen;
   // während der Wiedergabe warten, damit nichts abbricht
@@ -1187,4 +1225,34 @@ async function main() {
   requestAnimationFrame(loop);
 }
 
-main();
+function onLangChange() {
+  document.querySelectorAll(".in-toggle button").forEach(btn => {
+    btn.title = t("player.toggle_input");
+    const span = btn.querySelector("span");
+    if (span) span.textContent = t("player.input");
+  });
+  document.querySelectorAll(".cal-side").forEach(btn => {
+    btn.title = t("player.toggle_cal");
+    btn.setAttribute("aria-label", t("player.toggle_cal"));
+  });
+  for (const p of window.relayPlayers || []) p.applyStaticI18n();
+}
+
+document.addEventListener("websdr:lang", onLangChange);
+
+function boot() {
+  const start = () => {
+    if (window.WebsdrI18n && WebsdrI18n.whenReady) WebsdrI18n.whenReady(main);
+    else main();
+  };
+  // Branding (Zoom/Kalender/…) abwarten, falls nur per branding.json geladen
+  if (window.WEBSDR_BRANDING && window.WEBSDR_BRANDING.title !== undefined) {
+    start();
+    return;
+  }
+  let done = false;
+  const once = () => { if (done) return; done = true; start(); };
+  document.addEventListener("websdr:branding", once, { once: true });
+  setTimeout(once, 900);
+}
+boot();

@@ -23,7 +23,8 @@ from storage_nas import default_nas_cred, load_nas_cred, save_nas_cred
 FORMAT_VERSION = 1
 MAX_IMPORT_BYTES = 1_500_000  # ~1.5 MB
 
-HOME = Path.home() / "websdr"
+from runtime_home import HOME  # noqa: E402
+
 BUNDLE_BACKUP_DIR = HOME / "config_backups"
 
 

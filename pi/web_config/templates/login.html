@@ -1,16 +1,16 @@
 {% extends "base.html" %}
-{% block title %}Login · WebSDR{% endblock %}
+{% block title %}{{ _('login.title') }}{% endblock %}
 {% block body %}
 <div class="card login-box">
-  <h2>Anmeldung</h2>
-  <p class="muted">Lokale Konfiguration (nur LAN). Initial: Admin / Admin</p>
+  <h2>{{ _('login.heading') }}</h2>
+  <p class="muted">{{ _('login.help') }}</p>
   <form method="post">
-    <label for="username">Benutzername</label>
+    <label for="username">{{ _('login.user') }}</label>
     <input id="username" name="username" type="text" required autocomplete="username" value="Admin">
-    <label for="password">Passwort</label>
+    <label for="password">{{ _('login.password') }}</label>
     <input id="password" name="password" type="password" required autocomplete="current-password">
     <div class="actions">
-      <button class="btn" type="submit">Anmelden</button>
+      <button class="btn" type="submit">{{ _('login.submit') }}</button>
     </div>
   </form>
 </div>

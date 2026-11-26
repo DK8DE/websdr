@@ -1,21 +1,21 @@
 {% extends "base.html" %}
-{% block title %}Netzwerk · WebSDR{% endblock %}
+{% block title %}{{ _('network.title') }}{% endblock %}
 {% block body %}
 {% if pending %}
 <div class="flash warn">
-  Netz-Änderung wartet auf Bestätigung (Rollback in ca. {{ pending.deadline_s }}s ohne Bestätigung).
+  {{ _('network.pending', s=pending.deadline_s) }}
   <form method="post" style="display:inline;margin-left:.5rem">
-    <button class="btn" type="submit" name="action" value="confirm">Jetzt bestätigen</button>
+    <button class="btn" type="submit" name="action" value="confirm">{{ _('network.confirm_now') }}</button>
   </form>
 </div>
 {% endif %}
 
 <div class="card">
-  <h2>Schnittstellen</h2>
-  <p class="muted">Verwaltung über NetworkManager. Nach statischer IP: Seite ggf. unter der neuen Adresse öffnen und bestätigen.</p>
+  <h2>{{ _('network.interfaces_h') }}</h2>
+  <p class="muted">{{ _('network.interfaces_help') }}</p>
   <table>
     <thead>
-      <tr><th>Gerät</th><th>Typ</th><th>Zustand</th><th>Verbindung</th><th></th></tr>
+      <tr><th>{{ _('network.col_device') }}</th><th>{{ _('network.col_type') }}</th><th>{{ _('network.col_state') }}</th><th>{{ _('network.col_connection') }}</th><th></th></tr>
     </thead>
     <tbody>
       {% for d in devices %}
@@ -25,11 +25,11 @@
         <td>{{ d.state }}</td>
         <td>{{ d.connection or '—' }}</td>
         <td>
-          <a class="btn small secondary" href="{{ url_for('network_page', device=d.device) }}">Bearbeiten</a>
+          <a class="btn small secondary" href="{{ url_for('network_page', device=d.device) }}">{{ _('common.edit') }}</a>
         </td>
       </tr>
       {% else %}
-      <tr><td colspan="5" class="muted">Keine Ethernet/WLAN-Geräte gefunden.</td></tr>
+      <tr><td colspan="5" class="muted">{{ _('network.no_devices') }}</td></tr>
       {% endfor %}
     </tbody>
   </table>
@@ -37,39 +37,39 @@
 
 {% if detail %}
 <div class="card">
-  <h2>{{ detail.device }} · {% if detail.is_dhcp %}DHCP{% else %}statisch{% endif %}</h2>
+  <h2>{{ detail.device }} · {% if detail.is_dhcp %}{{ _('network.dhcp') }}{% else %}{{ _('network.static') }}{% endif %}</h2>
   <p class="muted">
-    Laufzeit: {{ detail.runtime_ip or '—' }}{% if detail.runtime_prefix %}/{{ detail.runtime_prefix }}{% endif %}
-    · Verbindung: {{ detail.connection or '—' }}
+    {{ _('network.runtime') }} {{ detail.runtime_ip or '—' }}{% if detail.runtime_prefix %}/{{ detail.runtime_prefix }}{% endif %}
+    · {{ _('network.connection') }} {{ detail.connection or '—' }}
   </p>
   <form method="post">
     <input type="hidden" name="device" value="{{ detail.device }}">
     <label class="row-check">
       <input type="radio" name="method" value="auto" {% if detail.is_dhcp %}checked{% endif %}>
-      DHCP (automatisch)
+      {{ _('network.method_dhcp') }}
     </label>
     <label class="row-check">
       <input type="radio" name="method" value="manual" {% if not detail.is_dhcp %}checked{% endif %}>
-      Statische IPv4
+      {{ _('network.method_static') }}
     </label>
     <div class="grid2">
       <div>
-        <label for="address">IPv4-Adresse</label>
+        <label for="address">{{ _('network.ipv4') }}</label>
         <input id="address" name="address" type="text" value="{{ detail.address }}" placeholder="192.168.1.10" autocomplete="off">
-        <label for="prefix">Präfix (CIDR)</label>
+        <label for="prefix">{{ _('network.prefix') }}</label>
         <input id="prefix" name="prefix" type="number" min="1" max="32" value="{{ detail.prefix }}">
       </div>
       <div>
-        <label for="gateway">Gateway</label>
+        <label for="gateway">{{ _('network.gateway') }}</label>
         <input id="gateway" name="gateway" type="text" value="{{ detail.gateway }}" placeholder="192.168.0.1" autocomplete="off">
-        <label for="dns">DNS (Leerzeichen getrennt)</label>
+        <label for="dns">{{ _('network.dns') }}</label>
         <input id="dns" name="dns" type="text" value="{{ detail.dns }}" placeholder="1.1.1.1 8.8.8.8" autocomplete="off">
       </div>
     </div>
     <div class="actions">
       <button class="btn" type="submit" name="action" value="apply"
-        onclick="return confirm('Netzwerk jetzt ändern? Bei Erreichbarkeitsverlust Rollback nach 120 Sekunden.');">
-        Anwenden (120s Bestätigung)
+        onclick="return confirm({{ _('network.apply_confirm')|tojson }});">
+        {{ _('network.apply') }}
       </button>
     </div>
   </form>

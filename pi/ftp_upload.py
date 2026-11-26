@@ -18,6 +18,7 @@ import fcntl
 import ftplib
 import hashlib
 import json
+import os
 import re
 import shutil
 import sys
@@ -50,7 +51,16 @@ from storage_targets import (  # noqa: E402
     needs_delivery,
 )
 
-HOME = Path.home() / "websdr"
+def _runtime_home() -> Path:
+    """websdr (neu) oder aufzeichnen (bestehende Installation)."""
+    for name in ("websdr", "aufzeichnen"):
+        p = Path.home() / name
+        if p.is_dir():
+            return p
+    return Path.home() / "websdr"
+
+
+HOME = _runtime_home()
 STATE_PATH = HOME / "upload_state.json"
 LOCK_PATH = HOME / "upload.lock"
 SITE_DIR = HOME / "site"
@@ -85,7 +95,8 @@ def load_state() -> dict:
 
 
 def save_state(st: dict) -> None:
-    tmp = STATE_PATH.with_suffix(".tmp")
+    # Eindeutiger Tmp-Name – parallele Läufe dürfen sich nicht die .tmp wegschlagen
+    tmp = STATE_PATH.with_name(f"upload_state.{os.getpid()}.tmp")
     tmp.write_text(json.dumps(st, indent=1, ensure_ascii=False), encoding="utf-8")
     tmp.replace(STATE_PATH)
 
@@ -200,6 +211,26 @@ class Remote:
         except ftplib.error_perm:
             return None
 
+    def file_size(self, rel: str) -> Optional[int]:
+        """Existenz/Größe robust ermitteln (SIZE ist auf manchen Hostern unzuverlässig)."""
+        sz = self.size(rel)
+        if sz is not None:
+            return int(sz)
+        if "/" not in rel:
+            parent, name = "", rel
+        else:
+            parent, name = rel.rsplit("/", 1)
+        try:
+            for n, facts in self.ftp.mlsd(self.path(parent), facts=["type", "size"]):
+                if n == name and facts.get("type") == "file":
+                    try:
+                        return int(facts.get("size") or 0)
+                    except (TypeError, ValueError):
+                        return 0
+        except ftplib.error_perm:
+            pass
+        return None
+
     def put(self, local: Path, rel: str, atomic: bool = False) -> None:
         """Hochladen und Größe prüfen; atomic: erst .tmp, dann umbenennen."""
         rel_dir = rel.rsplit("/", 1)[0] if "/" in rel else ""
@@ -298,13 +329,75 @@ def deliver_ftp_one(rem: Remote, cfg: AppConfig, meta_path: Path, meta: dict) ->
     if not day:
         raise IOError("Kein start_utc")
     rdir = remote_recording_dir(relay, day)
-    files = [cfg.recordings_dir / (meta.get("filename") or f"{meta_path.stem}.mp3")]
+    mp3 = cfg.recordings_dir / (meta.get("filename") or f"{meta_path.stem}.mp3")
+    files = [mp3]
     wf = meta.get("waveform_file")
     if wf and (cfg.recordings_dir / wf).is_file():
         files.append(cfg.recordings_dir / wf)
     for f in files:
-        rem.put(f, f"{rdir}/{f.name}")
-    rem.put(meta_path, f"{rdir}/{meta_path.name}")
+        rem.put(f, f"{rdir}/{f.name}", atomic=True)
+    rem.put(meta_path, f"{rdir}/{meta_path.name}", atomic=True)
+    # Nach dem Upload nochmals prüfen – sonst „completed“ ohne hörbare Datei
+    got = rem.file_size(f"{rdir}/{mp3.name}")
+    if got is None or got <= 0:
+        raise IOError(f"MP3 nach Upload nicht auf dem Server: {rdir}/{mp3.name}")
+
+
+def reconcile_ftp_missing(cfg: AppConfig, st: dict, rem: Remote, *, limit: int = 400) -> int:
+    """
+    completed am State, aber MP3 fehlt remote → wieder pending.
+    Verhindert Online-Player mit 404 trotz „fertig“.
+    """
+    n = 0
+    checked = 0
+    # Tagesordner-Cache: ein MLSD pro Ordner statt SIZE je Datei
+    listing_cache: dict[str, dict[str, int]] = {}
+
+    def list_day(rdir: str) -> dict[str, int]:
+        if rdir in listing_cache:
+            return listing_cache[rdir]
+        found: dict[str, int] = {}
+        try:
+            for name, facts in rem.ftp.mlsd(rem.path(rdir), facts=["type", "size"]):
+                if facts.get("type") == "file":
+                    try:
+                        found[name] = int(facts.get("size") or 0)
+                    except (TypeError, ValueError):
+                        found[name] = 0
+        except ftplib.error_perm:
+            found = {}
+        listing_cache[rdir] = found
+        return found
+
+    for stem, meta_path, meta in _collect_ordered_recordings(cfg):
+        if checked >= limit:
+            break
+        entry = migrate_recording_entry(st["recordings"].get(stem) or {})
+        ftp = (entry.get("targets") or {}).get("ftp") or {}
+        if ftp.get("status") != "completed":
+            continue
+        checked += 1
+        relay, day = _relay_day(meta)
+        if not day:
+            continue
+        mp3_name = meta.get("filename") or f"{stem}.mp3"
+        rdir = remote_recording_dir(relay, day)
+        files = list_day(rdir)
+        sz = files.get(mp3_name)
+        if sz is not None and sz > 0:
+            continue
+        entry = mark_target(
+            entry,
+            "ftp",
+            status="pending",
+            error="remote missing – requeue",
+        )
+        st["recordings"][stem] = entry
+        n += 1
+    if n:
+        save_state(st)
+        log(f"FTP-Abgleich: {n} fehlende Dateien erneut in die Warteschlange")
+    return n
 
 
 # USB/NAS-Rückstau darf öffentliche FTP-Updates nicht blockieren.
@@ -312,6 +405,7 @@ def deliver_ftp_one(rem: Remote, cfg: AppConfig, meta_path: Path, meta: dict) ->
 FS_DELIVERIES_PER_RUN = 200
 FS_CATCHUP_BATCHES = 6  # max. ~1200 Dateien pro run_once
 FS_INDEX_SYNC_MIN_S = 300  # Index→USB/NAS während Rückstau höchstens alle 5 Min
+FTP_DELIVERIES_PER_RUN = 50  # verhindert Endlosschleife ohne Index-Sync
 STATE_SAVE_EVERY = 25
 
 
@@ -332,11 +426,14 @@ def _collect_ordered_recordings(cfg: AppConfig) -> list[tuple[str, Path, dict]]:
 def deliver_ftp_pending(
     cfg: AppConfig, st: dict, rem: Optional[Remote], enabled: list[str]
 ) -> int:
-    """Offene FTP-Zustellungen, neueste zuerst."""
+    """Offene FTP-Zustellungen, neueste zuerst (pro Lauf begrenzt)."""
     if "ftp" not in enabled:
         return 0
     n_ok = 0
+    n_try = 0
     for stem, meta_path, meta in _collect_ordered_recordings(cfg):
+        if n_try >= FTP_DELIVERIES_PER_RUN:
+            break
         relay, day = _relay_day(meta)
         entry = ensure_entry_targets(
             st["recordings"].get(stem) or {"day": day, "relay": relay},
@@ -346,10 +443,12 @@ def deliver_ftp_pending(
         entry["relay"] = relay or entry.get("relay") or ""
         if not needs_delivery(entry, "ftp", enabled):
             continue
+        n_try += 1
         if rem is None:
             entry = mark_target(
                 entry, "ftp", status="error", error="FTP-Verbindung fehlt", bump_attempt=True
             )
+            log(f"FTP-Fehler {stem}: Verbindung fehlt")
         else:
             try:
                 deliver_ftp_one(rem, cfg, meta_path, meta)
@@ -361,6 +460,12 @@ def deliver_ftp_pending(
                     entry, "ftp", status="error", error=str(exc), bump_attempt=True
                 )
                 log(f"FTP-Fehler {stem}: {exc}")
+                # Bei Verbindungsproblemen Rest verschieben (Reconnect im nächsten Lauf)
+                err = str(exc).lower()
+                if any(x in err for x in ("timed out", "timeout", "connection", "reset", "eof")):
+                    st["recordings"][stem] = entry
+                    save_state(st)
+                    break
         st["recordings"][stem] = entry
         save_state(st)
     return n_ok
@@ -534,8 +639,28 @@ def _index_order(rel: str) -> tuple[int, str]:
     return (1, rel)
 
 
+def site_rel_allowed(rel: str, player: dict) -> bool:
+    """Welche site/-Dateien je nach publish_site / publish_embeds hochgeladen werden."""
+    name = Path(rel).name
+    pub_site = bool(player.get("publish_site", True))
+    pub_emb = bool(player.get("publish_embeds", True))
+    if not pub_site and not pub_emb:
+        return False
+    if name in ("index.html", "marks.html"):
+        return pub_site
+    try:
+        from player_embeds import is_embed_html_name
+
+        if is_embed_html_name(name):
+            return pub_emb
+    except Exception:
+        pass
+    # Shared Assets (js/css/logos/…) solange mindestens ein Publish-Ziel aktiv
+    return True
+
+
 def sync_tree(rem: Remote, local_root: Path, remote_prefix: str, known: dict,
-              atomic: bool, ordered: bool = False) -> int:
+              atomic: bool, ordered: bool = False, filter_fn=None) -> int:
     """Lokalen Ordner spiegeln: geänderte Dateien hoch, entfernte löschen."""
     if not local_root.is_dir():
         return 0
@@ -544,6 +669,8 @@ def sync_tree(rem: Remote, local_root: Path, remote_prefix: str, known: dict,
         for p in local_root.rglob("*")
         if p.is_file() and not p.name.endswith(".tmp")
     }
+    if filter_fn is not None:
+        local = {k: v for k, v in local.items() if filter_fn(k)}
     keys = sorted(local, key=_index_order) if ordered else sorted(local)
     n = 0
     for rel in keys:
@@ -812,14 +939,33 @@ def run_once(cfg: AppConfig, cred: dict) -> None:
                 log(f"FTP nicht erreichbar: {exc} – USB/NAS werden trotzdem versucht")
                 rem = None
 
-        # 1) FTP-Aufnahmen → 2) Seite immer bei Bedarf (auch bei Rückstau) → 3) Index
+        # 1) Fehlende Remote-MP3s zurück in Queue → 2) FTP-Aufnahmen → 3) Seite → 4) Index
+        if rem is not None:
+            try:
+                reconcile_ftp_missing(cfg, st, rem)
+            except Exception as exc:  # noqa: BLE001
+                log(f"FTP-Abgleich übersprungen: {exc}")
         deliver_ftp_pending(cfg, st, rem, enabled)
         if rem is not None and pending_for_target(cfg, st, "ftp", enabled):
             deliver_ftp_pending(cfg, st, rem, enabled)
 
         if rem is not None and need_site:
             reason = st.get("site_resync_reason") or ""
-            n_site = sync_tree(rem, SITE_DIR, "", st["site"], atomic=True)
+            from player_sources import get_player_cfg
+
+            pl = get_player_cfg(cfg.raw or {})
+            if pl.get("publish_site") or pl.get("publish_embeds"):
+                n_site = sync_tree(
+                    rem,
+                    SITE_DIR,
+                    "",
+                    st["site"],
+                    atomic=True,
+                    filter_fn=lambda rel: site_rel_allowed(rel, pl),
+                )
+            else:
+                n_site = 0
+                log("Seiten-Sync übersprungen (publish_site und publish_embeds aus)")
             st["site_resync"] = False
             st.pop("site_resync_reason", None)
             save_state(st)

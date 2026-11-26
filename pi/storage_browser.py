@@ -23,7 +23,7 @@ from storage_targets import get_storage
 from storage_usb import ensure_mounted as usb_ensure_mounted
 
 ALLOWED_TARGETS = ("usb", "nas")
-MAX_LIST = 2000
+MAX_LIST = 4000
 
 
 def ensure_csrf(session: dict) -> str:

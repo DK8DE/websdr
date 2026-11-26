@@ -159,13 +159,15 @@ class AppConfig:
 
 def default_config_paths() -> list[Path]:
     # Alle Dienste müssen dieselbe Datei lesen: die vom Web-Konfig geschriebene
-    # ~/websdr/config.json geht vor einer Kopie neben den Skripten.
+    # ~/websdr/config.json (oder ~/aufzeichnen/…) geht vor einer Kopie neben den Skripten.
     paths = []
-    env = os.environ.get("WEBSDR_CONFIG")
-    if env:
-        paths.append(expand_path(env))
+    for key in ("WEBSDR_CONFIG", "AUFZEICHNEN_CONFIG"):
+        env = os.environ.get(key)
+        if env:
+            paths.append(expand_path(env))
     paths += [
         expand_path("~/websdr/config.json"),
+        expand_path("~/aufzeichnen/config.json"),
         Path(__file__).resolve().parent / "config.json",
     ]
     return paths

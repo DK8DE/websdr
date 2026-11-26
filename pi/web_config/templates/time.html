@@ -1,78 +1,72 @@
 {% extends "base.html" %}
-{% block title %}Uhrzeit · WebSDR{% endblock %}
+{% block title %}{{ _('time.title') }}{% endblock %}
 {% block body %}
 <div class="card">
-  <h2>Aktuelle Zeit</h2>
+  <h2>{{ _('time.current_h') }}</h2>
   <div class="status-grid">
     <div class="status-item">
-      <div class="k">Lokal (Anzeige)</div>
+      <div class="k">{{ _('time.local') }}</div>
       <div class="v"><code>{{ status.local_time or '—' }}</code></div>
     </div>
     <div class="status-item">
-      <div class="k">UTC (Dateien)</div>
+      <div class="k">{{ _('time.utc') }}</div>
       <div class="v"><code>{{ status.utc_time or '—' }}</code></div>
     </div>
     <div class="status-item">
-      <div class="k">Zeitzone</div>
+      <div class="k">{{ _('time.timezone') }}</div>
       <div class="v"><code>{{ status.timezone or '—' }}</code></div>
     </div>
     <div class="status-item">
       <div class="k">NTP</div>
       <div class="v">
         {% if status.ntp_enabled and status.ntp_synchronized %}
-        <span class="badge on">synchron</span>
+        <span class="badge on">{{ _('time.ntp_sync') }}</span>
         {% elif status.ntp_enabled %}
-        <span class="badge off">aktiv, noch nicht synchron</span>
+        <span class="badge off">{{ _('time.ntp_pending') }}</span>
         {% else %}
-        <span class="badge off">aus</span>
+        <span class="badge off">{{ _('common.off') }}</span>
         {% endif %}
       </div>
     </div>
   </div>
-  <p class="muted" style="margin-top:.75rem">
-    <strong>Dateien und Dateinamen</strong> (MP3, JSON, Ordner <code>rec/…/YYYY-MM-DD/</code>)
-    werden immer in <strong>UTC</strong> geschrieben – unabhängig von der Zeitzone.
-    Die Zeitzone steuert nur die <strong>Anzeige</strong> (Systemuhr, Statusseite, lokaler Player).
-  </p>
+  <p class="muted" style="margin-top:.75rem">{{ _('time.files_utc') }}</p>
 </div>
 
 <div class="card">
-  <h2>Zeitzone (nur Anzeige)</h2>
-  <p class="muted">Betrifft Systemzeit und lokalen Player unter <code>/player/</code>. Ändert keine bestehenden Aufnahmen.</p>
+  <h2>{{ _('time.tz_h') }}</h2>
+  <p class="muted">{{ _('time.tz_help') }}</p>
   <form method="post">
     <input type="hidden" name="action" value="timezone">
-    <label for="timezone">Zeitzone</label>
+    <label for="timezone">{{ _('time.timezone') }}</label>
     <select id="timezone" name="timezone">
       {% for z in status.zones %}
       <option value="{{ z }}" {% if z == status.timezone %}selected{% endif %}>{{ z }}</option>
       {% endfor %}
     </select>
     <div class="actions">
-      <button class="btn" type="submit">Zeitzone speichern</button>
+      <button class="btn" type="submit">{{ _('time.save_tz') }}</button>
     </div>
   </form>
 </div>
 
 <div class="card">
-  <h2>NTP (Zeitsynchronisation)</h2>
+  <h2>{{ _('time.ntp_h') }}</h2>
   <p class="muted">
-    Nutzt <code>systemd-timesyncd</code>. Hält die Uhr richtig – damit UTC-Zeitstempel stimmen.
-    Server-Liste leer lassen = Vorgabe der Distribution.
-    Quelle aktuell: <code>{{ status.ntp_servers_source or '—' }}</code>
+    {{ _('time.ntp_help') }} <code>{{ status.ntp_servers_source or '—' }}</code>
   </p>
   <form method="post">
     <input type="hidden" name="action" value="ntp">
     <label class="row-check">
       <input type="checkbox" name="ntp_enabled" value="1" {% if status.ntp_enabled %}checked{% endif %}>
-      NTP aktiv
+      {{ _('time.ntp_on') }}
     </label>
-    <label for="ntp_servers">NTP-Server (Leerzeichen getrennt)</label>
+    <label for="ntp_servers">{{ _('time.ntp_servers') }}</label>
     <input id="ntp_servers" name="ntp_servers" type="text"
            value="{{ status.ntp_servers }}"
            placeholder="{{ status.ntp_hint }}" autocomplete="off">
-    <p class="muted">Beispiel DE: <code>{{ status.ntp_hint }}</code></p>
+    <p class="muted">{{ _('time.ntp_example') }} <code>{{ status.ntp_hint }}</code></p>
     <div class="actions">
-      <button class="btn" type="submit">NTP speichern</button>
+      <button class="btn" type="submit">{{ _('time.save_ntp') }}</button>
     </div>
   </form>
 </div>

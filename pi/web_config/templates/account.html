@@ -1,33 +1,50 @@
 {% extends "base.html" %}
-{% block title %}Konto · WebSDR{% endblock %}
+{% block title %}{{ _('account.title') }}{% endblock %}
 {% block body %}
 <div class="card">
-  <h2>Rufzeichen</h2>
-  <p class="muted">Erscheint im Player-Titel (z. B. „WebSDR · DL1ABC“). Leer = nur „WebSDR“.</p>
+  <h2>{{ _('account.callsign_h') }}</h2>
+  <p class="muted">{{ _('account.callsign_help') }}</p>
   <form method="post">
     <input type="hidden" name="section" value="callsign">
-    <label for="station_callsign">Rufzeichen</label>
+    <label for="station_callsign">{{ _('account.callsign') }}</label>
     <input id="station_callsign" name="station_callsign" type="text"
            value="{{ station_callsign }}" maxlength="16" autocomplete="off"
-           placeholder="z. B. DL1ABC" style="text-transform:uppercase">
+           placeholder="{{ _('account.placeholder_callsign') }}" style="text-transform:uppercase">
     <div class="actions">
-      <button class="btn" type="submit">Rufzeichen speichern</button>
+      <button class="btn" type="submit">{{ _('account.callsign_save') }}</button>
+    </div>
+  </form>
+</div>
+
+<div class="card">
+  <h2>{{ _('account.ui_lang_h') }}</h2>
+  <p class="muted">{{ _('account.ui_lang_help') }}</p>
+  <form method="post">
+    <input type="hidden" name="section" value="ui_lang">
+    <label for="ui_default_lang">{{ _('account.ui_lang') }}</label>
+    <select id="ui_default_lang" name="ui_default_lang">
+      <option value="de" {% if (ui_default_lang or 'de') == 'de' %}selected{% endif %}>{{ _('lang.de') }} – Deutsch</option>
+      <option value="en" {% if ui_default_lang == 'en' %}selected{% endif %}>{{ _('lang.en') }} – English</option>
+    </select>
+    <div class="actions">
+      <button class="btn" type="submit">{{ _('account.ui_lang_save') }}</button>
     </div>
   </form>
 </div>
 
 <div class="card login-box">
-  <h2>Konto</h2>
+  <h2>{{ _('account.heading') }}</h2>
   <form method="post">
     <input type="hidden" name="section" value="password">
-    <label for="username">Benutzername</label>
+    <label for="username">{{ _('account.user') }}</label>
     <input id="username" name="username" type="text" required value="{{ username }}">
-    <label for="password">Neues Passwort</label>
+    <label for="password">{{ _('account.new_password') }}</label>
     <input id="password" name="password" type="password" minlength="6" autocomplete="new-password">
-    <label for="password2">Wiederholen</label>
+    <label for="password2">{{ _('account.repeat') }}</label>
     <input id="password2" name="password2" type="password" minlength="6" autocomplete="new-password">
     <div class="actions">
-      <button class="btn" type="submit">Konto speichern</button>
+      <button class="btn" type="submit">{{ _('account.save') }}</button>
+      <a class="btn secondary" href="{{ url_for('logout') }}">{{ _('account.logout') }}</a>
     </div>
   </form>
 </div>

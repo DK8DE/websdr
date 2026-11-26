@@ -1,0 +1,110 @@
+/*
+ * Webplayer-Branding: Titel, Footer, Header, Marks, Theme-Defaults.
+ * Quelle: window.WEBSDR_BRANDING oder branding.json / station.json.
+ */
+"use strict";
+
+(function applyBranding() {
+  function paint(b) {
+    b = b || {};
+    var heading = String(b.title || b.heading || "WebSDR").trim() || "WebSDR";
+    var call = String(b.callsign || window.WEBSDR_CALLSIGN || "").trim().toUpperCase();
+    var copyright = String(b.copyright || "").trim();
+    var hideHead = !!b.hide_header;
+    var hideFoot = !!b.hide_footer;
+    var marksOn = b.marks_enabled !== false;
+    var logoV = parseInt(b.logo_v, 10) || 0;
+    var theme = String(b.default_theme || "system").toLowerCase();
+    if (theme !== "dark" && theme !== "light") theme = "system";
+
+    window.WEBSDR_BRANDING = Object.assign({}, b, {
+      title: heading,
+      hide_header: hideHead,
+      hide_footer: hideFoot,
+      marks_enabled: marksOn,
+      calendar_open: !!b.calendar_open,
+      start_zoom_min: parseInt(b.start_zoom_min, 10) || 60,
+      default_theme: theme,
+    });
+    if (!window.WEBSDR_DEFAULT_THEME) window.WEBSDR_DEFAULT_THEME = theme;
+
+    var h1 = document.querySelector("header.site-head h1[data-brand-heading]");
+    if (h1) h1.textContent = heading;
+
+    var docTitle = heading;
+    if (call && heading.toUpperCase().indexOf(call) < 0) {
+      docTitle = heading + " · " + call;
+    }
+    if (!document.body || !document.body.classList.contains("marks-body")) {
+      if (!window.WEBSDR_RELAY) document.title = docTitle;
+    }
+
+    document.querySelectorAll(".brand img").forEach(function (img) {
+      var src = img.getAttribute("src") || "";
+      var base = src.split("?")[0];
+      if (!base) return;
+      img.setAttribute("src", logoV ? base + "?v=" + logoV : base);
+      img.setAttribute("alt", heading);
+    });
+
+    var foot = document.getElementById("site-footer-copy");
+    if (foot && copyright) foot.textContent = copyright;
+
+    var root = document.documentElement;
+    root.classList.toggle("hide-site-head", hideHead);
+    root.classList.toggle("hide-site-footer", hideFoot);
+    root.classList.toggle("marks-disabled", !marksOn);
+    root.classList.toggle("bg-transparent", !!b.bg_transparent);
+
+    if (window.WebsdrTheme && typeof window.WebsdrTheme.setMode === "function") {
+      // Nur Default setzen, wenn Nutzer noch nicht umgeschaltet hat
+      if (!window.WEBSDR_THEME_USER) {
+        window.WebsdrTheme.setMode(theme);
+      }
+    }
+    try {
+      document.dispatchEvent(new CustomEvent("websdr:branding"));
+    } catch (_) {}
+  }
+
+  if (typeof window !== "undefined" && window.WEBSDR_BRANDING && window.WEBSDR_BRANDING.title !== undefined) {
+    paint(window.WEBSDR_BRANDING);
+    return;
+  }
+
+  function fromStation(d) {
+    if (!d) return;
+    paint({
+      title: d.heading || d.title || "WebSDR",
+      callsign: d.callsign || "",
+      copyright: d.copyright || "",
+      hide_header: d.hide_header,
+      hide_footer: d.hide_footer,
+      marks_enabled: d.marks_enabled,
+      calendar_open: d.calendar_open,
+      start_zoom_min: d.start_zoom_min,
+      default_theme: d.default_theme,
+      bg_transparent: d.bg_transparent,
+      colors: d.colors,
+      logo_v: d.logo_v,
+    });
+  }
+
+  fetch("branding.json", { cache: "no-store" })
+    .then(function (r) { return r.ok ? r.json() : null; })
+    .then(function (b) {
+      if (b) {
+        paint(b);
+        return;
+      }
+      return fetch("data/station.json", { cache: "no-store" })
+        .then(function (r) { return r.ok ? r.json() : null; })
+        .then(fromStation);
+    })
+    .catch(function () {
+      fetch("data/station.json", { cache: "no-store" })
+        .then(function (r) { return r.ok ? r.json() : null; })
+        .then(fromStation)
+        .catch(function () {});
+    });
+})();

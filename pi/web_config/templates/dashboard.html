@@ -1,61 +1,63 @@
 {% extends "base.html" %}
-{% block title %}Status · WebSDR{% endblock %}
+{% block title %}{{ _('dash.title') }}{% endblock %}
 {% block body %}
 <div id="dash-root" data-api="{{ url_for('api_dashboard') }}">
 {% if status.restart_needed %}
 <div class="flash warn" id="dash-restart">
-  Empfang: Neustart nötig – <span data-k="restart_reason">{{ status.restart_needed.reason }}</span>
-  · <a href="{{ url_for('services_page') }}">Dienste</a>
+  {{ _('dash.restart_link') }} <span data-k="restart_reason">{{ status.restart_needed.reason }}</span>
+  · <a href="{{ url_for('services_page') }}">{{ _('dash.services_link') }}</a>
 </div>
 {% else %}
 <div class="flash warn" id="dash-restart" hidden>
-  Empfang: Neustart nötig – <span data-k="restart_reason"></span>
-  · <a href="{{ url_for('services_page') }}">Dienste</a>
+  {{ _('dash.restart_link') }} <span data-k="restart_reason"></span>
+  · <a href="{{ url_for('services_page') }}">{{ _('dash.services_link') }}</a>
 </div>
 {% endif %}
 
 <div class="flash warn" id="upd-banner" hidden>
-  Neue Version <strong id="upd-ver"></strong> verfügbar.
-  <button type="button" class="btn small" id="upd-apply">Jetzt aktualisieren</button>
-  <button type="button" class="btn small secondary" id="upd-dismiss">Später</button>
+  {{ _('dash.update_available') }} <strong id="upd-ver"></strong> {{ _('dash.update_available_suffix') }}
+  <button type="button" class="btn small" id="upd-apply">{{ _('dash.update_now') }}</button>
+  <button type="button" class="btn small secondary" id="upd-dismiss">{{ _('dash.update_later') }}</button>
 </div>
 
 <div class="card">
-  <h2>Betrieb <span class="muted" id="dash-age" style="font-weight:500;font-size:.85rem"></span></h2>
+  <h2>{{ _('dash.betrieb') }} <span class="muted" id="dash-age" style="font-weight:500;font-size:.85rem"></span></h2>
   <div class="status-grid">
-    <div class="status-item"><div class="k">multi_rx</div><div class="v" data-k="service">{{ status.service }}</div></div>
-    <div class="status-item"><div class="k">Aktive Relais</div><div class="v"><span data-k="enabled_relays">{{ status.enabled_relays }}</span> / <span data-k="total_relays">{{ status.total_relays }}</span></div></div>
-    <div class="status-item"><div class="k">Aufnahmen gesamt</div><div class="v" data-k="recording_count">{{ status.recording_count }}</div></div>
-    <div class="status-item"><div class="k">Heute (UTC)</div><div class="v" data-k="stats_today">{{ status.stats.today }}</div></div>
-    <div class="status-item"><div class="k">SD frei</div><div class="v"><span data-k="disk_free_gb">{{ status.disk_free_gb }}</span> / <span data-k="disk_total_gb">{{ status.disk_total_gb }}</span> GB</div></div>
-    <div class="status-item"><div class="k">SD-Wache</div><div class="v" data-k="sd_state_label">{% if status.sd_state == 'storage_stop' %}Stopp{% elif status.sd_state == 'warn' %}Warnung{% else %}OK{% endif %}</div></div>
-    <div class="status-item"><div class="k">Mitte</div><div class="v"><span data-k="center_mhz">{{ '%.4f'|format(status.center_mhz) }}</span> MHz</div></div>
-    <div class="status-item"><div class="k">Abtastrate</div><div class="v"><span data-k="sample_rate_ks">{{ '%.0f'|format(status.sample_rate_ks) }}</span> kS/s</div></div>
+    <div class="status-item"><div class="k">{{ _('dash.multi_rx') }}</div><div class="v" data-k="service">{{ status.service }}</div></div>
+    <div class="status-item"><div class="k">{{ _('dash.active_relays') }}</div><div class="v" data-k="relays_line">{{ status.relays_line }}</div></div>
+    <div class="status-item"><div class="k">{{ _('dash.recordings_total') }}</div><div class="v" data-k="recording_count">{{ status.recording_count }}</div></div>
+    <div class="status-item"><div class="k">{{ _('dash.recordings_today') }}</div><div class="v" data-k="stats_today">{{ status.stats.today }}</div></div>
+    <div class="status-item"><div class="k">{{ _('dash.sd_free') }}</div><div class="v"><span data-k="disk_free_gb">{{ status.disk_free_gb }}</span> / <span data-k="disk_total_gb">{{ status.disk_total_gb }}</span> GB</div></div>
+    <div class="status-item" data-betrieb-usb {% if not status.storage.usb.enabled %}hidden{% endif %}>
+      <div class="k">{{ _('dash.usb_free') }}</div>
+      <div class="v" data-k="betrieb_usb">
+        {% if status.storage.usb.free_gb is not none and status.storage.usb.total_gb is not none %}{{ status.storage.usb.free_gb }} / {{ status.storage.usb.total_gb }} GB{% elif status.storage.usb.free_gb is not none %}{{ status.storage.usb.free_gb }} {{ _('dash.gb_free_suffix') }}{% else %}{{ status.storage.usb.message or '—' }}{% endif %}
+      </div>
+    </div>
+    <div class="status-item" data-betrieb-nas {% if not status.storage.nas.enabled %}hidden{% endif %}>
+      <div class="k">{{ _('dash.nas_free') }}</div>
+      <div class="v" data-k="betrieb_nas">
+        {% if status.storage.nas.free_gb is not none and status.storage.nas.total_gb is not none %}{{ status.storage.nas.free_gb }} / {{ status.storage.nas.total_gb }} GB{% elif status.storage.nas.free_gb is not none %}{{ status.storage.nas.free_gb }} {{ _('dash.gb_free_suffix') }}{% else %}{{ status.storage.nas.message or '—' }}{% endif %}
+      </div>
+    </div>
+    <div class="status-item"><div class="k">{{ _('dash.sd_guard') }}</div><div class="v" data-k="sd_state_label">{% if status.sd_state == 'storage_stop' %}{{ _('dash.sd_stop') }}{% elif status.sd_state == 'warn' %}{{ _('dash.sd_warn') }}{% else %}{{ _('common.ok') }}{% endif %}</div></div>
+    <div class="status-item"><div class="k">{{ _('dash.center') }}</div><div class="v"><span data-k="center_mhz">{{ '%.4f'|format(status.center_mhz) }}</span> MHz</div></div>
+    <div class="status-item"><div class="k">{{ _('dash.sample_rate') }}</div><div class="v"><span data-k="sample_rate_ks">{{ '%.0f'|format(status.sample_rate_ks) }}</span> kS/s</div></div>
   </div>
   <p class="flash err" id="dash-sd-stop" style="margin-top:1rem" {% if status.sd_state != 'storage_stop' %}hidden{% endif %}><span data-k="sd_message">{{ status.sd_message }}</span></p>
   <p class="flash warn" id="dash-sd-warn" style="margin-top:1rem" {% if status.sd_state != 'warn' %}hidden{% endif %}><span data-k="sd_message_w">{{ status.sd_message }}</span></p>
   {% if status.bandwidth_warnings %}
-  <p class="flash warn" style="margin-top:1rem">Bandbreite:{% for w in status.bandwidth_warnings %}<br>{{ w }}{% endfor %}</p>
+  <p class="flash warn" style="margin-top:1rem">{{ _('dash.bandwidth') }}{% for w in status.bandwidth_warnings %}<br>{{ w }}{% endfor %}</p>
   {% endif %}
-  <div class="actions">
-    <form method="post" action="{{ url_for('restart_service') }}" onsubmit="return confirm('multi_rx jetzt neu starten?');">
-      <button class="btn secondary" type="submit">Empfangsdienst neu starten</button>
-    </form>
-    <a class="btn secondary" href="{{ url_for('services_page') }}">Alle Dienste</a>
-    <a class="btn secondary" href="{{ url_for('network_page') }}">Netzwerk</a>
-    <form method="post" action="{{ url_for('rebuild_index') }}">
-      <button class="btn secondary" type="submit">JSON-Index neu aufbauen</button>
-    </form>
-  </div>
 </div>
 
 <div class="card">
-  <h2>Live-Mithören</h2>
+  <h2>{{ _('dash.live') }}</h2>
   <p class="muted" id="live-hint">
     {% if status.service != 'active' %}
-    Empfangsdienst ist nicht aktiv – Live-Audio kommt erst nach Start von multi_rx.
+    {{ _('dash.live_hint_off') }}
     {% else %}
-    Pro Kanal anhören. Bleibt auch bei geschlossenem Squelch aktiv (inkl. Rauschen).
+    {{ _('dash.live_hint_on') }}
     {% endif %}
   </p>
   <div class="live-list" id="live-list">
@@ -67,28 +69,28 @@
       </div>
       <div class="live-sql">
         <span class="badge off sql-badge">—</span>
-        <div class="level-wrap" title="Squelch-Pegel">
+        <div class="level-wrap" title="{{ _('dash.squelch_title') }}">
           <div class="level-bar"></div>
         </div>
         <span class="level-num muted">–</span>
       </div>
       <div class="live-controls">
-        <button type="button" class="btn small live-toggle">Mithören</button>
+        <button type="button" class="btn small live-toggle">{{ _('dash.live_listen') }}</button>
       </div>
     </div>
     {% else %}
-    <p class="muted">Keine aktiven Relais.</p>
+    <p class="muted">{{ _('dash.no_relays') }}</p>
     {% endfor %}
   </div>
 </div>
 
 <div class="card">
-  <h2>Raspberry Pi</h2>
+  <h2>{{ _('dash.pi') }}</h2>
   <div class="status-grid" id="dash-sys">
     <div class="status-item status-item-wide">
-      <div class="k">Last (1 / 5 / 15 min) · {{ status.system.cpu_count or '?' }} CPU</div>
+      <div class="k">{{ _('dash.load') }} · {{ status.system.cpu_count or '?' }} {{ _('dash.cpu_suffix') }}</div>
       <div class="meter-stack" data-k="load-meters">
-        {% set labels = ['1 min', '5 min', '15 min'] %}
+        {% set labels = [_('dash.load_1min'), _('dash.load_5min'), _('dash.load_15min')] %}
         {% for i in range(3) %}
         {% set lv = status.system.load[i] %}
         {% set pct = (status.system.load_pct[i] if status.system.load_pct else none) %}
@@ -106,13 +108,13 @@
     </div>
     <div class="status-pair status-pair-3">
       <div class="status-item">
-        <div class="k">CPU-Temp</div>
+        <div class="k">{{ _('dash.cpu_temp') }}</div>
         <div class="v"><span data-k="temp_c">{{ status.system.temp_c if status.system.temp_c is not none else '—' }}</span> °C</div>
       </div>
       <div class="status-item">
-        <div class="k">RAM · frei <span data-k="mem_avail_mb">{{ status.system.mem_avail_mb or '—' }}</span> / <span data-k="mem_total_mb">{{ status.system.mem_total_mb or '—' }}</span> MB</div>
+        <div class="k">{{ _('dash.ram') }} <span data-k="mem_avail_mb">{{ status.system.mem_avail_mb or '—' }}</span> / <span data-k="mem_total_mb">{{ status.system.mem_total_mb or '—' }}</span> MB</div>
         <div class="meter-row">
-          <span class="meter-label">belegt</span>
+          <span class="meter-label">{{ _('dash.used') }}</span>
           <div class="meter" title="{{ status.system.mem_used_pct or 0 }}% belegt">
             <div class="meter-fill {% if status.system.mem_used_pct is not none and status.system.mem_used_pct >= 90 %}hot{% elif status.system.mem_used_pct is not none and status.system.mem_used_pct >= 75 %}warm{% endif %}"
                  style="width: {{ status.system.mem_used_pct or 0 }}%"
@@ -122,25 +124,25 @@
         </div>
       </div>
       <div class="status-item">
-        <div class="k">Uptime</div>
+        <div class="k">{{ _('dash.uptime') }}</div>
         <div class="v" data-k="uptime_human">{{ status.system.uptime_human }}</div>
       </div>
     </div>
-    <div class="status-item"><div class="k">IP</div><div class="v" data-k="ips">{{ status.system.ips|join(', ') or '—' }}</div></div>
-    <div class="status-item"><div class="k">OS</div><div class="v" data-k="os">{{ status.system.os }}</div></div>
-    <div class="status-item"><div class="k">Software</div><div class="v" data-k="software_version">{{ status.system.software_version }}</div></div>
+    <div class="status-item"><div class="k">{{ _('dash.ip') }}</div><div class="v" data-k="ips">{{ status.system.ips|join(', ') or '—' }}</div></div>
+    <div class="status-item"><div class="k">{{ _('dash.os') }}</div><div class="v" data-k="os">{{ status.system.os }}</div></div>
+    <div class="status-item"><div class="k">{{ _('dash.software') }}</div><div class="v" data-k="software_version">{{ status.system.software_version }}</div></div>
     <div class="status-pair">
       <div class="status-item">
-        <div class="k">Zeitsync</div>
-        <div class="v"><span data-k="ntp">{{ 'OK' if status.system.ntp_sync else ('nein' if status.system.ntp_sync is sameas false else '—') }}</span> · <a href="{{ url_for('time_page') }}">Uhrzeit</a></div>
+        <div class="k">{{ _('dash.timesync') }}</div>
+        <div class="v"><span data-k="ntp">{{ _('common.ok') if status.system.ntp_sync else (_('dash.ntp_no') if status.system.ntp_sync is sameas false else '—') }}</span> · <a href="{{ url_for('time_page') }}">{{ _('nav.time') }}</a></div>
       </div>
       <div class="status-item">
-        <div class="k">Netzteil</div>
+        <div class="k">{{ _('dash.psu') }}</div>
         <div class="v" data-k="throttle" title="{{ status.system.throttle_detail or '' }}">
           {% if status.system.throttle_ok %}
-          <span class="badge on">OK</span>
+          <span class="badge on">{{ _('dash.psu_ok') }}</span>
           {% else %}
-          <span class="badge off">nicht OK</span>
+          <span class="badge off">{{ _('dash.psu_bad') }}</span>
           {% endif %}
         </div>
       </div>
@@ -149,30 +151,30 @@
 </div>
 
 <div class="card">
-  <h2>Verbindungen</h2>
-  <p class="muted">Deaktiviert ≠ Fehler. FTP ohne Free-Space (Server liefert keinen zuverlässigen Wert).</p>
+  <h2>{{ _('dash.connections') }}</h2>
+  <p class="muted">{{ _('dash.connections_help') }}</p>
   <table>
-    <thead><tr><th>Ziel</th><th>Status</th><th>Detail</th></tr></thead>
+    <thead><tr><th>{{ _('dash.target') }}</th><th>{{ _('dash.status') }}</th><th>{{ _('dash.detail') }}</th></tr></thead>
     <tbody id="dash-conn">
-      {% set labels = {'sdr':'SDR','usb':'USB','nas':'NAS','ftp':'FTP','player':'Player'} %}
+      {% set labels = {'sdr':_('conn.sdr'),'usb':_('conn.usb'),'nas':_('conn.nas'),'ftp':_('conn.ftp'),'ntp':_('conn.ntp'),'player':_('conn.player')} %}
       {% for key, lab in labels.items() %}
       {% set c = status.connections[key] %}
       <tr data-conn="{{ key }}">
         <td>{{ lab }}</td>
         <td class="conn-state">
-          {% if c.state == 'ok' %}<span class="badge on">OK</span>
-          {% elif c.state == 'disabled' %}<span class="badge off">aus</span>
-          {% else %}<span class="badge off">Fehler</span>{% endif %}
+          {% if c.state == 'ok' %}<span class="badge on">{{ _('common.ok') }}</span>
+          {% elif c.state == 'disabled' %}<span class="badge off">{{ _('common.off') }}</span>
+          {% else %}<span class="badge off">{{ _('common.error') }}</span>{% endif %}
         </td>
         <td class="conn-detail muted">{{ c.detail }}</td>
       </tr>
       {% endfor %}
-      {% for key, lab in [('multi-rx','Dienst Empfang'),('upload','Dienst Upload'),('web','Dienst Web')] %}
+      {% for key, lab in [('multi-rx',_('dash.svc_rx')),('upload',_('dash.svc_upload')),('web',_('dash.svc_web'))] %}
       {% set s = status.connections.services[key] %}
       <tr data-svc="{{ key }}">
         <td>{{ lab }}</td>
         <td class="conn-state">{% if s.active %}<span class="badge on">{{ s.state }}</span>{% else %}<span class="badge off">{{ s.state }}</span>{% endif %}</td>
-        <td class="conn-detail muted">Autostart {{ 'an' if s.enabled else 'aus' }}</td>
+        <td class="conn-detail muted">{{ _('dash.autostart_label') }} {{ _('common.on') if s.enabled else _('common.off') }}</td>
       </tr>
       {% endfor %}
     </tbody>
@@ -180,16 +182,16 @@
 </div>
 
 <div class="card">
-  <h2>Speicher &amp; Queue</h2>
+  <h2>{{ _('dash.storage_queue') }}</h2>
   <div class="status-grid">
-    <div class="status-item"><div class="k">SD Warn/Stopp/Resume</div><div class="v" data-k="sd_thresholds">{{ status.storage.sd.warn_gb }} / {{ status.storage.sd.stop_gb }} / {{ status.storage.sd.resume_gb }} GB</div></div>
-    <div class="status-item"><div class="k">USB</div><div class="v" data-k="usb_line">{% if not status.storage.usb.enabled %}aus{% elif status.storage.usb.free_gb is not none and status.storage.usb.total_gb is not none %}{{ status.storage.usb.free_gb }} / {{ status.storage.usb.total_gb }} GB{% elif status.storage.usb.free_gb is not none %}{{ status.storage.usb.free_gb }} GB frei{% else %}{{ status.storage.usb.message or '—' }}{% endif %}</div></div>
-    <div class="status-item"><div class="k">NAS</div><div class="v" data-k="nas_line">{% if not status.storage.nas.enabled %}aus{% elif status.storage.nas.free_gb is not none and status.storage.nas.total_gb is not none %}{{ status.storage.nas.free_gb }} / {{ status.storage.nas.total_gb }} GB{% elif status.storage.nas.free_gb is not none %}{{ status.storage.nas.free_gb }} GB frei{% else %}{{ status.storage.nas.message or '—' }}{% endif %}</div></div>
-    <div class="status-item"><div class="k">Letzte Aufnahme</div><div class="v" style="font-size:.9rem" data-k="last_recording">{{ status.stats.last_recording or '—' }}</div></div>
+    <div class="status-item"><div class="k">{{ _('dash.sd_thresholds') }}</div><div class="v" data-k="sd_thresholds">{{ status.storage.sd.warn_gb }} / {{ status.storage.sd.stop_gb }} / {{ status.storage.sd.resume_gb }} GB</div></div>
+    <div class="status-item"><div class="k">{{ _('conn.usb') }}</div><div class="v" data-k="usb_line">{% if not status.storage.usb.enabled %}{{ _('common.off') }}{% elif status.storage.usb.free_gb is not none and status.storage.usb.total_gb is not none %}{{ status.storage.usb.free_gb }} / {{ status.storage.usb.total_gb }} GB{% elif status.storage.usb.free_gb is not none %}{{ status.storage.usb.free_gb }} {{ _('dash.gb_free_suffix') }}{% else %}{{ status.storage.usb.message or '—' }}{% endif %}</div></div>
+    <div class="status-item"><div class="k">{{ _('conn.nas') }}</div><div class="v" data-k="nas_line">{% if not status.storage.nas.enabled %}{{ _('common.off') }}{% elif status.storage.nas.free_gb is not none and status.storage.nas.total_gb is not none %}{{ status.storage.nas.free_gb }} / {{ status.storage.nas.total_gb }} GB{% elif status.storage.nas.free_gb is not none %}{{ status.storage.nas.free_gb }} {{ _('dash.gb_free_suffix') }}{% else %}{{ status.storage.nas.message or '—' }}{% endif %}</div></div>
+    <div class="status-item"><div class="k">{{ _('dash.last_recording') }}</div><div class="v" style="font-size:.9rem" data-k="last_recording">{{ status.stats.last_recording or '—' }}</div></div>
   </div>
-  <p class="muted" style="margin-top:.75rem">Offen = noch zuzustellen (inkl. Fehler mit Retry). Rückstau erscheint hier, nicht nur unter Fehler.</p>
+  <p class="muted" style="margin-top:.75rem">{{ _('dash.queue_help') }}</p>
   <table style="margin-top:.5rem">
-    <thead><tr><th>Ziel</th><th>Offen</th><th>davon Fehler</th><th>Erledigt</th></tr></thead>
+    <thead><tr><th>{{ _('dash.target') }}</th><th>{{ _('dash.open') }}</th><th>{{ _('dash.errors') }}</th><th>{{ _('dash.done') }}</th></tr></thead>
     <tbody id="dash-queue">
       {% for t in ['ftp','usb','nas'] %}
       {% set q = status.stats.queue[t] %}
@@ -209,7 +211,7 @@
     {% set open_n = q.open if q.open is defined else q.pending %}
     {% if open_n %}{% set _ = backlog_bits.append(t|upper ~ ': ' ~ open_n) %}{% endif %}
   {% endfor %}
-  <p class="flash warn" id="dash-queue-warn" style="margin-top:.75rem" {% if not backlog_bits %}hidden{% endif %}>{% if backlog_bits %}Rückstau – noch offen: {{ backlog_bits|join(', ') }}{% endif %}</p>
+  <p class="flash warn" id="dash-queue-warn" style="margin-top:.75rem" {% if not backlog_bits %}hidden{% endif %}>{% if backlog_bits %}{{ _('dash.backlog_prefix') }} {{ backlog_bits|join(', ') }}{% endif %}</p>
   <ul class="muted" id="dash-errors" style="margin-top:.75rem">
     {% for e in status.stats.last_errors %}<li>{{ e }}</li>{% endfor %}
   </ul>
@@ -220,6 +222,7 @@
 {% block scripts %}
 <script>
 (function () {
+  function t(k,p){return (window.WebsdrI18n&&WebsdrI18n.t)?WebsdrI18n.t(k,p):k;}
   /* —— Update-Hinweis (GitHub Release, nur nach Ja) —— */
   const updBanner = document.getElementById('upd-banner');
   const updVer = document.getElementById('upd-ver');
@@ -245,9 +248,9 @@
     sessionStorage.setItem('websdr_upd_dismiss', '1');
   });
   if (updApply) updApply.addEventListener('click', async () => {
-    if (!confirm('Update jetzt herunterladen und installieren? Dienste werden neu gestartet.')) return;
+    if (!confirm(t('dash.confirm_update_apply'))) return;
     updApply.disabled = true;
-    updApply.textContent = 'Installiert …';
+    updApply.textContent = t('dash.installing');
     try {
       const r = await fetch({{ url_for('api_update_apply')|tojson }}, {
         method: 'POST',
@@ -256,13 +259,13 @@
         body: JSON.stringify({ csrf: csrfToken, asset_url: updAsset }),
       });
       const d = await r.json();
-      alert(d.message || (d.ok ? 'Fertig' : 'Fehler'));
+      alert(d.message || (d.ok ? t('common.ok') : t('common.error')));
       if (d.ok) location.reload();
     } catch (e) {
-      alert('Update fehlgeschlagen');
+      alert(t('dash.update_failed'));
     }
     updApply.disabled = false;
-    updApply.textContent = 'Jetzt aktualisieren';
+    updApply.textContent = t('dash.update_now');
   });
   setTimeout(checkUpdate, 2500);
 
@@ -277,21 +280,39 @@
     if (el) el.textContent = val;
   }
   function badge(state) {
-    if (state === 'ok') return '<span class="badge on">OK</span>';
-    if (state === 'disabled') return '<span class="badge off">aus</span>';
-    return '<span class="badge off">Fehler</span>';
+    if (state === 'ok') return '<span class="badge on">' + t('common.ok') + '</span>';
+    if (state === 'disabled') return '<span class="badge off">' + t('common.off') + '</span>';
+    return '<span class="badge off">' + t('common.error') + '</span>';
   }
   function applyDash(d) {
     if (!d) return;
     setText('[data-k="service"]', d.service);
-    setText('[data-k="enabled_relays"]', d.enabled_relays);
-    setText('[data-k="total_relays"]', d.total_relays);
+    setText('[data-k="relays_line"]', d.relays_line || t('common.none'));
     setText('[data-k="recording_count"]', d.recording_count);
     setText('[data-k="disk_free_gb"]', d.disk_free_gb);
     setText('[data-k="disk_total_gb"]', d.disk_total_gb);
+    (function updateBetriebStorage() {
+      const st = d.storage || {};
+      const usbEl = document.querySelector('[data-betrieb-usb]');
+      const nasEl = document.querySelector('[data-betrieb-nas]');
+      const fmt = (blk) => {
+        if (!blk) return '—';
+        if (blk.free_gb != null && blk.total_gb != null) return blk.free_gb + ' / ' + blk.total_gb + ' GB';
+        if (blk.free_gb != null) return blk.free_gb + ' ' + t('dash.gb_free_suffix');
+        return blk.message || '—';
+      };
+      if (usbEl) {
+        usbEl.hidden = !(st.usb && st.usb.enabled);
+        if (st.usb && st.usb.enabled) setText('[data-k="betrieb_usb"]', fmt(st.usb));
+      }
+      if (nasEl) {
+        nasEl.hidden = !(st.nas && st.nas.enabled);
+        if (st.nas && st.nas.enabled) setText('[data-k="betrieb_nas"]', fmt(st.nas));
+      }
+    })();
     setText('[data-k="center_mhz"]', (d.center_mhz || 0).toFixed(4));
     setText('[data-k="sample_rate_ks"]', Math.round(d.sample_rate_ks || 0));
-    const sdLabel = d.sd_state === 'storage_stop' ? 'Stopp' : (d.sd_state === 'warn' ? 'Warnung' : 'OK');
+    const sdLabel = d.sd_state === 'storage_stop' ? t('dash.sd_stop') : (d.sd_state === 'warn' ? t('dash.sd_warn') : t('common.ok'));
     setText('[data-k="sd_state_label"]', sdLabel);
     setText('[data-k="sd_message"]', d.sd_message || '');
     setText('[data-k="sd_message_w"]', d.sd_message || '');
@@ -331,18 +352,18 @@
     setText('[data-k="ips"]', (sys.ips || []).join(', ') || '—');
     setText('[data-k="os"]', sys.os || '—');
     setText('[data-k="software_version"]', sys.software_version || '—');
-    setText('[data-k="ntp"]', sys.ntp_sync === true ? 'OK' : (sys.ntp_sync === false ? 'nein' : '—'));
+    setText('[data-k="ntp"]', sys.ntp_sync === true ? t('common.ok') : (sys.ntp_sync === false ? t('dash.ntp_no') : '—'));
     const th = document.querySelector('[data-k="throttle"]');
     if (th) {
       const ok = sys.throttle_ok === true || (!sys.undervoltage && !sys.throttled_now && !sys.throttle_flags?.length);
-      const detail = sys.throttle_detail || (ok ? 'Netzteil OK' : 'nicht OK');
+      const detail = sys.throttle_detail || (ok ? t('dash.psu_ok') : t('dash.psu_bad'));
       th.title = detail;
       th.innerHTML = ok
-        ? '<span class="badge on">OK</span>'
-        : '<span class="badge off">nicht OK</span>';
+        ? '<span class="badge on">' + t('dash.psu_ok') + '</span>'
+        : '<span class="badge off">' + t('dash.psu_bad') + '</span>';
     }
     const conn = d.connections || {};
-    for (const key of ['sdr','usb','nas','ftp','player']) {
+    for (const key of ['sdr','usb','nas','ftp','ntp','player']) {
       const row = document.querySelector('tr[data-conn="'+key+'"]');
       const c = conn[key];
       if (!row || !c) continue;
@@ -357,7 +378,7 @@
       row.querySelector('.conn-state').innerHTML = s.active
         ? '<span class="badge on">'+s.state+'</span>'
         : '<span class="badge off">'+s.state+'</span>';
-      row.querySelector('.conn-detail').textContent = 'Autostart ' + (s.enabled ? 'an' : 'aus');
+      row.querySelector('.conn-detail').textContent = t('dash.autostart_label') + ' ' + (s.enabled ? t('common.on') : t('common.off'));
     }
     if (d.heavy && d.stats) {
       setText('[data-k="stats_today"]', d.stats.today);
@@ -379,7 +400,7 @@
       if (qw) {
         if (backlog.length) {
           qw.hidden = false;
-          qw.textContent = 'Rückstau – noch offen: ' + backlog.join(', ');
+          qw.textContent = t('dash.backlog_prefix') + ' ' + backlog.join(', ');
         } else {
           qw.hidden = true;
           qw.textContent = '';
@@ -390,25 +411,25 @@
       const st = d.storage || {};
       if (st.sd) setText('[data-k="sd_thresholds"]', st.sd.warn_gb+' / '+st.sd.stop_gb+' / '+st.sd.resume_gb+' GB');
       if (st.usb) {
-        let usbLine = 'aus';
+        let usbLine = t('common.off');
         if (st.usb.enabled) {
           if (st.usb.free_gb != null && st.usb.total_gb != null) usbLine = st.usb.free_gb+' / '+st.usb.total_gb+' GB';
-          else if (st.usb.free_gb != null) usbLine = st.usb.free_gb+' GB frei';
+          else if (st.usb.free_gb != null) usbLine = st.usb.free_gb+' '+t('dash.gb_free_suffix');
           else usbLine = st.usb.message || '—';
         }
         setText('[data-k="usb_line"]', usbLine);
       }
       if (st.nas) {
-        let nasLine = 'aus';
+        let nasLine = t('common.off');
         if (st.nas.enabled) {
           if (st.nas.free_gb != null && st.nas.total_gb != null) nasLine = st.nas.free_gb+' / '+st.nas.total_gb+' GB';
-          else if (st.nas.free_gb != null) nasLine = st.nas.free_gb+' GB frei';
+          else if (st.nas.free_gb != null) nasLine = st.nas.free_gb+' '+t('dash.gb_free_suffix');
           else nasLine = st.nas.message || '—';
         }
         setText('[data-k="nas_line"]', nasLine);
       }
     }
-    setText('#dash-age', 'Aktualisiert');
+    setText('#dash-age', t('dash.refreshed'));
   }
 
   async function tickDash() {
@@ -448,7 +469,7 @@
 
   function setPlaying(row, on) {
     const btn = row.querySelector('.live-toggle');
-    btn.textContent = on ? 'Stop' : 'Mithören';
+    btn.textContent = on ? t('dash.live_stop') : t('dash.live_listen');
     btn.classList.toggle('danger', on);
   }
 
@@ -687,7 +708,7 @@ registerProcessor('live-ring', LiveRingProcessor);
     } catch (err) {
       players.delete(id);
       setPlaying(row, false);
-      alert('Live-Stream startet nicht – läuft multi_rx?');
+      alert(t('dash.live_fail'));
     }
   }
 

@@ -3,12 +3,19 @@
  */
 "use strict";
 
+function t(k, p) {
+  return (window.WebsdrI18n && WebsdrI18n.t) ? WebsdrI18n.t(k, p) : k;
+}
+
 const TZ = (typeof window !== "undefined" && window.WEBSDR_TZ) || "Europe/Berlin";
-(function applyStationBrand() {
+(function applyMarksTitle() {
   function paint(call) {
     call = String(call || "").trim().toUpperCase();
-    const title = call ? ("Markierte Aufnahmen – WebSDR · " + call) : "Markierte Aufnahmen – WebSDR";
-    document.title = title;
+    const brand = (typeof window !== "undefined" && window.WEBSDR_BRANDING) || {};
+    const heading = String(brand.title || "WebSDR").trim() || "WebSDR";
+    document.title = call
+      ? t("marks.title_call", { call })
+      : (heading !== "WebSDR" ? ("Markierte Aufnahmen – " + heading) : t("marks.title"));
   }
   if (typeof window !== "undefined" && window.WEBSDR_CALLSIGN) {
     paint(window.WEBSDR_CALLSIGN);
@@ -44,7 +51,13 @@ function fmtDateTime(ms) {
 
 function fmtDur(s) {
   s = Number(s) || 0;
-  return s >= 60 ? `${Math.floor(s / 60)}:${pad(Math.round(s % 60))} min` : `${Math.round(s)} s`;
+  return s >= 60
+    ? `${Math.floor(s / 60)}:${pad(Math.round(s % 60))}${t("player.dur_min")}`
+    : `${Math.round(s)}${t("player.dur_s")}`;
+}
+
+function kindLabel(kind) {
+  return kind === "input" ? t("player.input") : t("player.output");
 }
 
 // ------------------------------------------------------------------ ZIP (store, ohne Kompression)
@@ -170,7 +183,7 @@ function updateToolbar() {
   const n = ids.length;
   els.btnZip.disabled = n === 0 || els.btnZip.classList.contains("busy");
   els.btnRemove.disabled = n === 0 || els.btnZip.classList.contains("busy");
-  els.zipLabel.textContent = n ? `Auswahl als ZIP (${n})` : "Auswahl als ZIP";
+  els.zipLabel.textContent = n ? t("marks.zip_n", { n }) : t("marks.zip");
   const boxes = [...els.body.querySelectorAll("input.row-sel")];
   els.selAll.checked = boxes.length > 0 && boxes.every(b => b.checked);
   els.selAll.indeterminate = boxes.some(b => b.checked) && !els.selAll.checked;
@@ -182,7 +195,7 @@ function stopPreview() {
   previewId = null;
   for (const b of els.body.querySelectorAll(".btn-listen")) {
     b.classList.remove("playing");
-    b.title = "Anhören";
+    b.title = t("marks.listen");
   }
 }
 
@@ -194,13 +207,14 @@ function render() {
   els.table.hidden = items.length === 0;
   els.selAll.checked = false;
   els.selAll.indeterminate = false;
+  if (window.WebsdrI18n && WebsdrI18n.applyDom) WebsdrI18n.applyDom(document);
 
   for (const m of items) {
     const tr = document.createElement("tr");
     tr.dataset.id = m.id;
     if (m.missing) tr.classList.add("missing");
 
-    const kind = m.kind === "input" ? "Eingabe" : "Ausgabe";
+    const kind = kindLabel(m.kind);
     const kindClass = m.kind === "input" ? "" : " out";
 
     tr.innerHTML = `
@@ -212,21 +226,21 @@ function render() {
       <td class="col-time">${fmtDateTime(m.start)}</td>
       <td class="col-dur">${fmtDur(m.dur)}</td>
       <td class="col-actions">
-        <button type="button" class="btn btn-listen" title="Anhören" data-id="${m.id}">
+        <button type="button" class="btn btn-listen" title="${t("marks.listen")}" data-id="${m.id}">
           <svg viewBox="0 0 24 24"><path d="M7 4v16l13-8z"/></svg>
         </button>
-        <button type="button" class="btn btn-one-dl" title="MP3 herunterladen" data-id="${m.id}">
+        <button type="button" class="btn btn-one-dl" title="${t("marks.dl_mp3")}" data-id="${m.id}">
           <svg viewBox="0 0 24 24"><path d="M11 3h2v10l3.5-3.5 1.4 1.4L12 16.8l-5.9-5.9 1.4-1.4L11 13zM5 19h14v2H5z"/></svg>
         </button>
-        <button type="button" class="btn btn-one-rm" title="Markierung entfernen" data-id="${m.id}">
+        <button type="button" class="btn btn-one-rm" title="${t("marks.unmark")}" data-id="${m.id}">
           <svg viewBox="0 0 24 24"><path d="M6.4 5l5.6 5.6L17.6 5 19 6.4 13.4 12 19 17.6 17.6 19 12 13.4 6.4 19 5 17.6 10.6 12 5 6.4z"/></svg>
         </button>
-        <span class="missing-hint" hidden>nicht mehr vorhanden</span>
+        <span class="missing-hint" hidden>${t("marks.missing")}</span>
       </td>`;
     els.body.appendChild(tr);
   }
   updateToolbar();
-  setStatus(items.length ? `${items.length} markiert` : "");
+  setStatus(items.length ? t("marks.marked_count", { n: items.length }) : "");
 }
 
 function escapeHtml(s) {
@@ -266,9 +280,9 @@ els.body.addEventListener("click", e => {
     previewId = id;
     preview.src = m.mp3;
     btn.classList.add("playing");
-    btn.title = "Stop";
+    btn.title = t("marks.stop");
     preview.play().catch(() => {
-      setStatus("Wiedergabe nicht möglich");
+      setStatus(t("marks.play_fail"));
       stopPreview();
     });
     return;
@@ -298,7 +312,7 @@ preview.addEventListener("error", () => {
     const hint = tr.querySelector(".missing-hint");
     if (hint) hint.hidden = false;
   }
-  setStatus("Aufnahme nicht mehr auf dem Server");
+  setStatus(t("marks.gone"));
   stopPreview();
 });
 
@@ -320,8 +334,8 @@ els.btnZip.addEventListener("click", async () => {
   for (let i = 0; i < ids.length; i++) {
     const m = findMark(ids[i]);
     if (!m) continue;
-    setStatus(`${i + 1}/${ids.length} geladen …`);
-    els.zipLabel.textContent = `${i + 1}/${ids.length} …`;
+    setStatus(t("marks.zip_progress", { i: i + 1, n: ids.length }));
+    els.zipLabel.textContent = t("marks.zip_progress", { i: i + 1, n: ids.length });
     try {
       const res = await fetch(m.mp3, { cache: "force-cache" });
       if (!res.ok) throw new Error(String(res.status));
@@ -343,7 +357,7 @@ els.btnZip.addEventListener("click", async () => {
   updateToolbar();
 
   if (!files.length) {
-    setStatus(missing ? `Keine Datei geladen (${missing} fehlten)` : "Nichts zum Packen");
+    setStatus(missing ? t("marks.zip_fail", { n: missing }) : t("marks.zip_empty"));
     return;
   }
 
@@ -354,9 +368,25 @@ els.btnZip.addEventListener("click", async () => {
   const blob = buildZip(files);
   downloadBlob(blob, `websdr-markiert-${day}.zip`);
   setStatus(missing
-    ? `ZIP mit ${files.length} Dateien (${missing} fehlten)`
-    : `ZIP mit ${files.length} Dateien heruntergeladen`);
+    ? t("marks.zip_done_partial", { n: files.length, m: missing })
+    : t("marks.zip_done", { n: files.length }));
 });
 
-Marks.onChange(render);
-render();
+document.addEventListener("websdr:lang", () => {
+  if (window.WebsdrI18n && WebsdrI18n.applyDom) WebsdrI18n.applyDom(document);
+  const call = (typeof window !== "undefined" && window.WEBSDR_CALLSIGN) || "";
+  document.title = call
+    ? t("marks.title_call", { call: String(call).trim().toUpperCase() })
+    : t("marks.title");
+  render();
+});
+
+function boot() {
+  const start = () => {
+    Marks.onChange(render);
+    render();
+  };
+  if (window.WebsdrI18n && WebsdrI18n.whenReady) WebsdrI18n.whenReady(start);
+  else start();
+}
+boot();

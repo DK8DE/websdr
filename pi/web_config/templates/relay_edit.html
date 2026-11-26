@@ -1,95 +1,94 @@
 {% extends "base.html" %}
-{% block title %}{{ relay.name if relay else 'Neues Relais' }} · WebSDR{% endblock %}
+{% block title %}{% if relay.name and not is_new %}{{ relay.name }} · WebSDR{% elif is_new %}{{ _('relay_edit.page_new') }}{% else %}{{ _('relays.new') }} · WebSDR{% endif %}{% endblock %}
 {% block body %}
 <div class="card">
-  <h2>{% if is_new %}Neues Relais{% else %}Relais bearbeiten{% endif %}</h2>
+  <h2>{% if is_new %}{{ _('relay_edit.title_new') }}{% else %}{{ _('relay_edit.title_edit') }}{% endif %}</h2>
   <form method="post">
     <div class="grid2">
       <div>
-        <label for="id">ID (kurz, ohne Leerzeichen)</label>
+        <label for="id">{{ _('relay_edit.id_label') }}</label>
         <input id="id" name="id" type="text" required pattern="[a-zA-Z0-9_\-]+"
                value="{{ relay.id }}" {% if not is_new %}readonly{% endif %}>
 
-        <label for="name">Name</label>
+        <label for="name">{{ _('relays.name') }}</label>
         <input id="name" name="name" type="text" required value="{{ relay.name }}">
 
-        <label for="frequency_mhz">Empfangsfrequenz (MHz)</label>
+        <label for="frequency_mhz">{{ _('relay_edit.freq') }}</label>
         <input id="frequency_mhz" name="frequency_mhz" type="number" step="0.0001" required
                value="{{ '%.4f'|format(relay.frequency_hz/1e6) }}">
 
-        <label for="comment">Kommentar</label>
+        <label for="comment">{{ _('relay_edit.comment') }}</label>
         <input id="comment" name="comment" type="text" value="{{ relay.comment }}">
 
         <div class="row-check">
           <input id="enabled" name="enabled" type="checkbox" {% if relay.enabled %}checked{% endif %}>
-          <label for="enabled">Aktiviert</label>
+          <label for="enabled">{{ _('relay_edit.enabled') }}</label>
         </div>
         <div class="row-check">
           <input id="record" name="record" type="checkbox" {% if relay.record %}checked{% endif %}>
-          <label for="record">WebSDR</label>
+          <label for="record">{{ _('relays.record') }}</label>
         </div>
 
-        <h2 style="font-size:1rem; margin-top:1.25rem">Eingabe</h2>
+        <h2 style="font-size:1rem; margin-top:1.25rem">{{ _('relay_edit.input_h') }}</h2>
         <div class="row-check">
           <input id="input_enabled" name="input_enabled" type="checkbox" {% if relay.input_enabled %}checked{% endif %}>
-          <label for="input_enabled">Eingabe als eigenen Kanal mitschneiden</label>
+          <label for="input_enabled">{{ _('relay_edit.input_record') }}</label>
         </div>
-        <label for="input_shift_khz">Shift (kHz)</label>
+        <label for="input_shift_khz">{{ _('relay_edit.input_shift') }}</label>
         <input id="input_shift_khz" name="input_shift_khz" type="number" step="0.5"
                value="{{ '%g'|format(relay.input_shift_hz/1e3) }}">
         <p class="muted" id="input_hint"></p>
-        <p class="muted">Squelch, Filter und Aufnahme wie bei der Ausgabe. Kanal-ID: <code>{{ relay.id or 'id' }}-in</code>.
-          Erhöht die SDR-Abtastrate auf 1,024 MS/s (mehr CPU).</p>
+        <p class="muted">{{ _('relay_edit.input_help', id=relay.id or 'id') }}</p>
       </div>
 
       <div>
-        <h2 style="font-size:1rem">Squelch</h2>
-        <label for="threshold">Schwellwert (0 = Auto)</label>
+        <h2 style="font-size:1rem">{{ _('relay_edit.squelch_h') }}</h2>
+        <label for="threshold">{{ _('relay_edit.threshold') }}</label>
         <input id="threshold" name="squelch_threshold" type="number" step="0.0001"
                value="{{ relay.squelch.threshold }}">
 
-        <label for="open_ratio">Open-Ratio (Auto)</label>
+        <label for="open_ratio">{{ _('relay_edit.open_ratio') }}</label>
         <input id="open_ratio" name="squelch_open_ratio" type="number" step="0.001"
                value="{{ relay.squelch.open_ratio }}">
 
-        <label for="hang_s">Haltezeit / Hang (s)</label>
+        <label for="hang_s">{{ _('relay_edit.hang_s') }}</label>
         <input id="hang_s" name="squelch_hang_s" type="number" step="0.1" value="{{ relay.squelch.hang_s }}">
 
-        <label for="tail_s">Nachlauf (s)</label>
+        <label for="tail_s">{{ _('relay_edit.tail_s') }}</label>
         <input id="tail_s" name="squelch_tail_s" type="number" step="0.1" value="{{ relay.squelch.tail_s }}">
 
-        <label for="prebuffer_s">Vorlaufpuffer (s)</label>
+        <label for="prebuffer_s">{{ _('relay_edit.prebuffer_s') }}</label>
         <input id="prebuffer_s" name="squelch_prebuffer_s" type="number" step="0.1" value="{{ relay.squelch.prebuffer_s }}">
       </div>
     </div>
 
     <div class="card" style="margin:1rem 0 0; box-shadow:none">
-      <h2 style="font-size:1rem">Audiofilter</h2>
+      <h2 style="font-size:1rem">{{ _('relay_edit.filter_h') }}</h2>
       <div class="grid2">
         <div>
-          <label for="highpass_hz">Highpass (Hz)</label>
+          <label for="highpass_hz">{{ _('relay_edit.highpass') }}</label>
           <input id="highpass_hz" name="filter_highpass_hz" type="number" step="1" value="{{ relay.filter.highpass_hz }}">
-          <label for="lowpass_hz">Lowpass (Hz)</label>
+          <label for="lowpass_hz">{{ _('relay_edit.lowpass') }}</label>
           <input id="lowpass_hz" name="filter_lowpass_hz" type="number" step="1" value="{{ relay.filter.lowpass_hz }}">
         </div>
         <div>
-          <label for="notch_hz">Notch-Frequenzen (Hz, kommagetrennt)</label>
+          <label for="notch_hz">{{ _('relay_edit.notch') }}</label>
           <input id="notch_hz" name="filter_notch_hz" type="text"
                  value="{{ relay.filter.notch_hz|join(', ') }}"
-                 placeholder="z.B. 67, 134">
-          <p class="muted">z.B. CTCSS 67 Hz bei DB0XK</p>
+                 placeholder="{{ _('relay_edit.notch_ph') }}">
+          <p class="muted">{{ _('relay_edit.notch_help') }}</p>
         </div>
       </div>
     </div>
 
     <div class="actions">
-      <button class="btn" type="submit" name="action" value="save">Speichern</button>
-      <button class="btn secondary" type="submit" name="action" value="save_restart">Speichern &amp; Empfang neu starten</button>
+      <button class="btn" type="submit" name="action" value="save">{{ _('relay_edit.save') }}</button>
+      <button class="btn secondary" type="submit" name="action" value="save_restart">{{ _('relay_edit.save_restart') }}</button>
       {% if not is_new %}
       <button class="btn danger" type="submit" name="action" value="delete"
-              onclick="return confirm('Relais wirklich löschen?');">Löschen</button>
+              onclick="return confirm({{ _('relay_edit.delete_confirm')|tojson }});">{{ _('relay_edit.delete') }}</button>
       {% endif %}
-      <a class="btn secondary" href="{{ url_for('relays') }}">Zurück</a>
+      <a class="btn secondary" href="{{ url_for('relays') }}">{{ _('common.back') }}</a>
     </div>
   </form>
 </div>
@@ -98,12 +97,13 @@
 {% block scripts %}
 <script>
 (function () {
+  function t(k,p){return (window.WebsdrI18n&&WebsdrI18n.t)?WebsdrI18n.t(k,p):k;}
   const f = document.getElementById('frequency_mhz');
   const s = document.getElementById('input_shift_khz');
   const hint = document.getElementById('input_hint');
   function upd() {
     const q = parseFloat(f.value) + parseFloat(s.value) / 1000;
-    hint.textContent = isFinite(q) ? 'Eingabe-QRG: ' + q.toFixed(4) + ' MHz' : '';
+    hint.textContent = isFinite(q) ? t('relay_edit.input_qrg', {qrg: q.toFixed(4)}) : '';
   }
   f.addEventListener('input', upd);
   s.addEventListener('input', upd);

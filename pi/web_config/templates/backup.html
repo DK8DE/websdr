@@ -1,72 +1,76 @@
 {% extends "base.html" %}
-{% block title %}Sicherung · WebSDR{% endblock %}
+{% block title %}{{ _('backup.title') }}{% endblock %}
 {% block body %}
 <div class="card">
-  <h2>Config exportieren</h2>
-  <p class="muted">
-    Bundle mit Software-/Format-Version und Zeitstempel. Standard ohne Kennwörter.
-    Netzwerk (IP) ist nicht enthalten – bleibt in NetworkManager.
-  </p>
+  <h2>{{ _('backup.export_h') }}</h2>
+  <p class="muted">{{ _('backup.export_help') }}</p>
   <div class="actions">
-    <a class="btn" href="{{ url_for('backup_export', secrets=0) }}">Export ohne Kennwörter</a>
+    <a class="btn" href="{{ url_for('backup_export', secrets=0) }}">{{ _('backup.export_no_secrets') }}</a>
     <a class="btn danger" href="{{ url_for('backup_export', secrets=1) }}"
-       onclick="return confirm('Achtung: Datei enthält FTP-/NAS-Passwörter im Klartext. Sicher speichern!');">
-      Export vollständig (mit Warnung)
+       onclick="return confirm({{ _('backup.export_secrets_confirm')|tojson }});">
+      {{ _('backup.export_secrets') }}
     </a>
   </div>
 </div>
 
 <div class="card">
-  <h2>Config importieren</h2>
-  <p class="muted">
-    Vorher automatisches Backup. Bei Fehler bleibt der alte Stand.
-    Max. {{ max_kb }} KB. Relais werden standardmäßig nur ergänzt, nicht still gelöscht.
-  </p>
+  <h2>{{ _('backup.import_h') }}</h2>
+  <p class="muted">{{ _('backup.import_help', kb=max_kb) }}</p>
   <form method="post" enctype="multipart/form-data">
     <input type="hidden" name="section" value="import">
-    <label for="bundle">JSON-Datei</label>
+    <label for="bundle">{{ _('backup.bundle_file') }}</label>
     <input id="bundle" name="bundle" type="file" accept="application/json,.json" required>
     <label class="row-check">
       <input type="checkbox" name="confirm_network" value="1" required>
-      Ich bestätige: Netzwerk-Einstellungen werden <strong>nicht</strong> importiert
+      {{ _('backup.confirm_no_network') }}
     </label>
     <label class="row-check">
       <input type="checkbox" name="import_secrets" value="1">
-      Kennwörter aus Bundle übernehmen (nur bei vollständigem Export)
+      {{ _('backup.import_secrets') }}
     </label>
     <label class="row-check">
       <input type="checkbox" name="import_auth" value="1">
-      Web-Login (Auth) aus Bundle übernehmen
+      {{ _('backup.import_auth') }}
     </label>
     <label class="row-check">
       <input type="checkbox" name="replace_relays" value="1">
-      Relais-Liste exakt ersetzen (fehlende Relais werden entfernt)
+      {{ _('backup.replace_relays') }}
     </label>
     <div class="actions">
-      <button class="btn" type="submit" name="action" value="import">Importieren</button>
+      <button class="btn" type="submit" name="action" value="import">{{ _('backup.import_btn') }}</button>
     </div>
   </form>
 </div>
 
 <div class="card">
-  <h2>Factory-Reset (nur Config)</h2>
-  <p class="muted">
-    Setzt config.json auf die Vorlage zurück, leert FTP/NAS-Zugangsdaten, setzt Login auf Admin/Admin
-    (Passwortwechsel erzwungen). <strong>Löscht keine MP3s, keinen Index, keine Logs.</strong>
-  </p>
-  <form method="post" onsubmit="return confirm('Wirklich nur die Config zurücksetzen? Aufnahmen bleiben.');">
+  <h2>{{ _('backup.factory_h') }}</h2>
+  <p class="muted">{{ _('backup.factory_help') }}</p>
+  <form method="post" onsubmit="return confirm({{ _('backup.factory_confirm_msg')|tojson }});">
     <input type="hidden" name="section" value="factory">
-    <label for="confirm_phrase">Zur Bestätigung <code>RESET</code> eingeben</label>
+    <label for="confirm_phrase">{{ _('backup.factory_confirm_label') }}</label>
     <input id="confirm_phrase" name="confirm_phrase" type="text" autocomplete="off" required>
     <div class="actions">
-      <button class="btn danger" type="submit" name="action" value="factory">Factory-Reset ausführen</button>
+      <button class="btn danger" type="submit" name="action" value="factory">{{ _('backup.factory_btn') }}</button>
+    </div>
+  </form>
+</div>
+
+<div class="card">
+  <h2>{{ _('backup.index_h') }}</h2>
+  <p class="muted">{{ _('backup.index_help1') }}</p>
+  <p class="muted">{{ _('backup.index_help2') }}</p>
+  <p class="muted">{{ _('backup.index_help3') }}</p>
+  <form method="post" action="{{ url_for('rebuild_index') }}"
+        onsubmit="return confirm({{ _('backup.index_confirm')|tojson }});">
+    <div class="actions">
+      <button class="btn secondary" type="submit">{{ _('backup.index_btn') }}</button>
     </div>
   </form>
 </div>
 
 {% if last_backups %}
 <div class="card">
-  <h2>Letzte Backups auf dem Pi</h2>
+  <h2>{{ _('backup.last_h') }}</h2>
   <ul class="muted">
     {% for b in last_backups %}
     <li><code>{{ b }}</code></li>

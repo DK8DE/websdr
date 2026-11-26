@@ -1,33 +1,30 @@
 {% extends "base.html" %}
-{% block title %}SDR · WebSDR{% endblock %}
+{% block title %}{{ _('sdr.title') }}{% endblock %}
 {% block body %}
 <div class="card">
-  <h2>SDR-Hardware</h2>
-  <p class="muted">
-    Anzeige und Relais immer in Amateurfunkfrequenz.
-    Hardware-LO = Empfang + Offset (z.&nbsp;B. Upconverter). Aktueller DX Patrol: Offset 0, Korrektur über PPM.
-  </p>
+  <h2>{{ _('sdr.heading') }}</h2>
+  <p class="muted">{{ _('sdr.help') }}</p>
   <form method="post">
     <div class="grid2">
       <div>
-        <label for="driver">Treiber / Typ</label>
+        <label for="driver">{{ _('sdr.driver') }}</label>
         <select id="driver" name="driver">
-          <option value="rtl-sdr" {% if sdr.driver == 'rtl-sdr' %}selected{% endif %}>RTL-SDR / DX Patrol</option>
+          <option value="rtl-sdr" {% if sdr.driver == 'rtl-sdr' %}selected{% endif %}>{{ _('sdr.driver_rtl') }}</option>
         </select>
 
-        <label for="device_pick">Gerät</label>
+        <label for="device_pick">{{ _('sdr.device') }}</label>
         <select id="device_pick" name="device_pick">
-          <option value="">— bitte wählen —</option>
+          <option value="">{{ _('sdr.pick') }}</option>
           {% for d in devices %}
           <option value="{{ d.index }}|{{ d.serial }}"
             {% if (sdr.serial and sdr.serial == d.serial) or (sdr.device_index == d.index and not sdr.serial) %}selected{% endif %}>
             {{ d.label }}
           </option>
           {% else %}
-          <option value="" disabled>Kein RTL-SDR erkannt (oder durch Empfang belegt)</option>
+          <option value="" disabled>{{ _('sdr.none') }}</option>
           {% endfor %}
         </select>
-        <p class="muted">Erkennung über Seriennummer; Index als Fallback.</p>
+        <p class="muted">{{ _('sdr.serial_help') }}</p>
         {% if devices %}
         <ul class="muted" style="margin:0.25rem 0 0.75rem 1rem;padding:0">
           {% for d in devices %}
@@ -36,48 +33,48 @@
         </ul>
         {% endif %}
 
-        <label for="hardware_offset_khz">Frequenz-Offset (kHz)</label>
+        <label for="hardware_offset_khz">{{ _('sdr.offset') }}</label>
         <input id="hardware_offset_khz" name="hardware_offset_khz" type="number" step="0.001"
                value="{{ '%.3f'|format((sdr.hardware_offset_hz or 0)/1000) }}">
-        <p class="muted">Positiv oder negativ. Beispiel Upconverter +125000 kHz. 0 = kein Offset.</p>
+        <p class="muted">{{ _('sdr.offset_help') }}</p>
         {% if hw_lo_mhz %}
-        <p class="muted">Daraus Hardware-LO (bei aktueller Mitte): <strong>{{ '%.4f'|format(hw_lo_mhz) }} MHz</strong></p>
+        <p class="muted">{{ _('sdr.hw_lo') }} <strong>{{ '%.4f'|format(hw_lo_mhz) }} MHz</strong></p>
         {% endif %}
       </div>
       <div>
-        <label for="ppm">Frequenzkorrektur (PPM)</label>
+        <label for="ppm">{{ _('sdr.ppm') }}</label>
         <input id="ppm" name="ppm" type="number" step="1" value="{{ sdr.ppm }}">
 
-        <label for="gain_db">Gain (dB)</label>
+        <label for="gain_db">{{ _('sdr.gain_label') }}</label>
         <input id="gain_db" name="gain_db" type="number" step="0.1" value="{{ sdr.gain_db }}">
 
-        <label for="sample_rate_hz">Abtastrate (Hz oder „auto“)</label>
+        <label for="sample_rate_hz">{{ _('sdr.sample_hz') }}</label>
         <input id="sample_rate_hz" name="sample_rate_hz" type="text" value="{{ sdr.sample_rate_hz }}">
-        <p class="muted">auto: 256 kS/s, mit Eingabe-Mitschnitt 1,024 MS/s (mehr CPU)</p>
+        <p class="muted">{{ _('sdr.sample_help') }}</p>
 
-        <label for="center_freq_mode">Mittenfrequenz (Empfang)</label>
+        <label for="center_freq_mode">{{ _('sdr.center_mode') }}</label>
         <select id="center_freq_mode" name="center_freq_mode">
-          <option value="auto" {% if sdr.center_freq_mode == 'auto' %}selected{% endif %}>Automatisch aus aktiven Kanälen</option>
-          <option value="manual" {% if sdr.center_freq_mode == 'manual' %}selected{% endif %}>Manuell</option>
+          <option value="auto" {% if sdr.center_freq_mode == 'auto' %}selected{% endif %}>{{ _('sdr.center_auto') }}</option>
+          <option value="manual" {% if sdr.center_freq_mode == 'manual' %}selected{% endif %}>{{ _('sdr.center_manual') }}</option>
         </select>
 
-        <label for="center_freq_mhz">Manuelle Mittenfrequenz (MHz, Amateurfunk)</label>
+        <label for="center_freq_mhz">{{ _('sdr.center_manual_mhz') }}</label>
         <input id="center_freq_mhz" name="center_freq_mhz" type="number" step="0.0001"
                value="{{ '%.4f'|format((sdr.center_freq_hz or 0)/1e6) if sdr.center_freq_hz else '' }}"
-               placeholder="z.B. 145.6625">
+               placeholder="{{ _('sdr.center_placeholder') }}">
 
-        <label for="block_ms">Blocklänge (ms)</label>
+        <label for="block_ms">{{ _('sdr.block_ms') }}</label>
         <input id="block_ms" name="block_ms" type="number" step="1" value="{{ sdr.block_ms }}">
       </div>
     </div>
 
     <div class="grid2" style="margin-top:0.5rem">
       <div>
-        <label for="audio_rate">Audio-Abtastrate (Hz)</label>
+        <label for="audio_rate">{{ _('sdr.audio_rate') }}</label>
         <input id="audio_rate" name="audio_sample_rate_hz" type="number" value="{{ audio.sample_rate_hz }}">
       </div>
       <div>
-        <label for="bitrate">MP3-Bitrate (kbps)</label>
+        <label for="bitrate">{{ _('sdr.bitrate') }}</label>
         <input id="bitrate" name="mp3_bitrate_kbps" type="number" value="{{ audio.mp3_bitrate_kbps }}">
       </div>
     </div>
@@ -89,8 +86,8 @@
     {% endif %}
 
     <div class="actions">
-      <button class="btn" type="submit" name="action" value="save">Speichern</button>
-      <button class="btn secondary" type="submit" name="action" value="save_restart">Speichern &amp; Empfang neu starten</button>
+      <button class="btn" type="submit" name="action" value="save">{{ _('common.save') }}</button>
+      <button class="btn secondary" type="submit" name="action" value="save_restart">{{ _('sdr.save_restart') }}</button>
     </div>
   </form>
 </div>

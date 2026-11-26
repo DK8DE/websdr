@@ -42,8 +42,12 @@ from player_sources import (
 
 player_bp = Blueprint("player", __name__, url_prefix="/player")
 
+from runtime_home import HOME as _HOME  # noqa: E402
+
 SITE_CANDIDATES = (
+    _HOME / "site",
     Path.home() / "websdr" / "site",
+    Path.home() / "aufzeichnen" / "site",
     Path(__file__).resolve().parents[2] / "site",
     Path(__file__).resolve().parents[1].parent / "site",
 )
@@ -73,10 +77,18 @@ def player_guard(view: Callable):
             return redirect(url_for("change_password"))
         cfg = _cfg()
         if not get_player_cfg(cfg.raw)["enabled"]:
+            from flask import g
+
+            from i18n_lib import t as i18n_t
+
+            loc = getattr(g, "locale", "de")
+            title = i18n_t("player.disabled_title", loc)
+            body = i18n_t("player.disabled_body", loc)
+            link = i18n_t("player.disabled_link", loc)
             return Response(
-                "<!doctype html><meta charset=utf-8><title>Player aus</title>"
-                "<p>Lokaler Player ist deaktiviert. Einschalten unter "
-                "<a href='/storage'>Speicher</a>.</p>",
+                "<!doctype html><meta charset=utf-8>"
+                f"<title>{title}</title>"
+                f"<p>{body} <a href='/webplayer'>{link}</a>.</p>",
                 status=503,
                 mimetype="text/html; charset=utf-8",
             )
@@ -107,23 +119,49 @@ def _display_timezone() -> str:
     return "Europe/Berlin"
 
 
-def _station_callsign() -> str:
+def _station_meta() -> tuple[str, str, dict]:
+    """(callsign, player_default_lang, branding)"""
     try:
+        from player_branding import branding_from_player
+
         path = current_app.config.get("WEBSDR_CONFIG")
         cfg = load_config(Path(path)) if path else load_config()
-        return str((cfg.raw or {}).get("station_callsign") or "").strip().upper()
+        raw = cfg.raw or {}
+        call = str(raw.get("station_callsign") or "").strip().upper()
+        pl = get_player_cfg(raw)
+        brand = branding_from_player(pl, raw)
+        brand["callsign"] = call
+        return call, str(pl.get("default_lang") or "de"), brand
     except Exception:
-        return ""
+        return "", "de", {"title": "WebSDR", "copyright": "", "hide_header": False, "logo_v": 0}
 
 
 def _inject_player_tz(html: str) -> str:
-    """Anzeige-Zeitzone + Rufzeichen vor player.js/marks.js setzen."""
+    """Anzeige-Zeitzone, Sprache, Rufzeichen und Branding vor player.js setzen."""
+    from flask import request
+
+    from i18n_lib import COOKIE_NAME, normalize_lang, resolve_request_lang
+
     tz = _display_timezone()
-    call = _station_callsign()
+    call, default_lang, brand = _station_meta()
+    default_lang = normalize_lang(default_lang)
+    cookie_lang = request.cookies.get(COOKIE_NAME)
+    # Nur gesetzte Nutzer-Präferenz als WEBSDR_LANG; Default separat
+    user_lang = (
+        resolve_request_lang(arg=request.args.get("lang"), cookie=cookie_lang)
+        if (request.args.get("lang") or cookie_lang)
+        else ""
+    )
+    theme = str(brand.get("default_theme") or "system")
     snip = (
         f"<script>window.WEBSDR_TZ={json.dumps(tz)};"
         f"window.WEBSDR_TIME_UTC=true;"
-        f"window.WEBSDR_CALLSIGN={json.dumps(call)};</script>\n"
+        f"window.WEBSDR_CALLSIGN={json.dumps(call)};"
+        f"window.WEBSDR_DEFAULT_LANG={json.dumps(default_lang)};"
+        f"window.WEBSDR_DEFAULT_THEME={json.dumps(theme)};"
+        f"window.WEBSDR_BRANDING={json.dumps(brand, ensure_ascii=False)};"
+        + (f"window.WEBSDR_LANG={json.dumps(user_lang)};" if user_lang else "")
+        + "</script>\n"
     )
     lower = html.lower()
     idx = lower.find("</head>")
@@ -158,6 +196,25 @@ def marks():
         _inject_player_tz(html),
         mimetype="text/html; charset=utf-8",
         headers={"Cache-Control": "no-store"},
+    )
+
+
+@player_bp.route("/data/station.json")
+@player_guard
+def data_station():
+    call, default_lang, brand = _station_meta()
+    heading = str(brand.get("title") or "WebSDR")
+    doc_title = f"{heading} · {call}" if call and call not in heading.upper() else heading
+    return _json_response(
+        {
+            "callsign": call,
+            "title": doc_title,
+            "heading": heading,
+            "copyright": str(brand.get("copyright") or ""),
+            "hide_header": bool(brand.get("hide_header")),
+            "logo_v": int(brand.get("logo_v") or 0),
+            "default_lang": default_lang,
+        }
     )
 
 
@@ -275,6 +332,12 @@ ALLOWED_STATIC = {
     "marks.js",
     "marks-store.js",
     "theme.js",
+    "lang.js",
+    "consent.js",
+    "branding.js",
+    "branding.json",
+    "theme-colors.css",
+    "embed-resize.js",
     "logo.jpg",
     "logo-light.jpg",
     "logo-dark.jpg",
@@ -295,7 +358,7 @@ def _under_site(path: Path) -> bool:
 def static_asset(asset: str):
     name = Path(asset).name
     if name not in ALLOWED_STATIC and not name.endswith(
-        (".css", ".js", ".jpg", ".png", ".svg", ".ico", ".webp")
+        (".css", ".js", ".json", ".jpg", ".png", ".svg", ".ico", ".webp")
     ):
         abort(404)
     path = site_dir() / name

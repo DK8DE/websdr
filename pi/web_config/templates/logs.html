@@ -1,62 +1,57 @@
 {% extends "base.html" %}
-{% block title %}Protokolle · WebSDR{% endblock %}
+{% block title %}{{ _('logs.title') }}{% endblock %}
 {% block body %}
 <div class="card">
-  <h2>Logging (SD-Schutz)</h2>
-  <p class="muted">
-    Dateien unter <code>~/websdr/logs/</code>.
-    Aktuell {{ '%.1f'|format(usage.mb) }} MB in {{ usage.files|int }} Dateien
-    (Limit {{ '%.0f'|format(usage.max_total_mb) }} MB, Aufbewahrung {{ usage.retain_days|int }} Tage).
-    Ältere oder überzählige Logs werden automatisch gelöscht.
-  </p>
+  <h2>{{ _('logs.sd_h') }}</h2>
+  <p class="muted">{{ _('logs.sd_help', mb='%.1f'|format(usage.mb), files=usage.files|int, max_mb='%.0f'|format(usage.max_total_mb), days=usage.retain_days|int) }}</p>
   <form method="post" class="form-grid">
-    <label>Stufe
+    <label>{{ _('logs.level') }}
       <select name="level">
         {% for lv in ['DEBUG','INFO','WARNING','ERROR','CRITICAL'] %}
         <option value="{{ lv }}" {% if logging_cfg.level == lv %}selected{% endif %}>{{ lv }}</option>
         {% endfor %}
       </select>
     </label>
-    <label>Max. Dateigröße (MB)
+    <label>{{ _('logs.max_file') }}
       <input type="number" name="max_file_mb" step="0.5" min="1" max="50" value="{{ logging_cfg.max_file_mb }}">
     </label>
-    <label>Max. Gesamt (MB)
+    <label>{{ _('logs.max_total') }}
       <input type="number" name="max_total_mb" step="1" min="5" max="500" value="{{ logging_cfg.max_total_mb }}">
     </label>
-    <label>Aufbewahrung (Tage)
+    <label>{{ _('logs.retain') }}
       <input type="number" name="retain_days" min="7" max="365" value="{{ logging_cfg.retain_days }}">
     </label>
     <div class="actions">
-      <button class="btn" type="submit">Speichern</button>
+      <button class="btn" type="submit">{{ _('common.save') }}</button>
     </div>
   </form>
 </div>
 
 <div class="card">
-  <h2>Letzte Einträge</h2>
+  <h2>{{ _('logs.recent_h') }}</h2>
   <form method="get" class="form-inline">
-    <label>Stufe
+    <label>{{ _('logs.level') }}
       <select name="level">
-        <option value="">alle</option>
+        <option value="">{{ _('logs.all') }}</option>
         {% for lv in ['DEBUG','INFO','WARNING','ERROR','CRITICAL'] %}
         <option value="{{ lv }}" {% if filter_level == lv %}selected{% endif %}>{{ lv }}</option>
         {% endfor %}
       </select>
     </label>
-    <label>Komponente
+    <label>{{ _('logs.component') }}
       <select name="component">
-        <option value="">alle</option>
+        <option value="">{{ _('logs.all') }}</option>
         {% for c in ['RECORDER','UPLOAD','WEB'] %}
         <option value="{{ c }}" {% if filter_component == c %}selected{% endif %}>{{ c }}</option>
         {% endfor %}
       </select>
     </label>
-    <label>Zeilen
+    <label>{{ _('logs.lines') }}
       <input type="number" name="lines" min="50" max="2000" value="{{ n_lines }}">
     </label>
-    <button class="btn secondary" type="submit">Filtern</button>
+    <button class="btn secondary" type="submit">{{ _('logs.filter') }}</button>
   </form>
   <pre class="log-view">{% for line in lines %}{{ line }}
-{% else %}(noch keine Logeinträge){% endfor %}</pre>
+{% else %}{{ _('logs.empty') }}{% endfor %}</pre>
 </div>
 {% endblock %}

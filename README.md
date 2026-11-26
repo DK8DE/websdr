@@ -34,7 +34,7 @@ Setze `WEBSDR_GITHUB_REPO=owner/websdr` (Installer schreibt das nach `/etc/websd
 
 - Code: `pi/` → Laufzeit `~/websdr/bin/`
 - Player: `site/`
-- Beispiel-Config: `config.example.json` (keine Secrets committen)
+- Beispiel-Config: `config.example.json`
 - OS-Dateien: `packaging/`
 
 ```bash

@@ -16,15 +16,16 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Optional
 
-HOME = Path.home() / "websdr"
+from runtime_home import HOME, SERVICE_PREFIX  # noqa: E402
+
 RUN_DIR = HOME / "run"
 RESTART_NEEDED_PATH = RUN_DIR / "restart_needed.json"
 
-# Kurzname → Unit
+# Kurzname → Unit (websdr-* oder aufzeichnen-*)
 SERVICES: dict[str, str] = {
-    "multi-rx": "websdr-multi-rx",
-    "upload": "websdr-upload",
-    "web": "websdr-web",
+    "multi-rx": f"{SERVICE_PREFIX}-multi-rx",
+    "upload": f"{SERVICE_PREFIX}-upload",
+    "web": f"{SERVICE_PREFIX}-web",
 }
 
 ACTIONS = frozenset({"start", "stop", "restart", "enable", "disable"})

@@ -23,7 +23,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Optional
 
-HOME = Path.home() / "websdr"
+from runtime_home import HOME  # noqa: E402
 STATUS_PATH = HOME / "sd_guard.json"
 
 DEFAULTS = {
@@ -95,26 +95,23 @@ def evaluate(
         if free_gb >= resume_gb:
             state = "warn" if free_gb < warn_gb else "normal"
             allowed = True
-            msg = f"Wiederanlauf: {free_gb:.1f} GB frei (≥ {resume_gb:.1f} GB)"
+            msg = f"Wiederanlauf (≥ {resume_gb:.1f} GB)"
         else:
             state = "storage_stop"
             allowed = False
-            msg = (
-                f"Speicherstopp aktiv: {free_gb:.1f} GB frei "
-                f"(Wiederanlauf ab {resume_gb:.1f} GB)"
-            )
+            msg = f"Speicherstopp aktiv (Wiederanlauf ab {resume_gb:.1f} GB)"
     elif free_gb < stop_gb:
         state = "storage_stop"
         allowed = False
-        msg = f"Speicherstopp: nur {free_gb:.1f} GB frei (< {stop_gb:.1f} GB)"
+        msg = f"Speicherstopp (< {stop_gb:.1f} GB)"
     elif free_gb < warn_gb:
         state = "warn"
         allowed = True
-        msg = f"Speicherwarnung: {free_gb:.1f} GB frei (< {warn_gb:.1f} GB)"
+        msg = f"Speicherwarnung (< {warn_gb:.1f} GB)"
     else:
         state = "normal"
         allowed = True
-        msg = f"Speicher OK: {free_gb:.1f} GB frei"
+        msg = "Speicher OK"
 
     return SdGuardStatus(
         free_gb=round(free_gb, 3),

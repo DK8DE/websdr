@@ -135,10 +135,42 @@ header.app h1 span.brand-g { color: var(--ok); }
 }
 .login-head {
   margin-bottom: 1rem;
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
 }
-.login-head .theme-cycle {
+.login-head .lang-toggle {
   margin-left: auto;
 }
+
+.lang-toggle {
+  flex: none;
+  height: 2.1rem;
+  padding: 0 0.55rem;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--status-bg);
+  color: var(--muted);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  box-shadow: var(--shadow);
+}
+.lang-toggle:hover { border-color: var(--ok); color: var(--ink); }
+.lang-toggle:focus { outline: none; }
+.lang-toggle:focus-visible {
+  outline: 1px solid var(--ok);
+  outline-offset: 2px;
+}
+.lang-toggle .lang-sep { opacity: 0.45; font-weight: 500; }
+.lang-toggle [data-lang-de],
+.lang-toggle [data-lang-en] { opacity: 0.45; }
+.lang-toggle [data-lang-de].active,
+.lang-toggle [data-lang-en].active { opacity: 1; color: var(--ok); }
 
 /* Ein Icon Hell/Dunkel/Auto: Klick wechselt Auto → Hell → Dunkel */
 .theme-cycle {
@@ -359,6 +391,17 @@ html[data-theme="dark"] .btn.secondary { background: #3a4a5a; }
   border-radius: 8px;
   margin-bottom: 1rem;
   border: 1px solid var(--line);
+  transition: opacity 0.3s ease, transform 0.3s ease, margin 0.3s ease, padding 0.3s ease;
+}
+.flash.flash-hide {
+  opacity: 0;
+  transform: translateY(-0.35rem);
+  margin-bottom: 0;
+  padding-top: 0;
+  padding-bottom: 0;
+  border-width: 0;
+  pointer-events: none;
+  overflow: hidden;
 }
 .flash.ok {
   background: var(--ok-soft);

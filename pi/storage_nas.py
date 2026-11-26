@@ -14,12 +14,12 @@ from typing import Any, Optional
 
 from storage_fs import is_mount_usable, write_probe
 
-HOME = Path.home() / "websdr"
+from runtime_home import HOME  # noqa: E402
 DEFAULT_PATH = HOME / "nas.json"
 
 
 def nas_path() -> Path:
-    return Path(os.environ.get("WEBSDR_NAS", str(DEFAULT_PATH)))
+    return Path(os.environ.get("WEBSDR_NAS") or os.environ.get("AUFZEICHNEN_NAS") or str(DEFAULT_PATH))
 
 
 def default_nas_cred() -> dict[str, Any]:

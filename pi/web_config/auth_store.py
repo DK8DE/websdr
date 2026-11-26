@@ -9,7 +9,9 @@ from pathlib import Path
 
 from werkzeug.security import check_password_hash, generate_password_hash
 
-DEFAULT_AUTH_PATH = Path.home() / "websdr" / "auth.json"
+from runtime_home import HOME as _HOME  # noqa: E402
+
+DEFAULT_AUTH_PATH = _HOME / "auth.json"
 DEFAULT_USER = "Admin"
 DEFAULT_PASSWORD = "Admin"
 

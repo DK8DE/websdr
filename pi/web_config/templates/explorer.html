@@ -1,10 +1,10 @@
 {% extends "base.html" %}
-{% block title %}Explorer {{ target|upper }} · WebSDR{% endblock %}
+{% block title %}{{ _('explorer.title_target', target=target|upper) }}{% endblock %}
 {% block body %}
 <div class="card">
   <div class="header-top" style="margin-bottom:.75rem">
-    <h2 style="margin:0">Explorer · {{ target|upper }}</h2>
-    <span class="muted" style="font-size:.85rem">Nur eingeloggte Nutzer · Wurzel: <code>{{ listing.root if listing else '—' }}</code></span>
+    <h2 style="margin:0">{{ _('explorer.title_target', target=target|upper) }}</h2>
+    <span class="muted" style="font-size:.85rem"><code>{{ listing.root if listing else '—' }}</code></span>
   </div>
 
   {% if error %}
@@ -12,7 +12,7 @@
   {% endif %}
 
   {% if listing %}
-  <nav class="explorer-crumbs" aria-label="Pfad">
+  <nav class="explorer-crumbs" aria-label="{{ _('explorer.path_aria') }}">
     <a href="{{ url_for('storage_explorer', target=target) }}">{{ target|upper }}</a>
     {% for c in listing.crumbs %}
       <span class="muted">/</span>
@@ -20,14 +20,14 @@
     {% endfor %}
   </nav>
 
-  <p class="muted">{{ listing.count }} Einträge</p>
+  <p class="muted">{{ _('explorer.entries', count=listing.count) }}</p>
 
   <table class="explorer-table">
     <thead>
       <tr>
-        <th>Name</th>
-        <th>Größe</th>
-        <th>Geändert</th>
+        <th>{{ _('explorer.col_name') }}</th>
+        <th>{{ _('explorer.col_size') }}</th>
+        <th>{{ _('explorer.col_mtime') }}</th>
         <th></th>
       </tr>
     </thead>
@@ -36,7 +36,7 @@
       <tr>
         <td colspan="4">
           {% set parent = listing.rel.rsplit('/', 1)[0] if '/' in listing.rel else '' %}
-          <a href="{{ url_for('storage_explorer', target=target, path=parent) }}">‥ übergeordneter Ordner</a>
+          <a href="{{ url_for('storage_explorer', target=target, path=parent) }}">{{ _('explorer.parent') }}</a>
         </td>
       </tr>
       {% endif %}
@@ -46,7 +46,7 @@
           {% if e.is_dir %}
             <a href="{{ url_for('storage_explorer', target=target, path=e.rel) }}"><strong>{{ e.name }}/</strong></a>
           {% elif e.is_link %}
-            <span class="muted" title="Symlink gesperrt">{{ e.name }} (Link)</span>
+            <span class="muted" title="{{ _('explorer.symlink_blocked') }}">{{ e.name }} {{ _('explorer.link_suffix') }}</span>
           {% else %}
             <a href="{{ url_for('storage_explorer_download', target=target, path=e.rel) }}">{{ e.name }}</a>
           {% endif %}
@@ -55,30 +55,30 @@
         <td class="muted" style="font-size:.85rem">{{ e.mtime }}</td>
         <td class="explorer-actions">
           {% if not e.is_dir and not e.is_link %}
-          <a class="btn small secondary" href="{{ url_for('storage_explorer_download', target=target, path=e.rel) }}">Download</a>
+          <a class="btn small secondary" href="{{ url_for('storage_explorer_download', target=target, path=e.rel) }}">{{ _('common.download') }}</a>
           {% endif %}
           {% if not e.is_link %}
           <form method="post" action="{{ url_for('storage_explorer_delete', target=target) }}" class="inline-form"
-                onsubmit="return confirm('Wirklich löschen?\n{{ e.name }}');">
+                onsubmit="return confirm({{ _('explorer.confirm_delete', name=e.name)|tojson }});">
             <input type="hidden" name="csrf" value="{{ csrf }}">
             <input type="hidden" name="path" value="{{ e.rel }}">
             <input type="hidden" name="recursive" value="0">
-            <button class="btn small danger" type="submit">Löschen</button>
+            <button class="btn small danger" type="submit">{{ _('common.delete') }}</button>
           </form>
           {% if e.is_dir %}
           <form method="post" action="{{ url_for('storage_explorer_delete', target=target) }}" class="inline-form"
-                onsubmit="return confirm('ORDNER REKURSIV löschen inkl. aller Dateien?\n{{ e.name }}');">
+                onsubmit="return confirm({{ _('explorer.confirm_delete_dir', name=e.name)|tojson }});">
             <input type="hidden" name="csrf" value="{{ csrf }}">
             <input type="hidden" name="path" value="{{ e.rel }}">
             <input type="hidden" name="recursive" value="1">
-            <button class="btn small danger" type="submit" title="Rekursiv">Ordner+</button>
+            <button class="btn small danger" type="submit" title="{{ _('explorer.recursive_title') }}">{{ _('explorer.folder_plus') }}</button>
           </form>
           {% endif %}
           {% endif %}
         </td>
       </tr>
       {% else %}
-      <tr><td colspan="4" class="muted">Ordner ist leer.</td></tr>
+      <tr><td colspan="4" class="muted">{{ _('explorer.empty_dir') }}</td></tr>
       {% endfor %}
     </tbody>
   </table>

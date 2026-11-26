@@ -73,10 +73,15 @@
     "check_interval_s": 30
   },
 
+  "ui": {
+    "default_lang": "de"
+  },
+
   "player": {
     "enabled": true,
     "public_https_base": "",
-    "https_timeout_s": 12
+    "https_timeout_s": 12,
+    "default_lang": "de"
   },
 
   "defaults": {

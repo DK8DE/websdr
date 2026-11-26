@@ -223,13 +223,17 @@ def ensure_mounted(usb_cfg: dict[str, Any]) -> tuple[bool, str]:
 def unmount_usb(usb_cfg: dict[str, Any]) -> tuple[bool, str]:
     mp = str(usb_cfg.get("mount_point") or DEFAULT_MOUNT).strip() or DEFAULT_MOUNT
     if not Path(mp).is_dir():
+        remove_fstab()
         return True, "kein Mount-Punkt"
     code, _o, err = _run(["umount", mp], sudo=True)
     if code != 0:
         code, _o, err = _run(["umount", "-l", mp], sudo=True)
         if code != 0:
             return False, err or "umount fehlgeschlagen"
-    return True, f"ausgehängt: {mp}"
+    rok, rmsg = remove_fstab()
+    if rok:
+        return True, f"ausgehängt: {mp} · fstab entfernt"
+    return True, f"ausgehängt: {mp} · fstab: {rmsg}"
 
 
 def format_exfat(
@@ -297,6 +301,20 @@ def format_exfat(
     return True, f"als exFAT formatiert (Label {lab}), UUID={new_uuid}, {msg}", new_uuid
 
 
+def _fstab_script() -> Path:
+    from runtime_home import HOME
+
+    for cand in (
+        HOME / "bin" / "usb_fstab.sh",
+        Path(__file__).resolve().parent / "usb_fstab.sh",
+        Path.home() / "websdr" / "bin" / "usb_fstab.sh",
+        Path.home() / "aufzeichnen" / "bin" / "usb_fstab.sh",
+    ):
+        if cand.is_file():
+            return cand
+    return HOME / "bin" / "usb_fstab.sh"
+
+
 def install_fstab(usb_cfg: dict[str, Any]) -> tuple[bool, str]:
     """Persistente fstab-Zeile (nofail) für Reboot."""
     uuid = str(usb_cfg.get("uuid") or "").strip()
@@ -307,13 +325,24 @@ def install_fstab(usb_cfg: dict[str, Any]) -> tuple[bool, str]:
     fstype = (part or {}).get("fstype") or "auto"
     opts = _mount_opts(str(fstype)) + ",nofail,x-systemd.device-timeout=15s"
     line = f"UUID={uuid} {mp} {fstype or 'auto'} {opts} 0 0\n"
-    script = Path.home() / "websdr" / "bin" / "usb_fstab.sh"
+    script = _fstab_script()
     if not script.is_file():
         return False, f"Hilfsskript fehlt: {script}"
     code, out, err = _run(["bash", str(script), "install", uuid, mp, fstype or "auto", opts], sudo=True)
     if code != 0:
         return False, err or out or "fstab-Update fehlgeschlagen"
     return True, f"fstab gesetzt: {line.strip()}"
+
+
+def remove_fstab() -> tuple[bool, str]:
+    """WebSDR-USB-Block aus fstab entfernen."""
+    script = _fstab_script()
+    if not script.is_file():
+        return False, f"Hilfsskript fehlt: {script}"
+    code, out, err = _run(["bash", str(script), "remove"], sudo=True)
+    if code != 0:
+        return False, err or out or "fstab-Entfernen fehlgeschlagen"
+    return True, out or "fstab-Eintrag entfernt"
 
 
 def status_for_config(usb_cfg: dict[str, Any]) -> dict[str, Any]:
