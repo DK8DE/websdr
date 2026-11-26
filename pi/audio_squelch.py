@@ -124,7 +124,7 @@ class AudioSquelch:
 
     def take_prebuffer(self) -> np.ndarray:
         if not self._prebuf:
-            return np.zeros(0, dtype=np.float64)
+            return np.zeros(0, dtype=np.float32)
         out = np.concatenate(list(self._prebuf))
         self._prebuf.clear()
         self._prebuf_samples = 0
@@ -135,7 +135,7 @@ class AudioSquelch:
         """Sofortiger Hochton-RMS (ohne EMA) – Sprache kaum, Idle-Rauschen stark."""
         if audio.size < 16:
             return 0.0
-        x = audio.astype(np.float64)
+        x = audio.astype(np.float32, copy=False)
         hp = np.diff(x, n=2)
         if hp.size < 4:
             hp = np.diff(x)
@@ -154,7 +154,7 @@ class AudioSquelch:
         return self.level_ema
 
     def process(self, audio: np.ndarray) -> tuple[np.ndarray, SquelchStatus, Optional[str]]:
-        audio = np.asarray(audio, dtype=np.float64)
+        audio = np.asarray(audio, dtype=np.float32)
         duration = float(audio.size) / self.sample_rate if self.sample_rate > 0 else 0.0
         instant = self._hp_rms(audio)
         level = self.measure_level(audio)
@@ -177,7 +177,7 @@ class AudioSquelch:
                 open=False,
                 idle_level=self.idle_level,
             )
-            return np.zeros_like(audio), status, None
+            return audio[:0], status, None
 
         quieting = level < open_thr
         # Eindeutig wieder Idle-Rauschen (oberhalb Close-Schwelle)
@@ -232,7 +232,7 @@ class AudioSquelch:
         # Hang offen halten, aber nur aktuellen Quieting-Block aufnehmen.
         # EMA allein reicht nicht: Idle-Rauschen würde sonst noch kurz durch.
         pass_audio = opened and quieting and instant_quiet
-        gated = audio if pass_audio else np.zeros_like(audio)
+        gated = audio if pass_audio else audio[:0]
         status = SquelchStatus(
             state=self.state,
             level=level,

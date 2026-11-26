@@ -33,15 +33,15 @@ def compute_waveform_peaks(
     """
     a = np.asarray(pcm)
     if a.dtype == np.int16:
-        x = a.astype(np.float64) / 32768.0
+        x = a.astype(np.float32) / np.float32(32768.0)
     elif np.issubdtype(a.dtype, np.floating):
-        x = a.astype(np.float64)
-        peak = np.max(np.abs(x)) if x.size else 1.0
+        x = a.astype(np.float32, copy=False)
+        peak = float(np.max(np.abs(x))) if x.size else 1.0
         if peak > 1.5:  # grob unskaliert
-            x = x / 32768.0
+            x = x / np.float32(32768.0)
         x = np.clip(x, -1.0, 1.0)
     else:
-        x = a.astype(np.float64) / 32768.0
+        x = a.astype(np.float32) / np.float32(32768.0)
 
     n = int(x.size)
     duration_s = n / float(sample_rate) if sample_rate > 0 else 0.0

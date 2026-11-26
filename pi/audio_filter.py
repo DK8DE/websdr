@@ -47,10 +47,11 @@ class ChannelAudioFilter:
         from scipy.signal import sosfilt_zi
 
         self.sample_rate = sample_rate
-        self.sos = build_sos_from_config(sample_rate, filt)
+        sos = build_sos_from_config(sample_rate, filt)
+        self.sos = sos.astype(np.float32) if sos is not None else None
         self.zi = None
         if self.sos is not None:
-            self.zi = sosfilt_zi(self.sos)
+            self.zi = sosfilt_zi(self.sos).astype(np.float32)
             self._zi_ready = False
 
     def process_int16(self, pcm: np.ndarray) -> np.ndarray:
@@ -58,9 +59,9 @@ class ChannelAudioFilter:
 
         if self.sos is None or pcm.size == 0:
             return pcm
-        x = pcm.astype(np.float64)
+        x = pcm.astype(np.float32)
         if not self._zi_ready:
-            self.zi = self.zi * x[0]
+            self.zi = self.zi * np.float32(x[0])
             self._zi_ready = True
         y, self.zi = sosfilt(self.sos, x, zi=self.zi)
         return np.clip(y, -32767, 32767).astype(np.int16)
@@ -70,9 +71,9 @@ class ChannelAudioFilter:
 
         if self.sos is None or audio.size == 0:
             return audio
-        x = audio.astype(np.float64)
+        x = audio.astype(np.float32, copy=False)
         if not self._zi_ready:
-            self.zi = self.zi * x[0]
+            self.zi = self.zi * np.float32(x[0])
             self._zi_ready = True
         y, self.zi = sosfilt(self.sos, x, zi=self.zi)
         return y

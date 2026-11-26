@@ -103,8 +103,8 @@ class Mp3Recorder:
         a = np.asarray(audio)
         if np.issubdtype(a.dtype, np.floating):
             # Soft-Knee statt Hard-Clip: Rauschen/starke FM nicht als Rechteck
-            y = a.astype(np.float64) * self.audio_scale
-            lim = 28000.0
+            y = a.astype(np.float32, copy=False) * np.float32(self.audio_scale)
+            lim = np.float32(28000.0)
             y = lim * np.tanh(y / lim)
             pcm = np.clip(y, -32767, 32767).astype(np.int16)
         else:
@@ -199,7 +199,7 @@ def _trim_silence(
         return pcm, 0.0, 0.0
     win = max(1, sample_rate // 50)  # 20-ms-Fenster
     n = (len(samples) // win) * win
-    frames = samples[:n].reshape(-1, win).astype(np.float64)
+    frames = samples[:n].reshape(-1, win).astype(np.float32)
     rms = np.sqrt(np.mean(frames * frames, axis=1))
 
     # 1) Stille (sehr leise / Nullen vom Hang) am Rand entfernen
@@ -266,13 +266,15 @@ def _encode(job: _FinishJob) -> Optional[RecordingMeta]:
     mp3_path = job.outdir / f"{base}.mp3"
     json_path = job.outdir / f"{base}.json"
 
-    # nice: Empfang hat Vorrang vor der Kodierung
+    # nice + -q 7: Empfang hat Vorrang; Sprache bei 64 kbps braucht kein q≤2
     cmd = [
         "nice",
         "-n",
         "15",
         "lame",
         "--quiet",
+        "-q",
+        "7",
         "-r",
         "-s",
         str(job.sample_rate / 1000.0),  # kHz

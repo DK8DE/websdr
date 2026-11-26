@@ -18,6 +18,7 @@ import re
 import shutil
 import subprocess
 import sys
+import threading
 import urllib.error
 import urllib.request
 from copy import deepcopy
@@ -788,19 +789,143 @@ def _inject_csrf():
     return {}
 
 
+def _mirror_storage_backup(raw=None, note=None):
+    try:
+        from storage_backup import mirror_all
+
+        done = mirror_all(raw)
+        if done and note:
+            note(f"Config-Backup → {', '.join(done)}", "ok")
+        return done
+    except Exception as exc:  # noqa: BLE001
+        if note:
+            note(f"Config-Backup: {exc}", "warn")
+        return []
+
+
 @app.route("/backup", methods=["GET", "POST"])
 @login_required
 def backup_page():
     log = get_logger("WEB")
+    cfg = _cfg()
+    raw = cfg.raw
+
     if request.method == "POST":
         section = request.form.get("section") or ""
-        if section == "import" or request.form.get("action") == "import":
+        action = request.form.get("action") or ""
+
+        if section == "ack_export":
+            from storage_backup import mark_manual_export_acked
+
+            mark_manual_export_acked(raw)
+            _flash("backup.ftp_only_acked_ok", "ok")
+            return redirect(url_for("backup_page"))
+
+        if section == "disk_secrets":
+            from storage_backup import set_backup_include_secrets, mirror_all
+
+            enabled = "backup_include_secrets" in request.form
+            set_backup_include_secrets(enabled, mirror_now=False)
+            cfg = _cfg()
+            done = mirror_all(cfg.raw)
+            flash(
+                i18n_t("backup.disk_opts_saved", getattr(g, "locale", "de"))
+                + (f" → {', '.join(done)}" if done else ""),
+                "ok",
+            )
+            if action == "mirror_now" and not done:
+                flash(i18n_t("backup.mirror_none", getattr(g, "locale", "de")), "warn")
+            return redirect(url_for("backup_page"))
+
+        if section == "restore_disk":
+            from storage_backup import restore_bundle_from_source
+
+            src = (request.form.get("bundle_source") or "").strip()
+            if not src:
+                flash(i18n_t("backup.restore_skipped", getattr(g, "locale", "de")), "ok")
+                return redirect(url_for("backup_page"))
+            ok, msg = restore_bundle_from_source(
+                src,
+                replace_relays="replace_relays" in request.form,
+            )
+            flash(msg, "ok" if ok else "err")
+            if ok:
+                mark_restart_needed("Config von Platte wiederhergestellt")
+                _mirror_storage_backup(_cfg().raw)
+            return redirect(url_for("backup_page"))
+
+        if section == "archive_sync":
+            from storage_sync import queue_archive_sync
+
+            direction = (request.form.get("direction") or "").strip()
+            ajax = _wants_ajax()
+            if "->" in direction:
+                a, b = direction.split("->", 1)
+                ok, msg = queue_archive_sync(a.strip(), b.strip(), start_now=True)
+                if ajax:
+                    return jsonify({"ok": ok, "message": msg, "progress": __import__("storage_sync", fromlist=["get_sync_progress"]).get_sync_progress()})
+                flash(msg, "ok" if ok else "err")
+            else:
+                if ajax:
+                    return jsonify({"ok": False, "message": i18n_t("backup.sync_bad_dir", getattr(g, "locale", "de"))})
+                flash(i18n_t("backup.sync_bad_dir", getattr(g, "locale", "de")), "err")
+            return redirect(url_for("backup_page"))
+
+        if section == "index_from_disk":
+            from player_sources import fs_roots, local_index_dir
+            from storage_backup import restore_index_from_root
+
+            src = (request.form.get("index_source") or "").strip()
+            roots = {n: r for n, r in fs_roots(cfg.raw)}
+            if src not in roots:
+                flash(i18n_t("backup.index_disk_missing", getattr(g, "locale", "de")), "err")
+            else:
+                n, msg = restore_index_from_root(roots[src], local_index_dir(cfg))
+                flash(
+                    i18n_t("backup.index_disk_done", getattr(g, "locale", "de"), n=n)
+                    if msg == "ok"
+                    else msg,
+                    "ok" if msg == "ok" else "err",
+                )
+            return redirect(url_for("backup_page"))
+
+        if section == "reupload_archive":
+            from player_sources import fs_roots
+            from ftp_upload import count_archive_recordings, load_state, save_state
+
+            src = (request.form.get("reupload_source") or "").strip()
+            roots = {n: r for n, r in fs_roots(cfg.raw)}
+            if src not in roots:
+                flash(i18n_t("backup.reupload_missing", getattr(g, "locale", "de")), "err")
+            else:
+                # Job in upload_state vormerken – Upload-Dienst führt aus
+                st = load_state()
+                st["archive_reupload"] = {
+                    "source": src,
+                    "queued_utc": __import__("datetime")
+                    .datetime.now(__import__("datetime").timezone.utc)
+                    .strftime("%Y-%m-%dT%H:%M:%SZ"),
+                    "count": count_archive_recordings(roots[src]),
+                }
+                save_state(st)
+                flash(
+                    i18n_t(
+                        "backup.reupload_queued",
+                        getattr(g, "locale", "de"),
+                        n=st["archive_reupload"]["count"],
+                        src=src,
+                    ),
+                    "ok",
+                )
+            return redirect(url_for("backup_page"))
+
+        if section == "import" or action == "import":
             f = request.files.get("bundle")
             if not f or not f.filename:
                 _flash("flash.no_file", "err")
                 return redirect(url_for("backup_page"))
-            raw = f.read(MAX_IMPORT_BYTES + 1)
-            bundle, msg = parse_upload(raw)
+            raw_b = f.read(MAX_IMPORT_BYTES + 1)
+            bundle, msg = parse_upload(raw_b)
             if bundle is None:
                 flash(msg, "err")
                 return redirect(url_for("backup_page"))
@@ -815,8 +940,9 @@ def backup_page():
             log.info("Config-Import: %s", msg)
             if ok:
                 mark_restart_needed("Config importiert")
+                _mirror_storage_backup(_cfg().raw)
             return redirect(url_for("backup_page"))
-        if section == "factory" or request.form.get("action") == "factory":
+        if section == "factory" or action == "factory":
             ok, msg = factory_reset(confirm_phrase=request.form.get("confirm_phrase") or "")
             flash(msg, "ok" if ok else "err")
             log.info("Factory-Reset: %s", msg)
@@ -830,16 +956,91 @@ def backup_page():
                 return redirect(url_for("login"))
             return redirect(url_for("backup_page"))
 
+    from player_sources import fs_roots
+    from storage_backup import (
+        backup_include_secrets,
+        bundle_older_than_local,
+        list_disk_bundles,
+        needs_manual_export_reminder,
+    )
+    from storage_sync import get_sync_progress, roots_map
+    from ftp_upload import count_archive_recordings
+    from storage_targets import get_storage
+
+    cfg = _cfg()
+    bundles = list_disk_bundles(cfg.raw)
+    for b in bundles:
+        b["older"] = bool(b.get("ok") and bundle_older_than_local(b.get("exported_at") or ""))
+
+    roots = roots_map(cfg.raw)
+    can_sync = "usb" in roots and "nas" in roots
+    ask_sync = (request.args.get("ask_sync") or "").strip() or None
+
     bak_dir = RUNTIME_HOME / "config_backups"
     last = []
     if bak_dir.is_dir():
         items = sorted(bak_dir.iterdir(), key=lambda p: p.stat().st_mtime, reverse=True)
         for p in items[:12]:
             last.append(p.name)
+
+    reupload_sources = [
+        {"name": n, "count": count_archive_recordings(r), "path": str(r)}
+        for n, r in roots.items()
+    ]
+    storage = get_storage(cfg.raw)
+    ftp_on = bool((storage.get("ftp") or {}).get("enabled"))
+    backup_paths = [
+        {"name": n, "path": str(r / "backup" / "config-bundle.json")}
+        for n, r in roots.items()
+    ]
+
     return render_template(
         "backup.html",
         max_kb=MAX_IMPORT_BYTES // 1000,
         last_backups=last,
+        ftp_only_reminder=needs_manual_export_reminder(cfg.raw),
+        backup_include_secrets=backup_include_secrets(cfg.raw),
+        disk_bundles=bundles,
+        backup_paths=backup_paths,
+        can_sync=can_sync,
+        can_sync_nas_usb=can_sync,
+        can_sync_usb_nas=can_sync,
+        sync_progress=get_sync_progress(),
+        ask_sync=ask_sync,
+        index_sources=list(roots.keys()),
+        reupload_sources=reupload_sources if ftp_on else [],
+    )
+
+
+@app.route("/backup/sync-status")
+@login_required
+def backup_sync_status():
+    """AJAX: Sync-Fortschritt + Archiv-Zähler, ohne Seiten-Reload."""
+    from storage_sync import get_sync_progress, start_pending_sync_background
+
+    prog = get_sync_progress()
+    # Pending ohne laufenden Thread → anstoßen
+    if prog.get("pending") and not prog.get("running"):
+        try:
+            start_pending_sync_background()
+            prog = get_sync_progress()
+        except Exception:
+            pass
+    return jsonify(
+        {
+            "ok": True,
+            "progress": prog,
+            "running": bool(prog.get("running")),
+            "pending": bool(prog.get("pending")),
+            "in_sync": bool(prog.get("in_sync")),
+            "message": prog.get("message") or "",
+            "copied": int(prog.get("copied") or 0),
+            "skipped": int(prog.get("skipped") or 0),
+            "errors": int(prog.get("errors") or 0),
+            "total_seen": int(prog.get("total_seen") or 0),
+            "archive_counts": prog.get("archive_counts") or {},
+            "archive_diff": int(prog.get("archive_diff") or 0),
+        }
     )
 
 
@@ -850,6 +1051,13 @@ def backup_export():
     bundle = build_export(includes_secrets=secrets, include_auth=secrets)
     body = json.dumps(bundle, indent=2, ensure_ascii=False) + "\n"
     name = export_filename(includes_secrets=secrets)
+    try:
+        from storage_backup import mark_manual_export_acked, needs_manual_export_reminder
+
+        if needs_manual_export_reminder():
+            mark_manual_export_acked()
+    except Exception:
+        pass
     return Response(
         body,
         mimetype="application/json; charset=utf-8",
@@ -1055,6 +1263,22 @@ def _apply_player_form(raw: dict, cfg, note, log) -> dict:
     pl["publish_embeds"] = "player_publish_embeds" in request.form
     pl["embed_ancestors"] = normalize_ancestors(request.form.get("player_embed_ancestors") or "*")
     pl["bg_transparent"] = "player_bg_transparent" in request.form
+    pl["day_restore_enabled"] = "player_day_restore" in request.form
+    if pl["day_restore_enabled"]:
+        try:
+            from day_restore import ensure_restore_token
+
+            ensure_restore_token(raw)
+            pl["day_restore_token"] = raw["player"].get("day_restore_token") or pl.get(
+                "day_restore_token"
+            )
+        except Exception:
+            pass
+    else:
+        # Token behalten, Feature aus
+        pl["day_restore_token"] = str(
+            (raw.get("player") or {}).get("day_restore_token") or pl.get("day_restore_token") or ""
+        )
     if "player_colors_reset" in request.form:
         pl["colors"] = {"dark": {}, "light": {}}
     else:
@@ -1077,6 +1301,43 @@ def _apply_player_form(raw: dict, cfg, note, log) -> dict:
         apply_branding_to_site(raw["player"], raw)
     except Exception as exc:  # noqa: BLE001
         note(f"Branding site/: {exc}", "warn")
+    try:
+        from day_restore import (
+            ensure_restore_token,
+            write_restore_meta_local,
+            write_restore_php,
+        )
+        from player_branding import site_dir
+        from player_sources import local_index_dir
+
+        if raw["player"].get("day_restore_enabled"):
+            ensure_restore_token(raw)
+            raw["player"] = get_player_cfg(raw)
+            save_config(cfg, CONFIG_PATH)
+        tok = str(raw["player"].get("day_restore_token") or "")
+        write_restore_php(
+            site_dir(),
+            tok,
+            enabled=bool(raw["player"].get("day_restore_enabled")),
+            origin=str(raw["player"].get("public_https_base") or ""),
+        )
+        if raw["player"].get("day_restore_enabled"):
+            remote_days = int((raw.get("retention") or {}).get("remote_days") or 60)
+            arch = write_restore_meta_local(local_index_dir(cfg), raw, remote_days)
+            n_arch = sum(len(v) for v in (arch.get("days") or {}).values())
+            try:
+                from ftp_upload import queue_restore_meta_resync
+
+                queue_restore_meta_resync(force_cleanup=True)
+            except Exception as exc:  # noqa: BLE001
+                note(f"Restore-Meta Queue: {exc}", "warn")
+            note(
+                "Tages-Wiederherstellung an – PHP auf dem Webspace erforderlich; "
+                f"Archiv-Tage ({n_arch}) werden mit dem nächsten Upload online gestellt.",
+                "warn",
+            )
+    except Exception as exc:  # noqa: BLE001
+        note(f"Restore-PHP: {exc}", "warn")
     try:
         sync_embed_pages(raw, cfg, player=raw["player"])
     except Exception as exc:  # noqa: BLE001
@@ -1256,6 +1517,8 @@ def ftp_settings():
         if section == "targets" or action == "save_targets":
             prev_storage = get_storage(raw)
             was_ftp = bool((prev_storage.get("ftp") or {}).get("enabled"))
+            was_usb = bool((prev_storage.get("usb") or {}).get("enabled"))
+            was_nas = bool((prev_storage.get("nas") or {}).get("enabled"))
             storage = get_storage(raw)
             storage["ftp"]["enabled"] = "ftp_enabled" in request.form
             storage["usb"]["enabled"] = "usb_enabled" in request.form
@@ -1275,21 +1538,46 @@ def ftp_settings():
                     storage["usb"]["enabled"],
                     storage["nas"]["enabled"],
                 )
-                # FTP neu/wieder an → Player-Seite vollständig online spiegeln
+                _mirror_storage_backup(raw, note)
+                # FTP neu/wieder an → Seite + Retention-Fenster
                 if storage["ftp"]["enabled"] and not was_ftp:
                     try:
-                        from ftp_upload import queue_site_resync
+                        from ftp_upload import (
+                            load_state,
+                            queue_ftp_retention_window,
+                            queue_site_resync,
+                            save_state,
+                        )
 
                         queue_site_resync(
                             full=True,
                             reason="FTP aktiviert – Seite wird hochgeladen",
                         )
+                        st = load_state()
+                        remote_days = int((raw.get("retention") or {}).get("remote_days") or 60)
+                        nq = queue_ftp_retention_window(cfg, st, remote_days=remote_days)
                         note(
-                            "Player-Seite wird beim nächsten Upload-Lauf auf den Server gespiegelt.",
+                            "Player-Seite und Aufnahmen der letzten "
+                            f"{remote_days} Tage werden hochgeladen"
+                            + (f" ({nq} lokal vorgemerkt)." if nq else "."),
                             "ok",
                         )
                     except Exception as exc:  # noqa: BLE001
-                        note(f"Seiten-Sync konnte nicht vorgemerkt werden: {exc}", "warn")
+                        note(f"FTP-Onboard: {exc}", "warn")
+                # Neues Plattenziel → Sync anbieten
+                ask = None
+                if storage["usb"]["enabled"] and not was_usb and storage["nas"]["enabled"]:
+                    ask = "nas->usb"
+                elif storage["nas"]["enabled"] and not was_nas and storage["usb"]["enabled"]:
+                    ask = "usb->nas"
+                if ask:
+                    if ajax:
+                        note(
+                            f"Bestand vom anderen Ziel kopieren? Unter Sicherung: {ask}",
+                            "warn",
+                        )
+                    else:
+                        return redirect(url_for("backup_page", ask_sync=ask))
             return finish(redirect_now=True)
 
         if section == "usb" or action in (
@@ -1307,6 +1595,10 @@ def ftp_settings():
             usb["min_free_gb"] = float(request.form.get("min_free_gb") or 10)
             usb["target_free_gb"] = float(request.form.get("target_free_gb") or 20)
             usb["cleanup_enabled"] = "cleanup_enabled" in request.form
+            try:
+                usb["retention_days"] = max(0, int(float(request.form.get("usb_retention_days") or 0)))
+            except (TypeError, ValueError):
+                usb["retention_days"] = 0
             raw["storage"] = storage
 
             if action == "format_exfat":
@@ -1334,6 +1626,14 @@ def ftp_settings():
                         note(f"{msg} · fstab gesetzt", "ok")
                     else:
                         note(f"{msg} · fstab: {fmsg}", "warn")
+                    _mirror_storage_backup(raw, note)
+                    try:
+                        from storage_backup import list_disk_bundles
+
+                        if any(b.get("source") == "usb" and b.get("ok") for b in list_disk_bundles(raw)):
+                            note("Backup auf USB gefunden – unter Sicherung wiederherstellen.", "warn")
+                    except Exception:
+                        pass
                 else:
                     note(msg, "err")
                 return finish(redirect_now=True)
@@ -1353,6 +1653,7 @@ def ftp_settings():
                         note("USB-Einstellungen gespeichert und eingehängt · fstab gesetzt", "ok")
                     else:
                         note(f"USB gespeichert und eingehängt · fstab: {fmsg}", "warn")
+                    _mirror_storage_backup(raw, note)
                 else:
                     note(f"USB gespeichert, aber Mount: {msg}", "warn")
                 return finish(redirect_now=True)
@@ -1373,6 +1674,12 @@ def ftp_settings():
                 request.form.get("mount_point") or "/mnt/websdr-nas"
             ).strip()
             storage["nas"]["subdir"] = (request.form.get("subdir") or "websdr").strip()
+            try:
+                storage["nas"]["retention_days"] = max(
+                    0, int(float(request.form.get("nas_retention_days") or 0))
+                )
+            except (TypeError, ValueError):
+                storage["nas"]["retention_days"] = 0
             raw["storage"] = storage
             merged_nas = merge_nas_form(request.form)
             if action == "save_nas":
@@ -1385,6 +1692,14 @@ def ftp_settings():
                 cfg.raw = raw
                 save_config(cfg, CONFIG_PATH)
                 note("NAS-Einstellungen gespeichert.", "ok")
+                _mirror_storage_backup(raw, note)
+                try:
+                    from storage_backup import list_disk_bundles
+
+                    if any(b.get("source") == "nas" and b.get("ok") for b in list_disk_bundles(raw)):
+                        note("Backup auf NAS gefunden – unter Sicherung wiederherstellen.", "warn")
+                except Exception:
+                    pass
                 return finish(redirect_now=True)
             if action == "test_nas":
                 try:
@@ -1411,8 +1726,16 @@ def ftp_settings():
                 elif not merged.get("password"):
                     note("Kein Passwort gesetzt – bitte einmal eingeben.", "err")
                 else:
+                    prev_host = ""
+                    try:
+                        from ftp_creds import load_cred as _lc
+
+                        prev_host = str((_lc() or {}).get("host") or "")
+                    except Exception:
+                        pass
                     save_cred(merged)
                     ret = raw.setdefault("retention", {})
+                    prev_remote_days = int(ret.get("remote_days") or 60)
                     ret["remote_max_files"] = int(float(request.form.get("remote_max_files") or 50000))
                     ret["remote_days"] = int(float(request.form.get("remote_days") or 60))
                     cfg.raw = raw
@@ -1425,6 +1748,56 @@ def ftp_settings():
                         merged.get("port"),
                     )
                     note("FTP-Einstellungen gespeichert.", "ok")
+                    new_host = str(merged.get("host") or "")
+                    if new_host and new_host != prev_host:
+                        try:
+                            from ftp_upload import (
+                                load_state,
+                                queue_ftp_retention_window,
+                                queue_site_resync,
+                            )
+
+                            queue_site_resync(full=True, reason="FTP-Host geändert")
+                            st = load_state()
+                            nq = queue_ftp_retention_window(
+                                cfg, st, remote_days=int(ret["remote_days"])
+                            )
+                            note(
+                                f"Neue Website: Seite + letzte {ret['remote_days']} Tage "
+                                f"werden hochgeladen ({nq} lokal).",
+                                "ok",
+                            )
+                        except Exception as exc:  # noqa: BLE001
+                            note(f"FTP-Onboard: {exc}", "warn")
+                    if int(ret["remote_days"]) != prev_remote_days:
+                        # Nicht im Request blockieren – sonst ist die Config-UI minutenlang tot
+                        import threading
+
+                        days = int(ret["remote_days"])
+                        cfg_path = str(CONFIG_PATH)
+
+                        def _bg_retention() -> None:
+                            try:
+                                from config_loader import load_config as _lc
+                                from ftp_upload import apply_remote_days_change
+
+                                apply_remote_days_change(_lc(cfg_path), remote_days=days)
+                            except Exception as exc:  # noqa: BLE001
+                                get_logger("WEB").warning(
+                                    "Aufbewahrung nachziehen fehlgeschlagen: %s", exc
+                                )
+
+                        threading.Thread(
+                            target=_bg_retention,
+                            name="remote-days-change",
+                            daemon=True,
+                        ).start()
+                        note(
+                            "Aufbewahrung geändert – Nachziehen läuft im Hintergrund "
+                            "(Index/FTP). Seite bleibt bedienbar; Player später neu laden.",
+                            "ok",
+                        )
+                    _mirror_storage_backup(raw, note)
             if action in ("test", "save_test"):
                 ok, msg = test_connection(merged)
                 test_ok, test_result = ok, msg
@@ -1536,9 +1909,12 @@ def rebuild_index():
 @app.route("/api/update/check")
 @login_required
 def api_update_check():
-    from websdr_update import check_update
+    try:
+        from websdr_update import check_update
 
-    return jsonify(check_update())
+        return jsonify(check_update())
+    except ImportError:
+        return jsonify({"ok": False, "available": False, "error": "update module missing"})
 
 
 @app.route("/api/update/apply", methods=["POST"])
@@ -1552,6 +1928,12 @@ def api_update_apply():
     url = body.get("asset_url") or request.form.get("asset_url")
     ok, msg = apply_update(asset_url=url or None)
     return jsonify({"ok": ok, "message": msg})
+
+
+# Live-Streams halten Waitress-Worker dauerhaft belegt → Config-UI stirbt sonst ab.
+_LIVE_STREAM_SLOTS = threading.BoundedSemaphore(
+    int(os.environ.get("AUFZEICHNEN_LIVE_STREAMS") or os.environ.get("WEBSDR_LIVE_STREAMS") or "2")
+)
 
 
 @app.route("/api/live/status")
@@ -1575,14 +1957,29 @@ def live_status():
 @login_required
 def live_stream(relay_id: str):
     """WAV-Stream vom Empfangsdienst (Proxy, Login erforderlich)."""
+    if not _LIVE_STREAM_SLOTS.acquire(blocking=False):
+        return Response(
+            "Zu viele Live-Streams – bitte andere stoppen, damit die Config-UI erreichbar bleibt.",
+            status=503,
+        )
     force = "1" if request.args.get("force") in ("1", "true", "yes") else "0"
     url = f"{LIVE_HUB}/live/{relay_id}.wav?force={force}"
+    released = False
+
+    def _release_slot() -> None:
+        nonlocal released
+        if released:
+            return
+        released = True
+        _LIVE_STREAM_SLOTS.release()
 
     try:
         upstream = urllib.request.urlopen(url, timeout=5)
     except urllib.error.HTTPError as exc:
+        _release_slot()
         return Response(f"Kanal nicht verfügbar ({exc.code})", status=exc.code)
     except Exception as exc:  # noqa: BLE001
+        _release_slot()
         return Response(
             f"Live-Hub nicht erreichbar – läuft multi_rx? ({exc})",
             status=503,
@@ -1601,7 +1998,9 @@ def live_stream(relay_id: str):
                 upstream.close()
             except Exception:
                 pass
+            _release_slot()
 
+    # Kein "Connection"-Header: Waitress verbietet Hop-by-Hop-Header (PEP 3333)
     return Response(
         generate(),
         mimetype="audio/wav",
@@ -1610,7 +2009,6 @@ def live_stream(relay_id: str):
             "Cache-Control": "no-cache, no-store",
             "Pragma": "no-cache",
             "X-Accel-Buffering": "no",
-            "Connection": "close",
         },
     )
 
@@ -1623,9 +2021,27 @@ def main():
         configure_logging("WEB")
     host = env_str("WEBSDR_WEB_HOST", "AUFZEICHNEN_WEB_HOST", default="0.0.0.0")
     port = int(env_str("WEBSDR_WEB_PORT", "AUFZEICHNEN_WEB_PORT", default="8088"))
-    get_logger("WEB").info("Lokale Config-UI startet auf Port %s (%s)", port, CONFIG_PATH)
-    # threaded: Stream + Status-Poll parallel
-    app.run(host=host, port=port, debug=False, threaded=True)
+    log = get_logger("WEB")
+    log.info("Lokale Config-UI startet auf Port %s (%s)", port, CONFIG_PATH)
+    # Waitress: mehrere Threads, unter Last robuster als Werkzeug-Devserver
+    try:
+        from waitress import serve
+
+        threads = int(env_str("WEBSDR_WEB_THREADS", "AUFZEICHNEN_WEB_THREADS", default="12"))
+        log.info("Waitress threads=%s", threads)
+        serve(
+            app,
+            host=host,
+            port=port,
+            threads=max(4, threads),
+            channel_timeout=60,
+            cleanup_interval=15,
+            connection_limit=40,
+            ident="aufzeichnen-web",
+        )
+    except ImportError:
+        log.warning("waitress fehlt – Fallback auf Flask-Devserver (threaded)")
+        app.run(host=host, port=port, debug=False, threaded=True)
 
 
 if __name__ == "__main__":

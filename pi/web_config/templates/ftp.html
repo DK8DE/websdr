@@ -98,6 +98,10 @@
         <label for="usb_target_free">{{ _('storage.cleanup_target') }}</label>
         <input id="usb_target_free" name="target_free_gb" type="number" step="0.1" value="{{ storage.usb.target_free_gb }}">
         <label class="row-check"><input type="checkbox" name="cleanup_enabled" value="1" {% if storage.usb.cleanup_enabled %}checked{% endif %}> {{ _('storage.cleanup_auto') }}</label>
+        <label for="usb_retention_days">{{ _('storage.disk_retention') }}</label>
+        <input id="usb_retention_days" name="usb_retention_days" type="number" min="0" step="1"
+               value="{{ storage.usb.retention_days|default(0) }}">
+        <p class="muted">{{ _('storage.disk_retention_help') }}</p>
       </div>
     </div>
     <div class="actions">
@@ -149,6 +153,10 @@
         <input id="nas_vers" name="vers" type="text" value="{{ nas.vers }}" placeholder="3.0">
         <label for="nas_mount">{{ _('storage.mount_point') }}</label>
         <input id="nas_mount" name="mount_point" type="text" value="{{ storage.nas.mount_point }}">
+        <label for="nas_retention_days">{{ _('storage.disk_retention') }}</label>
+        <input id="nas_retention_days" name="nas_retention_days" type="number" min="0" step="1"
+               value="{{ storage.nas.retention_days|default(0) }}">
+        <p class="muted">{{ _('storage.disk_retention_help') }}</p>
       </div>
     </div>
     <div class="actions">

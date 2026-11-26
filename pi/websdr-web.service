@@ -16,9 +16,13 @@ Environment=PYTHONUNBUFFERED=1
 Environment=WEBSDR_CONFIG=/home/__WEBSDR_USER__/websdr/config.json
 Environment=WEBSDR_WEB_HOST=0.0.0.0
 Environment=WEBSDR_WEB_PORT=8088
+Environment=WEBSDR_WEB_THREADS=6
 ExecStart=/home/__WEBSDR_USER__/websdr/venv/bin/python -u app.py
 Restart=on-failure
 RestartSec=5
+# Config-UI soll unter Last (Empfang/Upload) erreichbar bleiben
+Nice=-5
+CPUWeight=300
 
 StandardOutput=journal
 StandardError=journal

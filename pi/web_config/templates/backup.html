@@ -1,6 +1,162 @@
 {% extends "base.html" %}
 {% block title %}{{ _('backup.title') }}{% endblock %}
 {% block body %}
+
+{% if ftp_only_reminder %}
+<div class="card">
+  <h2>{{ _('backup.ftp_only_h') }}</h2>
+  <p class="flash warn">{{ _('backup.ftp_only_msg') }}</p>
+  <form method="post">
+    <input type="hidden" name="section" value="ack_export">
+    <div class="actions">
+      <a class="btn" href="{{ url_for('backup_export', secrets=0) }}">{{ _('backup.export_no_secrets') }}</a>
+      <a class="btn danger" href="{{ url_for('backup_export', secrets=1) }}"
+         onclick="return confirm({{ _('backup.export_secrets_confirm')|tojson }});">{{ _('backup.export_secrets') }}</a>
+      <button class="btn secondary" type="submit">{{ _('backup.ftp_only_ack') }}</button>
+    </div>
+  </form>
+</div>
+{% endif %}
+
+<div class="card">
+  <h2>{{ _('backup.disk_h') }}</h2>
+  <p class="muted">{{ _('backup.disk_help') }}</p>
+  {% if backup_paths %}
+  <p class="muted">{{ _('backup.disk_paths_h') }}</p>
+  <ul class="muted">
+    {% for p in backup_paths %}
+    <li><strong>{{ p.name|upper }}</strong>: <code>{{ p.path }}</code></li>
+    {% endfor %}
+  </ul>
+  {% else %}
+  <p class="flash warn">{{ _('backup.disk_paths_none') }}</p>
+  {% endif %}
+  <form method="post">
+    <input type="hidden" name="section" value="disk_secrets">
+    <label class="row-check">
+      <input type="checkbox" name="backup_include_secrets" value="1" {% if backup_include_secrets %}checked{% endif %}>
+      {{ _('backup.include_secrets') }}
+    </label>
+    <p class="muted">{{ _('backup.include_secrets_help') }}</p>
+    <div class="actions">
+      <button class="btn" type="submit">{{ _('backup.save_disk_opts') }}</button>
+      <button class="btn secondary" type="submit" name="action" value="mirror_now">{{ _('backup.mirror_now') }}</button>
+    </div>
+  </form>
+</div>
+
+{% if disk_bundles %}
+<div class="card">
+  <h2>{{ _('backup.restore_disk_h') }}</h2>
+  <p class="muted">{{ _('backup.restore_disk_help') }}</p>
+  <form method="post" onsubmit="return confirm({{ _('backup.restore_disk_confirm')|tojson }});">
+    <input type="hidden" name="section" value="restore_disk">
+    {% for b in disk_bundles %}
+    <label class="row-check">
+      <input type="radio" name="bundle_source" value="{{ b.source }}" {% if loop.first %}checked{% endif %} {% if not b.ok %}disabled{% endif %}>
+      <strong>{{ b.source|upper }}</strong>
+      {% if b.ok %}
+        · {{ b.exported_at }} · {{ _('backup.relays_n', n=b.relay_count) }}
+        {% if b.callsign %} · {{ b.callsign }}{% endif %}
+        {% if b.includes_secrets %} · {{ _('backup.has_secrets') }}{% else %} · {{ _('backup.no_secrets') }}{% endif %}
+        {% if b.older %} <span class="flash warn" style="display:inline;padding:0.1rem 0.4rem">{{ _('backup.older_warn') }}</span>{% endif %}
+      {% else %}
+        · <span class="flash err" style="display:inline;padding:0.1rem 0.4rem">{{ b.error }}</span>
+      {% endif %}
+    </label>
+    {% endfor %}
+    <label class="row-check">
+      <input type="radio" name="bundle_source" value="">
+      {{ _('backup.restore_none') }}
+    </label>
+    <label class="row-check">
+      <input type="checkbox" name="replace_relays" value="1" checked>
+      {{ _('backup.replace_relays') }}
+    </label>
+    <div class="actions">
+      <button class="btn" type="submit">{{ _('backup.restore_disk_btn') }}</button>
+    </div>
+  </form>
+</div>
+{% endif %}
+
+{% if can_sync %}
+<div class="card" id="archive-sync-card">
+  <h2>{{ _('backup.sync_h') }}</h2>
+  <p class="muted">{{ _('backup.sync_help') }}</p>
+  <p id="sync-progress-line" class="{% if sync_progress and sync_progress.in_sync %}flash ok{% elif sync_progress and sync_progress.running %}flash ok{% else %}muted{% endif %}">
+    {% if sync_progress and sync_progress.message %}
+      {{ sync_progress.message }}
+    {% else %}
+      {{ _('backup.sync_idle') }}
+    {% endif %}
+  </p>
+  <form method="post" id="archive-sync-form">
+    <input type="hidden" name="section" value="archive_sync">
+    <div class="actions">
+      <button class="btn" type="submit" name="direction" value="nas->usb" id="btn-sync-nas-usb"
+              {% if not can_sync_nas_usb %}disabled{% endif %}>{{ _('backup.sync_nas_usb') }}</button>
+      <button class="btn" type="submit" name="direction" value="usb->nas" id="btn-sync-usb-nas"
+              {% if not can_sync_usb_nas %}disabled{% endif %}>{{ _('backup.sync_usb_nas') }}</button>
+    </div>
+  </form>
+</div>
+{% endif %}
+
+{% if ask_sync %}
+<div class="card">
+  <h2>{{ _('backup.ask_sync_h') }}</h2>
+  <p>{{ _('backup.ask_sync_msg', direction=ask_sync) }}</p>
+  <form method="post">
+    <input type="hidden" name="section" value="archive_sync">
+    <input type="hidden" name="direction" value="{{ ask_sync }}">
+    <div class="actions">
+      <button class="btn" type="submit">{{ _('backup.ask_sync_yes') }}</button>
+      <a class="btn secondary" href="{{ url_for('backup_page') }}">{{ _('backup.ask_sync_no') }}</a>
+    </div>
+  </form>
+</div>
+{% endif %}
+
+{% if index_sources %}
+<div class="card">
+  <h2>{{ _('backup.index_disk_h') }}</h2>
+  <p class="muted">{{ _('backup.index_disk_help') }}</p>
+  <form method="post" onsubmit="return confirm({{ _('backup.index_disk_confirm')|tojson }});">
+    <input type="hidden" name="section" value="index_from_disk">
+    {% for s in index_sources %}
+    <label class="row-check">
+      <input type="radio" name="index_source" value="{{ s }}" {% if loop.first %}checked{% endif %}>
+      {{ s|upper }}
+    </label>
+    {% endfor %}
+    <div class="actions">
+      <button class="btn secondary" type="submit">{{ _('backup.index_disk_btn') }}</button>
+    </div>
+  </form>
+</div>
+{% endif %}
+
+{% if reupload_sources %}
+<div class="card" id="reupload-card">
+  <h2>{{ _('backup.reupload_h') }}</h2>
+  <p class="muted">{{ _('backup.reupload_help') }}</p>
+  <p id="reupload-sync-hint" class="muted"></p>
+  <form method="post" onsubmit="return confirm({{ _('backup.reupload_confirm')|tojson }});">
+    <input type="hidden" name="section" value="reupload_archive">
+    {% for s in reupload_sources %}
+    <label class="row-check">
+      <input type="radio" name="reupload_source" value="{{ s.name }}" {% if loop.first %}checked{% endif %}>
+      <span data-reupload-label="{{ s.name }}">{{ s.name|upper }} · {{ _('backup.reupload_count', n=s.count) }}</span>
+    </label>
+    {% endfor %}
+    <div class="actions">
+      <button class="btn" type="submit">{{ _('backup.reupload_btn') }}</button>
+    </div>
+  </form>
+</div>
+{% endif %}
+
 <div class="card">
   <h2>{{ _('backup.export_h') }}</h2>
   <p class="muted">{{ _('backup.export_help') }}</p>
@@ -78,4 +234,122 @@
   </ul>
 </div>
 {% endif %}
+{% endblock %}
+
+{% block scripts %}
+<script>
+(function () {
+  function t(k, p) {
+    return (window.WebsdrI18n && WebsdrI18n.t) ? WebsdrI18n.t(k, p) : k;
+  }
+  var line = document.getElementById('sync-progress-line');
+  var form = document.getElementById('archive-sync-form');
+  var btnNu = document.getElementById('btn-sync-nas-usb');
+  var btnUn = document.getElementById('btn-sync-usb-nas');
+  var hint = document.getElementById('reupload-sync-hint');
+  var statusUrl = {{ url_for('backup_sync_status')|tojson }};
+  var timer = null;
+
+  function setButtons(disabled) {
+    if (btnNu) btnNu.disabled = !!disabled;
+    if (btnUn) btnUn.disabled = !!disabled;
+  }
+
+  function applyStatus(d) {
+    if (!d) return;
+    var running = !!(d.running || d.pending);
+    setButtons(running);
+    if (line) {
+      line.textContent = d.message || t('backup.sync_idle');
+      line.className = d.in_sync ? 'flash ok' : (running ? 'flash ok' : 'muted');
+    }
+    var counts = d.archive_counts || {};
+    Object.keys(counts).forEach(function (name) {
+      var el = document.querySelector('[data-reupload-label="' + name + '"]');
+      if (el) {
+        el.textContent = name.toUpperCase() + ' · ' + t('backup.reupload_count', { n: counts[name] });
+      }
+    });
+    if (hint) {
+      if (d.in_sync) {
+        hint.textContent = t('backup.archives_in_sync');
+        hint.className = 'flash ok';
+      } else if (typeof d.archive_diff === 'number' && d.archive_diff > 0) {
+        hint.textContent = t('backup.archives_diff', { n: d.archive_diff });
+        hint.className = 'muted';
+      } else {
+        hint.textContent = '';
+        hint.className = 'muted';
+      }
+    }
+    if (running) startPoll();
+    else stopPoll();
+  }
+
+  function poll() {
+    fetch(statusUrl, {
+      headers: { 'Accept': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
+      credentials: 'same-origin',
+      cache: 'no-store'
+    })
+      .then(function (r) { return r.ok ? r.json() : null; })
+      .then(applyStatus)
+      .catch(function () {});
+  }
+
+  function startPoll() {
+    if (timer) return;
+    timer = setInterval(poll, 2000);
+  }
+  function stopPoll() {
+    if (!timer) return;
+    clearInterval(timer);
+    timer = null;
+  }
+
+  if (form) {
+    form.addEventListener('submit', function (ev) {
+      ev.preventDefault();
+      var submitter = ev.submitter;
+      var dir = submitter && submitter.name === 'direction' ? submitter.value : '';
+      if (!dir) return;
+      var fd = new FormData(form);
+      fd.set('direction', dir);
+      setButtons(true);
+      if (line) {
+        line.textContent = t('backup.sync_starting');
+        line.className = 'flash ok';
+      }
+      fetch(form.action || window.location.href, {
+        method: 'POST',
+        body: fd,
+        headers: { 'Accept': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
+        credentials: 'same-origin',
+        cache: 'no-store'
+      })
+        .then(function (r) { return r.json(); })
+        .then(function (d) {
+          if (d && d.message && line) line.textContent = d.message;
+          if (d && d.progress) applyStatus(Object.assign({ ok: true }, d.progress, {
+            message: d.message || (d.progress && d.progress.message),
+            running: true,
+            pending: true
+          }));
+          startPoll();
+          poll();
+        })
+        .catch(function () {
+          setButtons(false);
+          if (line) {
+            line.textContent = t('backup.sync_bad_dir');
+            line.className = 'flash err';
+          }
+        });
+    });
+  }
+
+  // Initial: einmal Status holen, bei laufendem Sync pollen – nie die Seite neu laden
+  poll();
+})();
+</script>
 {% endblock %}

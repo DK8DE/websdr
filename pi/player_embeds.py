@@ -12,7 +12,7 @@ from typing import Any, Optional
 from runtime_home import HOME
 
 EMBED_NAME_RE = re.compile(r"^[A-Z0-9][A-Z0-9_-]*\.html$")
-ASSET_V = "38"
+ASSET_V = "40"
 
 EMBED_HTML = """\
 <!DOCTYPE html>

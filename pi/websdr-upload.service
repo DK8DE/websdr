@@ -14,8 +14,11 @@ Environment=PYTHONUNBUFFERED=1
 ExecStart=/home/__WEBSDR_USER__/websdr/venv/bin/python -u /home/__WEBSDR_USER__/websdr/bin/ftp_upload.py
 Restart=always
 RestartSec=30
-# Empfang hat Vorrang
-Nice=10
+# Empfang und Config-UI haben Vorrang
+Nice=15
+CPUWeight=50
+IOSchedulingClass=best-effort
+IOSchedulingPriority=6
 
 StandardOutput=journal
 StandardError=journal

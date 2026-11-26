@@ -33,13 +33,19 @@ DEFAULT_STORAGE: dict[str, Any] = {
         "min_free_gb": 10.0,
         "target_free_gb": 20.0,
         "cleanup_enabled": True,
+        "retention_days": 0,  # 0 = unendlich
     },
     "nas": {
         "enabled": False,
         "mount_point": "/mnt/websdr-nas",
         "subdir": "websdr",
+        "retention_days": 0,  # 0 = unendlich
     },
     "ignore_nas_if_ftp_ok": False,
+    # Ziel-Backups (USB/NAS): Passwörter mit aufnehmen (Standard an)
+    "backup_include_secrets": True,
+    # Nutzer hat manuellen Config-Export bestätigt (nur-FTP-Hinweis)
+    "backup_manual_export_acked": False,
 }
 
 
@@ -56,6 +62,16 @@ def get_storage(raw: dict[str, Any]) -> dict[str, Any]:
             out[key].update(src[key])
             out[key]["enabled"] = bool(out[key].get("enabled", False))
     out["ignore_nas_if_ftp_ok"] = bool(src.get("ignore_nas_if_ftp_ok", False))
+    if "backup_include_secrets" in src:
+        out["backup_include_secrets"] = bool(src.get("backup_include_secrets"))
+    else:
+        out["backup_include_secrets"] = True
+    out["backup_manual_export_acked"] = bool(src.get("backup_manual_export_acked", False))
+    for key in ("usb", "nas"):
+        try:
+            out[key]["retention_days"] = max(0, int(float((out[key] or {}).get("retention_days") or 0)))
+        except (TypeError, ValueError):
+            out[key]["retention_days"] = 0
     # Abwärtskompatibel: altes upload.enabled
     up = raw.get("upload") if isinstance(raw.get("upload"), dict) else {}
     if "ftp" not in (src or {}) and "enabled" in up:

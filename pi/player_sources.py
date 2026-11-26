@@ -3,15 +3,17 @@
 """
 Quellen für den lokalen Player (AP5).
 
-Priorität Medien & Index-Duplikate: USB → NAS → lokal (SD) → öffentliches HTTPS.
-Player-Schalter unabhängig von storage.*.enabled – lesende Mounts werden genutzt,
-sobald der Mount-Punkt ein echtes Fremd-Dateisystem ist.
+Speicherziele nach Config-Haken (storage.usb/nas.enabled), nicht nach Mount-Zufall.
+Priorität unter den angehakten: USB → sonst NAS.
+Online (HTTPS) nur, wenn weder USB noch NAS angehakt sind.
 """
 
 from __future__ import annotations
 
 import json
 import re
+import threading
+import time
 import urllib.error
 import urllib.request
 from copy import deepcopy
@@ -21,6 +23,34 @@ from typing import Any, Optional
 from json_index import _recording_entry, remote_recording_dir
 from storage_fs import is_mount_usable, target_root
 from storage_targets import get_storage
+
+# Kurzer Cache: lokaler Player pollt oft – USB/NAS-Scans sonst CPU-Killer
+_MERGE_LOCK = threading.Lock()
+_MERGE_CACHE: dict[str, tuple[float, Any]] = {}
+_MERGE_TTL_S = 8.0
+
+
+def _cache_get(key: str) -> Optional[Any]:
+    with _MERGE_LOCK:
+        hit = _MERGE_CACHE.get(key)
+        if not hit:
+            return None
+        ts, val = hit
+        if time.monotonic() - ts > _MERGE_TTL_S:
+            _MERGE_CACHE.pop(key, None)
+            return None
+        return val
+
+
+def _cache_set(key: str, val: Any) -> Any:
+    with _MERGE_LOCK:
+        _MERGE_CACHE[key] = (time.monotonic(), val)
+        if len(_MERGE_CACHE) > 256:
+            # grob älteste Hälfte verwerfen
+            items = sorted(_MERGE_CACHE.items(), key=lambda kv: kv[1][0])
+            for k, _ in items[: len(items) // 2]:
+                _MERGE_CACHE.pop(k, None)
+    return val
 
 DEFAULT_PLAYER: dict[str, Any] = {
     "enabled": False,
@@ -41,6 +71,8 @@ DEFAULT_PLAYER: dict[str, Any] = {
     "bg_transparent": False,
     "colors": {"dark": {}, "light": {}},
     "logo_v": 0,
+    "day_restore_enabled": False,
+    "day_restore_token": "",
 }
 
 HOUR_RE = re.compile(r"^\d{2}$")
@@ -91,6 +123,8 @@ def get_player_cfg(raw: dict[str, Any]) -> dict[str, Any]:
         out["logo_v"] = max(0, int(src.get("logo_v") or 0))
     except (TypeError, ValueError):
         out["logo_v"] = 0
+    out["day_restore_enabled"] = bool(src.get("day_restore_enabled"))
+    out["day_restore_token"] = str(src.get("day_restore_token") or "")
     return out
 
 
@@ -112,11 +146,17 @@ def _fetch_https_json(base: str, rel: str, timeout: float) -> Optional[Any]:
         return None
 
 
+def disk_targets_enabled(raw: dict[str, Any]) -> list[str]:
+    """Anhgehakte Platten-Ziele in Priorität: usb, nas."""
+    storage = get_storage(raw)
+    return [k for k in ("usb", "nas") if bool((storage.get(k) or {}).get("enabled"))]
+
+
 def fs_roots(raw: dict[str, Any]) -> list[tuple[str, Path]]:
-    """Lesbare Zielwurzeln in Prioritätsreihenfolge (usb, nas) – unabhängig vom enabled-Flag."""
+    """Lesbare Wurzeln nur für angehakte Ziele (usb vor nas), die gemountet sind."""
     storage = get_storage(raw)
     out: list[tuple[str, Path]] = []
-    for key in ("usb", "nas"):
+    for key in disk_targets_enabled(raw):
         cfg = storage.get(key) or {}
         mp = Path(str(cfg.get("mount_point") or ""))
         if not mp.as_posix() or mp.as_posix() == ".":
@@ -127,6 +167,20 @@ def fs_roots(raw: dict[str, Any]) -> list[tuple[str, Path]]:
             continue
         out.append((key, target_root(mp, str(cfg.get("subdir") or ""))))
     return out
+
+
+def preferred_fs_root(raw: dict[str, Any]) -> Optional[tuple[str, Path]]:
+    """
+    Eine Platte: erstes angehaktes Ziel das gemountet ist (USB vor NAS).
+    Ist USB angehakt aber nicht gemountet und NAS angehakt → NAS.
+    """
+    roots = fs_roots(raw)
+    return roots[0] if roots else None
+
+
+def allow_https_fallback(raw: dict[str, Any]) -> bool:
+    """Online nur wenn weder USB noch NAS als Speicherziel angehakt sind."""
+    return not disk_targets_enabled(raw)
 
 
 def local_index_dir(cfg) -> Path:
@@ -259,25 +313,38 @@ def _scan_days_from_rec(root: Path, relay_id: str) -> Optional[dict[str, Any]]:
 
 
 def merge_days(raw: dict[str, Any], cfg, relay_id: str) -> dict[str, Any]:
-    """days.json mergen: USB → NAS → lokal → HTTPS."""
-    player = get_player_cfg(raw)
+    """days.json: angehaktes USB sonst NAS; HTTPS nur ohne beide Haken."""
+    ck = f"days:{relay_id}"
+    cached = _cache_get(ck)
+    if cached is not None:
+        return cached
+
     index_dir = local_index_dir(cfg)
     buckets: list[Optional[dict[str, Any]]] = []
+    player = get_player_cfg(raw)
 
-    for _name, root in fs_roots(raw):
-        d = _load_days_from_data(root / "data", relay_id)
-        if d is None:
-            d = _scan_days_from_rec(root, relay_id)
-        buckets.append(d)
+    # Schnellweg: lokaler Index reicht für die Config-UI meist – kein NAS-Walk
+    local = _load_days_from_data(index_dir, relay_id)
+    if isinstance(local, dict) and (local.get("days") or []):
+        buckets.append(local)
+    else:
+        pref = preferred_fs_root(raw)
+        if pref is not None:
+            _name, root = pref
+            d = _load_days_from_data(root / "data", relay_id)
+            if d is None:
+                d = _scan_days_from_rec(root, relay_id)
+            buckets.append(d)
+        buckets.append(local)
 
-    buckets.append(_load_days_from_data(index_dir, relay_id))
-    buckets.append(
-        _fetch_https_json(
-            player["public_https_base"],
-            f"data/{relay_id}/days.json",
-            player["https_timeout_s"],
+    if allow_https_fallback(raw):
+        buckets.append(
+            _fetch_https_json(
+                player["public_https_base"],
+                f"data/{relay_id}/days.json",
+                player["https_timeout_s"],
+            )
         )
-    )
 
     day_set: set[str] = set()
     hours: dict[str, set[str]] = {}
@@ -301,43 +368,56 @@ def merge_days(raw: dict[str, Any], cfg, relay_id: str) -> dict[str, Any]:
                         hours[d].add(h)
 
     day_list = sorted(day_set)
-    return {
+    out = {
         "relay_id": relay_id,
         "days": day_list,
         "hours": {d: sorted(hours.get(d, set())) for d in day_list},
     }
+    return _cache_set(ck, out)
 
 
 def merge_hour(raw: dict[str, Any], cfg, relay_id: str, day: str, hour: str) -> dict[str, Any]:
-    """Stunden-JSON mergen; Duplikate per id, Priorität USB→NAS→lokal→HTTPS."""
-    player = get_player_cfg(raw)
-    index_dir = local_index_dir(cfg)
+    """Stunden-JSON: angehaktes USB sonst NAS; HTTPS nur ohne beide Haken."""
     hour = f"{int(hour):02d}" if str(hour).isdigit() else str(hour)
+    ck = f"hour:{relay_id}:{day}:{hour}"
+    cached = _cache_get(ck)
+    if cached is not None:
+        return cached
 
-    # Reihenfolge: niedrigste Priorität zuerst, höhere überschreiben
-    layers: list[list[dict[str, Any]]] = []
+    index_dir = local_index_dir(cfg)
+    player = get_player_cfg(raw)
 
-    https = _fetch_https_json(
-        player["public_https_base"],
-        f"data/{relay_id}/{day}/{hour}.json",
-        player["https_timeout_s"],
-    )
-    if isinstance(https, dict):
-        layers.append(list(https.get("recordings") or []))
-
+    # Schnellweg: lokaler Index – kein USB/NAS-Walk, kein resolve_media pro Datei
     local = _load_hour_from_data(index_dir, relay_id, day, hour)
-    if isinstance(local, dict):
-        layers.append(list(local.get("recordings") or []))
+    if isinstance(local, dict) and (local.get("recordings") or []):
+        out = {
+            "relay_id": relay_id,
+            "day": day,
+            "hour": hour,
+            "recordings": list(local.get("recordings") or []),
+        }
+        return _cache_set(ck, out)
 
-    # fs_roots = [usb, nas] → reversed: nas zuerst, usb überschreibt
-    for _name, root in reversed(fs_roots(raw)):
-        data = _load_hour_from_data(root / "data", relay_id, day, hour)
-        recs = list(data.get("recordings") or []) if isinstance(data, dict) else []
-        scanned = _scan_rec_hour(root, relay_id, day, hour)
-        merged_src = _merge_recordings(
-            recs, scanned, relay_id=relay_id, day=day, prefer_secondary=False
+    # Fallback: Platte / HTTPS mergen
+    layers: list[list[dict[str, Any]]] = []
+    pref = preferred_fs_root(raw)
+
+    if allow_https_fallback(raw):
+        https = _fetch_https_json(
+            player["public_https_base"],
+            f"data/{relay_id}/{day}/{hour}.json",
+            player["https_timeout_s"],
         )
-        layers.append(merged_src)
+        if isinstance(https, dict):
+            layers.append(list(https.get("recordings") or []))
+
+    if pref is not None:
+        _name, root = pref
+        data = _load_hour_from_data(root / "data", relay_id, day, hour)
+        if isinstance(data, dict):
+            layers.append(list(data.get("recordings") or []))
+        else:
+            layers.append(_scan_rec_hour(root, relay_id, day, hour))
 
     recordings: list[dict[str, Any]] = []
     for layer in layers:
@@ -345,14 +425,24 @@ def merge_hour(raw: dict[str, Any], cfg, relay_id: str, day: str, hour: str) -> 
             recordings, layer, relay_id=relay_id, day=day, prefer_secondary=True
         )
 
-    return {
+    playable: list[dict[str, Any]] = []
+    for e in recordings:
+        fn = Path(str(e.get("mp3") or e.get("filename") or "")).name
+        if not fn:
+            continue
+        loc, https_url = resolve_media(raw, cfg, relay_id, day, fn)
+        if loc is not None or https_url:
+            playable.append(e)
+
+    out = {
         "relay_id": relay_id,
         "day": day,
         "hour": hour,
-        "count": len(recordings),
-        "total_duration_s": round(sum(float(e.get("duration_s") or 0) for e in recordings), 3),
-        "recordings": recordings,
+        "count": len(playable),
+        "total_duration_s": round(sum(float(e.get("duration_s") or 0) for e in playable), 3),
+        "recordings": playable,
     }
+    return _cache_set(ck, out)
 
 
 def _config_relay_meta(cfg) -> dict[str, dict[str, Any]]:
@@ -392,7 +482,9 @@ def merge_relays(raw: dict[str, Any], cfg) -> dict[str, Any]:
         if isinstance(r, dict) and r.get("id"):
             by_id[str(r["id"])] = dict(r)
 
-    for _name, root in fs_roots(raw):
+    pref = preferred_fs_root(raw)
+    if pref is not None:
+        _name, root = pref
         remote = _read_json(root / "data" / "relays.json")
         if isinstance(remote, dict):
             for r in remote.get("relays") or []:
@@ -425,13 +517,15 @@ def resolve_media(
 ) -> tuple[Optional[Path], Optional[str]]:
     """
     Datei finden: (lokaler Pfad, None) oder (None, https_url).
-    Priorität: USB → NAS → lokale recordings → HTTPS.
+    Angehaktes USB → sonst NAS → SD; HTTPS nur wenn weder USB noch NAS angehakt.
     """
     filename = Path(filename).name
     if not filename or ".." in filename:
         return None, None
 
-    for _name, root in fs_roots(raw):
+    pref = preferred_fs_root(raw)
+    if pref is not None:
+        _name, root = pref
         p = root / "rec" / relay_id / day / filename
         if p.is_file():
             return p, None
@@ -440,7 +534,10 @@ def resolve_media(
     if local.is_file():
         return local, None
 
-    # Meta auf SD kann waveform/mp3 flat halten, auch wenn Tag-Pfad erwartet wird
+    if not allow_https_fallback(raw):
+        # USB und/oder NAS angehakt → kein Online, auch wenn Mount fehlt
+        return None, None
+
     player = get_player_cfg(raw)
     base = player["public_https_base"]
     if base:

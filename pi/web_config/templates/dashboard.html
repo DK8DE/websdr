@@ -272,7 +272,7 @@
   /* —— Dashboard AJAX (light 5s / heavy 30s; Hintergrund drosseln) —— */
   const root = document.getElementById('dash-root');
   const apiBase = root ? root.dataset.api : '';
-  let lightEvery = 5000, heavyEvery = 30000;
+  let lightEvery = 8000, heavyEvery = 45000;
   let lastHeavy = 0;
 
   function setText(sel, val) {
@@ -434,26 +434,40 @@
 
   async function tickDash() {
     if (!apiBase || document.hidden) return;
+    if (tickDash._busy) return;
     const now = Date.now();
+    if (now - (tickDash._lastAt || 0) < lightEvery) return;
     // Live-Audio teilt sich oft den Main-Thread → DOM-Polling drosseln
     if (typeof players !== 'undefined' && players.size > 0) {
       if (now - (tickDash._liveAt || 0) < 20000) return;
       tickDash._liveAt = now;
     }
     const heavy = (now - lastHeavy) >= heavyEvery;
+    tickDash._busy = true;
+    tickDash._lastAt = now;
     try {
       const r = await fetch(apiBase + (heavy ? '?heavy=1' : '?heavy=0'), { cache: 'no-store' });
       if (!r.ok) return;
       const d = await r.json();
       if (heavy) lastHeavy = now;
       applyDash(d);
-    } catch (_) {}
+      // Unter hoher Last seltener pollen
+      const load = Number(d && d.system && d.system.load1);
+      if (Number.isFinite(load) && load >= 2.5) {
+        lightEvery = Math.max(lightEvery, 15000);
+        heavyEvery = Math.max(heavyEvery, 90000);
+      }
+    } catch (_) {
+      lightEvery = Math.min(30000, lightEvery + 2000);
+    } finally {
+      tickDash._busy = false;
+    }
   }
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) { lightEvery = 30000; heavyEvery = 120000; }
-    else { lightEvery = 5000; heavyEvery = 30000; tickDash(); }
+    else { lightEvery = 8000; heavyEvery = 45000; tickDash(); }
   });
-  setInterval(tickDash, 5000);
+  setInterval(tickDash, 2000);
   setTimeout(tickDash, 2000);
 
   const statusUrl = {{ url_for('live_status')|tojson }};

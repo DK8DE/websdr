@@ -49,8 +49,8 @@ def float_to_pcm16(audio: np.ndarray, scale: float) -> bytes:
     """Float-Demod → int16 mit Soft-Knee (wie Mp3Recorder)."""
     if audio.size == 0:
         return b""
-    y = audio.astype(np.float64) * float(scale)
-    lim = 28000.0
+    y = audio.astype(np.float32, copy=False) * np.float32(scale)
+    lim = np.float32(28000.0)
     y = lim * np.tanh(y / lim)
     return np.clip(y, -32767, 32767).astype(np.int16).tobytes()
 

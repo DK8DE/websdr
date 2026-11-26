@@ -111,6 +111,12 @@
       {{ _('storage.player_calendar_open') }}
     </label>
     <label class="row-check">
+      <input type="checkbox" name="player_day_restore" value="1" {% if player.day_restore_enabled %}checked{% endif %}>
+      {{ _('storage.player_day_restore') }}
+    </label>
+    <p class="muted">{{ _('storage.player_day_restore_help') }}</p>
+    <p class="muted">{{ _('storage.player_day_restore_https') }}</p>
+    <label class="row-check">
       <input type="checkbox" name="player_bg_transparent" value="1" {% if player.bg_transparent %}checked{% endif %}>
       {{ _('storage.player_bg_transparent') }}
     </label>

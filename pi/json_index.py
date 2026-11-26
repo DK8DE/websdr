@@ -17,7 +17,7 @@ from __future__ import annotations
 import json
 import re
 from collections import defaultdict
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Optional
 
@@ -225,18 +225,30 @@ def build_index(cfg: Optional[AppConfig] = None, index_dir: Optional[Path] = Non
     except Exception:
         pass
 
-    # Tage ohne Aufnahmen mehr (Aufbewahrung abgelaufen) aus dem Index entfernen
+    # Tage ohne Aufnahmen mehr (Aufbewahrung abgelaufen) aus dem Index entfernen.
+    # Ausnahme: Tage im FTP-Fenster (remote_days) – die können nur auf USB/NAS
+    # liegen und werden danach per enrich_index_from_archive_window nachgezogen.
+    try:
+        remote_days = int((cfg.raw.get("retention") or {}).get("remote_days", 60))
+    except (TypeError, ValueError):
+        remote_days = 60
+    cutoff = (datetime.now(timezone.utc) - timedelta(days=max(0, remote_days))).strftime(
+        "%Y-%m-%d"
+    )
     for relay_dir in [p for p in index_dir.iterdir() if p.is_dir()]:
         keep = tree.get(relay_dir.name, {})
         for p in list(relay_dir.iterdir()):
             day = p.name[:10]
-            if re.fullmatch(r"\d{4}-\d{2}-\d{2}", day) and day not in keep:
-                if p.is_dir():
-                    for f in p.iterdir():
-                        f.unlink()
-                    p.rmdir()
-                else:
-                    p.unlink()
+            if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", day) or day in keep:
+                continue
+            if day >= cutoff:
+                continue  # Fenster-Tage behalten (Archiv-Index)
+            if p.is_dir():
+                for f in p.iterdir():
+                    f.unlink()
+                p.rmdir()
+            else:
+                p.unlink()
 
     # Pro Relais schreiben
     for relay_id, days in tree.items():

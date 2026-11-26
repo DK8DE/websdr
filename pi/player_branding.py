@@ -228,6 +228,10 @@ def branding_from_player(player: dict[str, Any], raw: Optional[dict[str, Any]] =
         "publish_embeds": bool(player.get("publish_embeds", True)),
         "bg_transparent": bool(player.get("bg_transparent")),
         "colors": normalize_colors(player.get("colors")),
+        "day_restore_enabled": bool(player.get("day_restore_enabled")),
+        "day_restore_token": str(player.get("day_restore_token") or "")
+        if bool(player.get("day_restore_enabled"))
+        else "",
     }
 
 

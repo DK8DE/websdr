@@ -154,13 +154,12 @@ class FftChannelizer:
             self._dphi.append(-2.0 * np.pi * resid * self.decim / self.fs)
             self._phase.append(0.0)
 
-        # scipy.fft rechnet complex64 in einfacher Genauigkeit und mehrkernig –
-        # auf dem Pi 2 etwa dreimal schneller als numpy.fft
+        # scipy.fft: complex64, begrenzt auf 2 Worker – lässt Kerne für Upload/Web frei
         try:
             import scipy.fft as _fft
 
-            self._fft = lambda a: _fft.fft(a, axis=1, workers=-1)
-            self._ifft = lambda a: _fft.ifft(a, axis=1)
+            self._fft = lambda a: _fft.fft(a, axis=1, workers=2)
+            self._ifft = lambda a: _fft.ifft(a, axis=1, workers=2)
         except ImportError:
             self._fft = lambda a: np.fft.fft(a, axis=1)
             self._ifft = lambda a: np.fft.ifft(a, axis=1)

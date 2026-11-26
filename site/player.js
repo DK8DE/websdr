@@ -143,6 +143,8 @@ class RelayPlayer {
     this.hourStarts = [];         // belegte Stunden (UTC ms), sortiert
     this.hourSet = new Set();
     this.localDays = new Set();   // Ortszeit-Tage mit Aufnahmen (für den Kalender)
+    this.archiveDays = new Set(); // nur Archiv (rot)
+    this.restoredDays = new Set(); // temporär wiederhergestellt (grün)
     this.hourCache = new Map();   // Stunde → { at, promise, recs }
     this.wfCache = new Map();     // Aufnahme-id → Waveform | "loading" | "error"
 
@@ -290,8 +292,122 @@ class RelayPlayer {
     this.hourSet = new Set(hs);
     // Ortszeit-Offsets sind ganze Stunden → jede UTC-Stunde liegt in genau einem Ortstag
     this.localDays = new Set(hs.map(dayKey));
+    await this.loadArchiveMeta();
     this.renderCalendar();
     this.dirty = true;
+  }
+
+  async loadArchiveMeta() {
+    const brand = (typeof window !== "undefined" && window.WEBSDR_BRANDING) || {};
+    if (!brand.day_restore_enabled) {
+      this.archiveDays = new Set();
+      this.restoredDays = new Set();
+      return;
+    }
+    const [arch, rest] = await Promise.all([
+      fetchJson("data/archive_days.json", { bust: true }),
+      fetchJson("data/restores.json", { bust: true }),
+    ]);
+    const ad = new Set();
+    const days = arch && arch.days && arch.days[this.id];
+    if (Array.isArray(days)) days.forEach((d) => ad.add(String(d)));
+    const rd = new Set();
+    const now = new Date().toISOString();
+    for (const e of (rest && rest.restores) || []) {
+      if (!e || e.relay !== this.id) continue;
+      if (String(e.expires_at || "") > now) rd.add(String(e.day));
+    }
+    for (const d of this.localDays) ad.delete(d);
+    for (const d of rd) ad.delete(d);
+    this.archiveDays = ad;
+    this.restoredDays = rd;
+  }
+
+  ensureRestoreOverlay() {
+    if (this._restoreOverlay) return this._restoreOverlay;
+    const host = this.root.closest(".relay-group") || this.root;
+    const overlay = document.createElement("div");
+    overlay.className = "restore-overlay";
+    overlay.hidden = true;
+    overlay.innerHTML =
+      '<div class="restore-dialog" role="dialog" aria-modal="true">' +
+      '<p class="restore-msg"></p>' +
+      '<div class="restore-actions">' +
+      '<button type="button" class="btn restore-no"></button>' +
+      '<button type="button" class="btn restore-yes"></button>' +
+      "</div></div>";
+    host.appendChild(overlay);
+    this._restoreOverlay = overlay;
+    this._restoreHost = host;
+    return overlay;
+  }
+
+  confirmRestoreDay(day) {
+    const overlay = this.ensureRestoreOverlay();
+    const msg = overlay.querySelector(".restore-msg");
+    const btnYes = overlay.querySelector(".restore-yes");
+    const btnNo = overlay.querySelector(".restore-no");
+    msg.textContent = t("player.restore_confirm");
+    btnYes.textContent = t("common.yes");
+    btnNo.textContent = t("common.no");
+    overlay.hidden = false;
+    if (this._restoreHost) this._restoreHost.classList.add("restore-open");
+
+    return new Promise((resolve) => {
+      const close = (ok) => {
+        overlay.hidden = true;
+        if (this._restoreHost) this._restoreHost.classList.remove("restore-open");
+        btnYes.removeEventListener("click", onYes);
+        btnNo.removeEventListener("click", onNo);
+        overlay.removeEventListener("click", onBg);
+        document.removeEventListener("keydown", onKey);
+        resolve(ok);
+      };
+      const onYes = () => close(true);
+      const onNo = () => close(false);
+      const onBg = (e) => {
+        if (e.target === overlay) close(false);
+      };
+      const onKey = (e) => {
+        if (e.key === "Escape") close(false);
+        if (e.key === "Enter") close(true);
+      };
+      btnYes.addEventListener("click", onYes);
+      btnNo.addEventListener("click", onNo);
+      overlay.addEventListener("click", onBg);
+      document.addEventListener("keydown", onKey);
+      btnYes.focus();
+    });
+  }
+
+  async requestDayRestore(day) {
+    const brand = (typeof window !== "undefined" && window.WEBSDR_BRANDING) || {};
+    const token = brand.day_restore_token || "";
+    if (!brand.day_restore_enabled || !token) {
+      this.setInfo(t("player.restore_off"));
+      return;
+    }
+    if (!(await this.confirmRestoreDay(day))) return;
+    try {
+      const res = await fetch("restore.php", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ relay: this.id, day, token }),
+        cache: "no-store",
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.status === 429 || data.error === "limit") {
+        this.setInfo(t("player.restore_limit"));
+        return;
+      }
+      if (!res.ok || !data.ok) {
+        this.setInfo(t("player.restore_fail"));
+        return;
+      }
+      this.setInfo(t("player.restore_queued"));
+    } catch (_) {
+      this.setInfo(t("player.restore_fail"));
+    }
   }
 
   /** Aufnahmen einer UTC-Stunde (gecacht; laufende Stunden werden aufgefrischt). */
@@ -889,10 +1005,25 @@ class RelayPlayer {
       const b = document.createElement("button");
       b.type = "button";
       b.textContent = d;
-      if (this.localDays.has(key)) { b.classList.add("has"); b.title = t("player.has_recordings"); }
+      if (this.restoredDays.has(key)) {
+        b.classList.add("restored");
+        b.title = t("player.restored_day");
+      } else if (this.localDays.has(key)) {
+        b.classList.add("has");
+        b.title = t("player.has_recordings");
+      } else if (this.archiveDays.has(key)) {
+        b.classList.add("archive");
+        b.title = t("player.archive_day");
+      }
       if (key === today) b.classList.add("today");
       if (key === selKey) b.classList.add("sel");
-      b.addEventListener("click", () => this.selectDay(y, m, d));
+      b.addEventListener("click", () => {
+        if (this.archiveDays.has(key) && !this.localDays.has(key) && !this.restoredDays.has(key)) {
+          this.requestDayRestore(key);
+          return;
+        }
+        this.selectDay(y, m, d);
+      });
       grid.appendChild(b);
     }
     this.shownDay = selKey;

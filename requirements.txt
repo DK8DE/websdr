@@ -2,4 +2,5 @@
 pyrtlsdr==0.2.93
 Flask>=2.3,<4
 Werkzeug>=2.3,<4
+waitress>=2.1,<4
 numpy>=1.21

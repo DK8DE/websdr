@@ -76,6 +76,36 @@ def sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def file_sig(path: Path) -> str:
+    """Billiger Änderungs-Fingerprint (mtime+size) – kein Dateiinhalt lesen."""
+    st = path.stat()
+    return f"{st.st_mtime_ns}:{st.st_size}"
+
+
+def _tree_files(root: Path) -> list[Path]:
+    if not root.is_dir():
+        return []
+    return [p for p in root.rglob("*") if p.is_file() and not p.name.endswith(".tmp")]
+
+
+def tree_dirty(root: Path, known_sha: dict, known_sig: dict) -> bool:
+    """True wenn Dateien fehlen/neu/mtime-size anders als nach letztem Sync."""
+    files = _tree_files(root)
+    seen: set[str] = set()
+    for p in files:
+        rel = p.relative_to(root).as_posix()
+        seen.add(rel)
+        if rel not in known_sha:
+            return True
+        sig = file_sig(p)
+        if known_sig.get(rel) != sig:
+            return True
+    for rel in known_sha:
+        if rel not in seen:
+            return True
+    return False
+
+
 # ---------------------------------------------------------------- Zustand
 
 
@@ -87,9 +117,12 @@ def load_state() -> dict:
     st.setdefault("recordings", {})  # stem -> {day, relay, targets{...}}
     st.setdefault("index", {})  # rel -> sha
     st.setdefault("site", {})  # rel -> sha
+    st.setdefault("index_sig", {})  # rel -> mtime:size (Dirty-Check ohne SHA)
+    st.setdefault("site_sig", {})  # rel -> mtime:size
     st.setdefault("last_remote_cleanup", "")
     st.setdefault("ftp_purge", [])  # Kanal-IDs: nur online löschen (nicht USB/NAS)
     st.setdefault("site_resync", False)  # Player-Seite erzwingen (Installer/Updater)
+    st.setdefault("restore_meta_last_ts", 0.0)
     # Alte Einträge lazy beim Zugriff migrieren
     return st
 
@@ -141,6 +174,17 @@ def queue_site_resync(*, full: bool = False, reason: str = "") -> None:
     except Exception as exc:  # noqa: BLE001
         log(f"Site-Manifest: {exc}")
     log(f"Seiten-Sync vorgemerkt{(': ' + reason) if reason else ''}{' (vollständig)' if full else ''}")
+
+
+def queue_restore_meta_resync(*, force_cleanup: bool = False) -> None:
+    """archive_days.json / restores.json beim nächsten FTP-Lauf neu veröffentlichen."""
+    st = load_state()
+    st["restore_meta_resync"] = True
+    if force_cleanup:
+        # Cleanup heute erneut (z. B. nach Änderung remote_days)
+        st.pop("last_remote_cleanup", None)
+    save_state(st)
+    log("Restore-Meta (Archiv-Tage) zum Veröffentlichen vorgemerkt")
 
 
 def queue_ftp_purge(channel_ids: list[str]) -> list[str]:
@@ -659,8 +703,16 @@ def site_rel_allowed(rel: str, player: dict) -> bool:
     return True
 
 
-def sync_tree(rem: Remote, local_root: Path, remote_prefix: str, known: dict,
-              atomic: bool, ordered: bool = False, filter_fn=None) -> int:
+def sync_tree(
+    rem: Remote,
+    local_root: Path,
+    remote_prefix: str,
+    known: dict,
+    atomic: bool,
+    ordered: bool = False,
+    filter_fn=None,
+    known_sig: Optional[dict] = None,
+) -> int:
     """Lokalen Ordner spiegeln: geänderte Dateien hoch, entfernte löschen."""
     if not local_root.is_dir():
         return 0
@@ -674,15 +726,26 @@ def sync_tree(rem: Remote, local_root: Path, remote_prefix: str, known: dict,
     keys = sorted(local, key=_index_order) if ordered else sorted(local)
     n = 0
     for rel in keys:
-        h = sha256(local[rel])
-        if known.get(rel) == h:
+        path = local[rel]
+        sig = file_sig(path)
+        # Unverändert seit letztem Sync → SHA überspringen
+        if known_sig is not None and known_sig.get(rel) == sig and rel in known:
             continue
-        rem.put(local[rel], f"{remote_prefix}/{rel}" if remote_prefix else rel, atomic=atomic)
+        h = sha256(path)
+        if known.get(rel) == h:
+            if known_sig is not None:
+                known_sig[rel] = sig
+            continue
+        rem.put(path, f"{remote_prefix}/{rel}" if remote_prefix else rel, atomic=atomic)
         known[rel] = h
+        if known_sig is not None:
+            known_sig[rel] = sig
         n += 1
     for rel in [r for r in known if r not in local]:
         rem.delete(f"{remote_prefix}/{rel}" if remote_prefix else rel)
         del known[rel]
+        if known_sig is not None:
+            known_sig.pop(rel, None)
         n += 1
     return n
 
@@ -702,16 +765,36 @@ def purge_ftp_channels(rem: Remote, st: dict, channel_ids: list[str]) -> int:
     return n
 
 
+def _index_rel_day(rel: str) -> Optional[str]:
+    """relay/YYYY-MM-DD.json oder relay/YYYY-MM-DD/HH.json → Tag, sonst None."""
+    parts = rel.split("/")
+    if len(parts) < 2:
+        return None
+    day = parts[1][:-5] if parts[1].endswith(".json") and len(parts) == 2 else parts[1]
+    if len(day) == 10 and day[4] == "-" and day[7] == "-":
+        try:
+            datetime.strptime(day, "%Y-%m-%d")
+            return day
+        except ValueError:
+            return None
+    return None
+
+
 def sync_public_index(rem: Remote, index_dir: Path, st: dict, cfg: AppConfig) -> int:
     """
     Öffentlichen Index spiegeln: nur aktivierte Kanäle + gefiltertes relays.json.
     Deaktivierte Kanäle lokal (USB/NAS/SD) bleiben; online werden sie entfernt.
+    Tage außerhalb remote_days werden nicht hochgeladen (bleiben nur im Archiv).
     """
     if not index_dir.is_dir():
         return 0
     public = public_channel_ids(cfg)
     known = st.setdefault("index", {})
+    known_sig = st.setdefault("index_sig", {})
     n = 0
+    remote_days = int((cfg.raw.get("retention") or {}).get("remote_days", 60))
+    cutoff = (datetime.now(timezone.utc) - timedelta(days=max(0, remote_days))).strftime("%Y-%m-%d")
+    protected = _protected_restore_days()
 
     # Nur explizit vorgemerkte Kanäle online löschen (kein Auto-Scan von rec/,
     # der auf manchen FTP-Servern zu aggressive Löschungen auslösen kann).
@@ -726,6 +809,8 @@ def sync_public_index(rem: Remote, index_dir: Path, st: dict, cfg: AppConfig) ->
         for p in index_dir.rglob("*")
         if p.is_file() and not p.name.endswith(".tmp")
     }
+    # Meta für Kalender-Restore nicht über Kanal-Filter werfen
+    meta_names = {"archive_days.json", "restores.json"}
     # relays.json gefiltert (nur public)
     relays_src = local_files.get("relays.json")
     if relays_src and relays_src.is_file():
@@ -750,21 +835,50 @@ def sync_public_index(rem: Remote, index_dir: Path, st: dict, cfg: AppConfig) ->
         finally:
             tmp_path.unlink(missing_ok=True)
 
+    def _keep_rel(rel: str) -> bool:
+        if rel in meta_names or rel in ("relays.json", "station.json"):
+            return True
+        top = rel.split("/", 1)[0]
+        if top not in public:
+            return False
+        day = _index_rel_day(rel)
+        if day is None:
+            return True
+        if day >= cutoff:
+            return True
+        relay = top
+        return (relay, day) in protected
+
     keys = sorted(
-        (rel for rel in local_files if rel != "relays.json" and rel.split("/", 1)[0] in public),
+        (rel for rel in local_files if rel != "relays.json" and _keep_rel(rel)),
         key=_index_order,
     )
     public_set = set(keys) | ({"relays.json"} if "relays.json" in known or relays_src else set())
     for rel in keys:
-        h = sha256(local_files[rel])
-        if known.get(rel) == h:
+        path = local_files[rel]
+        if not path.is_file():
             continue
-        rem.put(local_files[rel], f"data/{rel}", atomic=True)
+        try:
+            sig = file_sig(path)
+            if known_sig.get(rel) == sig and rel in known:
+                continue
+            h = sha256(path)
+        except OSError:
+            continue
+        if known.get(rel) == h:
+            known_sig[rel] = sig
+            continue
+        try:
+            rem.put(path, f"data/{rel}", atomic=True)
+        except Exception:
+            continue
         known[rel] = h
+        known_sig[rel] = sig
         n += 1
     for rel in [r for r in list(known) if r not in public_set]:
         rem.delete(f"data/{rel}")
         del known[rel]
+        known_sig.pop(rel, None)
         n += 1
     return n
 
@@ -837,21 +951,89 @@ def cleanup_local(cfg: AppConfig, st: dict, local_days: int, remote_days: int) -
         log(f"WARNUNG: SD knapp – {free_gb:.1f} GB frei (Warnung < {sd_cfg['warn_gb']:.1f} GB)")
 
 
-def cleanup_remote(rem: Remote, st: dict, remote_days: int, max_files: int = 50_000) -> None:
-    """Einmal täglich: alte Tage und ggf. Überschuss nach max. Dateianzahl löschen."""
+def _protected_restore_days() -> set[tuple[str, str]]:
+    """Aktive Tages-Restores (relay, day) die Cleanup nicht löschen darf."""
+    try:
+        from day_restore import active_restores_payload
+
+        payload = active_restores_payload()
+        out: set[tuple[str, str]] = set()
+        for e in payload.get("restores") or []:
+            if isinstance(e, dict) and e.get("relay") and e.get("day"):
+                out.add((str(e["relay"]), str(e["day"])))
+        return out
+    except Exception:
+        return set()
+
+
+def _drop_index_day(st: dict, rem: Optional[Remote], relay: str, day: str) -> None:
+    """Tages-Index auf FTP und in upload_state entfernen (rec/ separat)."""
+    known = st.setdefault("index", {})
+    for key in list(known):
+        if key == f"{relay}/{day}.json" or key.startswith(f"{relay}/{day}/"):
+            if rem is not None:
+                try:
+                    rem.delete(f"data/{key}")
+                except Exception:
+                    pass
+            del known[key]
+    if rem is not None:
+        try:
+            rem.delete(f"data/{relay}/{day}.json")
+        except Exception:
+            pass
+        try:
+            rem.remove_tree(f"data/{relay}/{day}")
+        except Exception:
+            pass
+
+
+def cleanup_remote(
+    rem: Remote,
+    st: dict,
+    remote_days: int,
+    max_files: int = 50_000,
+    *,
+    force: bool = False,
+) -> None:
+    """Alte Tage und ggf. Überschuss nach max. Dateianzahl löschen (standard: 1×/Tag)."""
     today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
-    if st.get("last_remote_cleanup") == today:
+    if not force and st.get("last_remote_cleanup") == today:
         return
-    cutoff = (datetime.now(timezone.utc) - timedelta(days=remote_days)).strftime("%Y-%m-%d")
+    cutoff = (datetime.now(timezone.utc) - timedelta(days=max(0, int(remote_days)))).strftime(
+        "%Y-%m-%d"
+    )
+    protected = _protected_restore_days()
     for relay in rem.list_dirs("rec"):
         for day in rem.list_dirs(f"rec/{relay}"):
-            if day < cutoff:
+            if day < cutoff and (relay, day) not in protected:
                 rem.remove_tree(f"rec/{relay}/{day}")
+                _drop_index_day(st, rem, relay, day)
                 log(f"Server aufgeräumt (Alter): rec/{relay}/{day}")
+    # Verwaiste Index-Tage ohne rec/ (z. B. nach manueller Löschung / älterem Cleanup)
+    for relay in rem.list_dirs("data"):
+        if relay in ("archive_days.json", "restores.json", "relays.json", "station.json"):
+            continue
+        for name in rem.list_dirs(f"data/{relay}"):
+            # Stundenordner heißen YYYY-MM-DD
+            day = name
+            if len(day) == 10 and day < cutoff and (relay, day) not in protected:
+                _drop_index_day(st, rem, relay, day)
+                log(f"Server aufgeräumt (Index): data/{relay}/{day}")
+        # day.json-Dateien: list_dirs sieht Ordner; Dateien über known
+    known = st.setdefault("index", {})
+    for key in list(known):
+        parts = key.split("/")
+        if len(parts) >= 2 and parts[1].endswith(".json"):
+            day = parts[1][:-5]
+            relay = parts[0]
+            if len(day) == 10 and day < cutoff and (relay, day) not in protected:
+                _drop_index_day(st, rem, relay, day)
+                log(f"Server aufgeräumt (Index): data/{key}")
 
     # Max. Dateianzahl: älteste Tagesordner entfernen, bis unter Limit
     if max_files > 0:
-        counts: list[tuple[str, str, int]] = []
+        counts: list[tuple[str, str, int, str]] = []
         total = 0
         for relay in rem.list_dirs("rec"):
             for day in rem.list_dirs(f"rec/{relay}"):
@@ -864,19 +1046,404 @@ def cleanup_remote(rem: Remote, st: dict, remote_days: int, max_files: int = 50_
                     )
                 except Exception:
                     n = 0
-                counts.append((day, rel, n))
+                counts.append((day, rel, n, relay))
                 total += n
         counts.sort(key=lambda t: t[0])  # älteste Tage zuerst
         if total > max_files:
-            for day, rel, n in counts:
+            for day, rel, n, relay in counts:
                 if total <= max_files:
                     break
+                if (relay, day) in protected:
+                    continue
                 rem.remove_tree(rel)
                 total -= n
                 log(f"Server aufgeräumt (Anzahl): {rel} (−{n} MP3)")
 
     st["last_remote_cleanup"] = today
+    st["restore_meta_resync"] = True
     save_state(st)
+
+
+def queue_ftp_retention_window(cfg: AppConfig, st: dict, *, remote_days: int) -> int:
+    """Lokale Aufnahmen im remote_days-Fenster für FTP auf pending setzen."""
+    storage = get_storage(cfg.raw)
+    enabled = enabled_targets(storage)
+    if "ftp" not in enabled:
+        return 0
+    cutoff = (datetime.now(timezone.utc) - timedelta(days=max(1, remote_days))).strftime("%Y-%m-%d")
+    n = 0
+    for meta_path, meta in iter_recording_metas(cfg.recordings_dir):
+        day = recording_day(meta) or ""
+        if not day or day < cutoff:
+            continue
+        mp3 = cfg.recordings_dir / (meta.get("filename") or f"{meta_path.stem}.mp3")
+        if not mp3.is_file():
+            continue
+        stem = meta_path.stem
+        entry = st["recordings"].get(stem) or {"day": day, "relay": meta.get("relay_id") or ""}
+        entry = ensure_entry_targets(entry, enabled)
+        mark_target(entry, "ftp", status="pending", error="")
+        st["recordings"][stem] = entry
+        n += 1
+    if n:
+        save_state(st)
+    return n
+
+
+def enrich_index_from_archive_window(
+    cfg: AppConfig,
+    index_dir: Path,
+    *,
+    remote_days: int,
+) -> int:
+    """
+    Index-Tage im FTP-Fenster von USB/NAS in den lokalen Index nachziehen.
+
+    build_index kennt nur die SD – Tage nur auf der Platte (aber noch im
+    remote_days-Fenster) würden sonst online fehlen (Kalender nicht blau).
+    """
+    from player_sources import fs_roots
+
+    roots = fs_roots(cfg.raw)
+    if not roots or not index_dir:
+        return 0
+    cutoff = (datetime.now(timezone.utc) - timedelta(days=max(0, int(remote_days)))).strftime(
+        "%Y-%m-%d"
+    )
+    day_re = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+    n = 0
+    touched: set[str] = set()
+
+    def _copy_file(src: Path, dest: Path) -> bool:
+        nonlocal n
+        try:
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            if dest.is_file():
+                try:
+                    if src.stat().st_size == dest.stat().st_size and int(src.stat().st_mtime) <= int(
+                        dest.stat().st_mtime
+                    ) + 1:
+                        return False
+                except OSError:
+                    pass
+            tmp = dest.with_name(dest.name + ".tmp")
+            shutil.copy2(src, tmp)
+            tmp.replace(dest)
+            n += 1
+            return True
+        except OSError:
+            return False
+
+    for _name, root in roots:
+        data = root / "data"
+        if not data.is_dir():
+            continue
+        for relay_dir in data.iterdir():
+            if not relay_dir.is_dir():
+                continue
+            relay = relay_dir.name
+            for path in relay_dir.iterdir():
+                if path.is_file() and path.name.endswith(".json") and not path.name.endswith(".tmp"):
+                    day = path.name[:-5]
+                    if not day_re.match(day) or day < cutoff:
+                        continue
+                    if _copy_file(path, index_dir / relay / path.name):
+                        touched.add(relay)
+                elif path.is_dir() and day_re.match(path.name) and path.name >= cutoff:
+                    for hour in path.glob("*.json"):
+                        if hour.name.endswith(".tmp"):
+                            continue
+                        if _copy_file(hour, index_dir / relay / path.name / hour.name):
+                            touched.add(relay)
+
+    # days.json je Relais aus vorhandenen Tagesdateien neu schreiben
+    for relay_dir in index_dir.iterdir():
+        if not relay_dir.is_dir():
+            continue
+        relay = relay_dir.name
+        day_set: set[str] = set()
+        hours: dict[str, list[str]] = {}
+        for p in relay_dir.iterdir():
+            if p.is_file() and p.name.endswith(".json") and day_re.match(p.name[:-5]):
+                day = p.name[:-5]
+                if day < cutoff:
+                    continue
+                day_set.add(day)
+                try:
+                    payload = json.loads(p.read_text(encoding="utf-8"))
+                    hs = payload.get("hours") or {}
+                    if isinstance(hs, dict):
+                        hours[day] = sorted(str(h) for h in hs.keys())
+                except (OSError, json.JSONDecodeError):
+                    hours.setdefault(day, [])
+            elif p.is_dir() and day_re.match(p.name) and p.name >= cutoff:
+                day_set.add(p.name)
+                hh = sorted(f.stem for f in p.glob("??.json") if f.is_file())
+                if hh:
+                    hours[p.name] = hh
+        if not day_set:
+            continue
+        day_list = sorted(day_set)
+        out = {
+            "relay_id": relay,
+            "days": day_list,
+            "hours": {d: hours.get(d) or [] for d in day_list},
+        }
+        dest = relay_dir / "days.json"
+        tmp = dest.with_suffix(".tmp")
+        tmp.write_text(json.dumps(out, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        tmp.replace(dest)
+        touched.add(relay)
+    return n
+
+
+def prune_local_index_outside_window(index_dir: Path, remote_days: int) -> int:
+    """Lokale Index-Tage außerhalb remote_days entfernen (nach Verkleinern)."""
+    if not index_dir.is_dir():
+        return 0
+    cutoff = (datetime.now(timezone.utc) - timedelta(days=max(0, int(remote_days)))).strftime(
+        "%Y-%m-%d"
+    )
+    day_re = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+    n = 0
+    for relay_dir in list(index_dir.iterdir()):
+        if not relay_dir.is_dir():
+            continue
+        for p in list(relay_dir.iterdir()):
+            day = p.name[:10]
+            if not day_re.match(day) or day >= cutoff:
+                continue
+            if p.is_dir():
+                shutil.rmtree(p, ignore_errors=True)
+            else:
+                p.unlink(missing_ok=True)
+            n += 1
+        # days.json neu aus Rest schreiben
+        day_set: set[str] = set()
+        hours: dict[str, list[str]] = {}
+        for p in relay_dir.iterdir():
+            if p.is_file() and p.name.endswith(".json") and day_re.match(p.name[:-5]):
+                day = p.name[:-5]
+                if day >= cutoff:
+                    day_set.add(day)
+                    try:
+                        payload = json.loads(p.read_text(encoding="utf-8"))
+                        hs = payload.get("hours") or {}
+                        if isinstance(hs, dict):
+                            hours[day] = sorted(str(h) for h in hs.keys())
+                    except (OSError, json.JSONDecodeError):
+                        hours.setdefault(day, [])
+            elif p.is_dir() and day_re.match(p.name) and p.name >= cutoff:
+                day_set.add(p.name)
+                hours[p.name] = sorted(f.stem for f in p.glob("??.json") if f.is_file())
+        day_list = sorted(day_set)
+        dest = relay_dir / "days.json"
+        tmp = dest.with_suffix(".tmp")
+        tmp.write_text(
+            json.dumps(
+                {
+                    "relay_id": relay_dir.name,
+                    "days": day_list,
+                    "hours": {d: hours.get(d) or [] for d in day_list},
+                },
+                indent=2,
+                ensure_ascii=False,
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        tmp.replace(dest)
+    return n
+
+
+def apply_remote_days_change(cfg: AppConfig, *, remote_days: int) -> dict[str, int]:
+    """
+    Zuverlässiger Wechsel der FTP-Aufbewahrung:
+      - Verkleinern: sofort FTP+Index aufräumen, Archiv-Tage rot
+      - Vergrößern: Index aus USB/NAS, Aufnahmen aus Archiv nach FTP, Kalender blau
+    """
+    from day_restore import clear_restores_in_window, publish_restore_meta
+    from player_sources import preferred_fs_root
+
+    st = load_state()
+    index_dir = expand_path(cfg.paths.get("index", "~/websdr/index"))
+    cutoff = (datetime.now(timezone.utc) - timedelta(days=max(0, int(remote_days)))).strftime(
+        "%Y-%m-%d"
+    )
+
+    # Kein Massen-Requeue der SD (würde Tausende Pending erzeugen).
+    # Fehlende Tage kommen aus USB/NAS via archive_window_reupload.
+    n_q = 0
+    n_prune = prune_local_index_outside_window(index_dir, remote_days)
+    try:
+        build_index(cfg)
+    except Exception as exc:  # noqa: BLE001
+        log(f"Index-Build bei Aufbewahrungswechsel: {exc}")
+    n_idx = enrich_index_from_archive_window(cfg, index_dir, remote_days=remote_days)
+    n_clr = clear_restores_in_window(remote_days, log=log)
+
+    # Gesamten öffentlichen Index neu spiegeln
+    st["index"] = {}
+    st.pop("last_remote_cleanup", None)
+    st["restore_meta_resync"] = True
+
+    # Archiv-Fenster nach FTP (USB bevorzugt, sonst NAS) – Upload-Dienst setzt fort
+    pref = preferred_fs_root(cfg.raw)
+    if pref is not None:
+        st["archive_window_reupload"] = {
+            "source": pref[0],
+            "remote_days": int(remote_days),
+            "min_day": cutoff,
+            "cursor": "",
+            "queued_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        }
+        log(f"Archiv→FTP Fenster ab {cutoff} vorgemerkt ({pref[0]})")
+    save_state(st)
+
+    n_clean = 0
+    n_ftp = 0
+    try:
+        rem = Remote(load_cred())
+        rem.__enter__()
+        try:
+            # Sofort Alters-Cleanup (ohne teuren max_files-Scan im Web-Request)
+            cleanup_remote(rem, st, remote_days, max_files=0, force=True)
+            n_clean = 1
+            enrich_index_from_archive_window(cfg, index_dir, remote_days=remote_days)
+            # Nur Übersichten + geänderte Tage anstoßen, nicht den ganzen Index neu hashen
+            known = st.setdefault("index", {})
+            for key in list(known):
+                if key.endswith("days.json") or key in (
+                    "archive_days.json",
+                    "restores.json",
+                    "relays.json",
+                    "station.json",
+                ):
+                    del known[key]
+            n_ftp = sync_public_index(rem, index_dir, st, cfg)
+            publish_restore_meta(rem, cfg.raw, index_dir, remote_days)
+            st["restore_meta_resync"] = False
+            save_state(st)
+            # Archiv→FTP läuft bewusst im Upload-Dienst (nicht im Web-Request)
+            if st.get("archive_window_reupload"):
+                log("Archiv→FTP Fenster läuft im Upload-Dienst weiter")
+        finally:
+            rem.__exit__(None, None, None)
+    except Exception as exc:  # noqa: BLE001
+        log(f"FTP nach Aufbewahrungswechsel: {exc}")
+        queue_restore_meta_resync(force_cleanup=True)
+
+    return {
+        "queued": n_q,
+        "index_files": n_idx,
+        "pruned": n_prune,
+        "restores_cleared": n_clr,
+        "ftp_index": n_ftp,
+        "ftp_cleaned": n_clean,
+        "archive_files": 0,
+        "archive_pending": 1 if load_state().get("archive_window_reupload") else 0,
+    }
+
+
+def queue_archive_days_for_ftp(
+    cfg: AppConfig,
+    st: dict,
+    root: Path,
+    *,
+    remote_days: int,
+) -> int:
+    """Fehlende Tage im Fenster aus Archiv-rec/ als Restore-Pending vormerken (day_restore queue)."""
+    from day_restore import enqueue_jobs
+
+    cutoff = (datetime.now(timezone.utc) - timedelta(days=max(1, remote_days))).strftime("%Y-%m-%d")
+    jobs = []
+    rec = root / "rec"
+    if not rec.is_dir():
+        return 0
+    for relay_dir in rec.iterdir():
+        if not relay_dir.is_dir():
+            continue
+        for day_dir in relay_dir.iterdir():
+            if not day_dir.is_dir():
+                continue
+            day = day_dir.name
+            if day < cutoff:
+                continue
+            if not any(day_dir.glob("*.mp3")):
+                continue
+            jobs.append({"relay": relay_dir.name, "day": day, "ip_hash": "onboard", "created_at": ""})
+    return enqueue_jobs(jobs)
+
+
+def reupload_ftp_from_archive(
+    cfg: AppConfig,
+    root: Path,
+    rem: Remote,
+    *,
+    limit: int = 5000,
+    min_day: str = "",
+    after_key: str = "",
+) -> tuple[int, str, bool]:
+    """
+    Direkt aus <root>/rec/ nach FTP.
+    min_day: nur Tage >= min_day (FTP-Fenster).
+    after_key: Resume nach 'relay/day' (exklusiv).
+    Rückgabe: (Dateien, letzter_key, fertig).
+    """
+    n = 0
+    last_key = after_key or ""
+    rec = root / "rec"
+    if not rec.is_dir():
+        return 0, last_key, True
+    day_re = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+    for relay_dir in sorted(rec.iterdir()):
+        if not relay_dir.is_dir():
+            continue
+        for day_dir in sorted(relay_dir.iterdir()):
+            if not day_dir.is_dir() or not day_re.match(day_dir.name):
+                continue
+            if min_day and day_dir.name < min_day:
+                continue
+            key = f"{relay_dir.name}/{day_dir.name}"
+            if after_key and key <= after_key:
+                continue
+            if n >= limit:
+                return n, last_key, False
+            remote_dir = f"rec/{relay_dir.name}/{day_dir.name}"
+            rem.ensure_dir(remote_dir)
+            # Bereits vorhandene Remote-Dateien (Name→Größe) überspringen
+            remote_sizes: dict[str, int] = {}
+            try:
+                for name, facts in rem.ftp.mlsd(rem.path(remote_dir), facts=["type", "size"]):
+                    if facts.get("type") == "file":
+                        try:
+                            remote_sizes[name] = int(facts.get("size") or -1)
+                        except ValueError:
+                            remote_sizes[name] = -1
+            except Exception:
+                remote_sizes = {}
+            for f in sorted(day_dir.iterdir()):
+                if not f.is_file() or f.name.endswith(".tmp"):
+                    continue
+                if n >= limit:
+                    return n, last_key, False
+                try:
+                    local_sz = f.stat().st_size
+                except OSError:
+                    continue
+                if remote_sizes.get(f.name) == local_sz:
+                    continue
+                rem.put(f, f"{remote_dir}/{f.name}", atomic=True)
+                n += 1
+            last_key = key
+    return n, last_key, True
+
+
+def count_archive_recordings(root: Path) -> int:
+    rec = root / "rec"
+    if not rec.is_dir():
+        return 0
+    return sum(1 for p in rec.rglob("*.mp3") if p.is_file())
 
 
 def run_once(cfg: AppConfig, cred: dict) -> None:
@@ -890,6 +1457,16 @@ def run_once(cfg: AppConfig, cred: dict) -> None:
     index_dir = expand_path(cfg.paths.get("index", "~/websdr/index"))
 
     cleanup_local(cfg, st, local_days, remote_days)
+
+    # Config-Bundle auf USB/NAS nachziehen
+    try:
+        from storage_backup import mirror_if_stale
+
+        mirrored = mirror_if_stale(cfg.raw)
+        if mirrored:
+            log(f"Config-Backup aktualisiert: {', '.join(mirrored)}")
+    except Exception as exc:  # noqa: BLE001
+        log(f"Config-Backup: {exc}")
 
     need_any = False
     pending_counts = {}
@@ -905,33 +1482,84 @@ def run_once(cfg: AppConfig, cred: dict) -> None:
         )
 
     ftp_on = "ftp" in enabled
-    site_files = [
-        p for p in SITE_DIR.rglob("*") if p.is_file() and not p.name.endswith(".tmp")
-    ] if SITE_DIR.is_dir() else []
-    site_hash_dirty = bool(site_files) and any(
-        st["site"].get(p.relative_to(SITE_DIR).as_posix()) != sha256(p) for p in site_files
+    site_files = _tree_files(SITE_DIR) if SITE_DIR.is_dir() else []
+    # Dirty-Check über mtime+size – kein SHA256 über den ganzen Baum jede Runde
+    site_hash_dirty = bool(site_files) and tree_dirty(
+        SITE_DIR, st.get("site") or {}, st.setdefault("site_sig", {})
     )
     # Erstaktivierung / Update / geänderte Dateien auf dem Pi
     need_site = ftp_on and bool(site_files) and (
         bool(st.get("site_resync")) or site_hash_dirty or not st.get("site")
     )
     index_dirty = ftp_on and (
-        any(
-            st["index"].get(p.relative_to(index_dir).as_posix()) != sha256(p)
-            for p in index_dir.rglob("*") if p.is_file() and not p.name.endswith(".tmp")
-        )
-        or any(not (index_dir / r).is_file() for r in st["index"])
+        tree_dirty(index_dir, st.get("index") or {}, st.setdefault("index_sig", {}))
+        or any(not (index_dir / r).is_file() for r in (st.get("index") or {}))
     )
     need_cleanup = ftp_on and (
         st.get("last_remote_cleanup") != datetime.now(timezone.utc).strftime("%Y-%m-%d")
     )
     need_purge = ftp_on and bool(st.get("ftp_purge"))
-    if not (need_any or need_site or index_dirty or need_cleanup or need_purge):
+    need_restore = False
+    need_restore_meta = bool(st.get("restore_meta_resync"))
+    need_sync = False
+    need_archive_reup = bool(st.get("archive_reupload"))
+    need_window_reup = bool(st.get("archive_window_reupload"))
+    try:
+        from day_restore import _load_local, day_restore_enabled
+
+        if day_restore_enabled(cfg.raw):
+            need_restore = bool((_load_local().get("pending") or []))
+            # Nach Einschalten / Retention-Änderung / fehlender Datei
+            if not need_restore_meta:
+                arch_path = index_dir / "archive_days.json"
+                if not arch_path.is_file():
+                    need_restore_meta = True
+    except Exception:
+        pass
+    try:
+        from storage_sync import _load_state as _sync_state
+
+        need_sync = bool((_sync_state() or {}).get("pending"))
+    except Exception:
+        pass
+    if not (
+        need_any
+        or need_site
+        or index_dirty
+        or need_cleanup
+        or need_purge
+        or need_restore
+        or need_restore_meta
+        or need_sync
+        or need_archive_reup
+        or need_window_reup
+    ):
+        # USB/NAS-Retention trotzdem prüfen
+        try:
+            from day_restore import cleanup_fs_retention
+            from player_sources import fs_roots
+
+            for name, root in fs_roots(cfg.raw):
+                days = int((storage.get(name) or {}).get("retention_days") or 0)
+                if days > 0:
+                    cleanup_fs_retention(root, days, log=log)
+        except Exception as exc:  # noqa: BLE001
+            log(f"FS-Retention: {exc}")
         return
 
     rem: Optional[Remote] = None
     try:
-        if ftp_on and (need_any or need_site or index_dirty or need_cleanup or need_purge):
+        if ftp_on and (
+            need_any
+            or need_site
+            or index_dirty
+            or need_cleanup
+            or need_purge
+            or need_restore
+            or need_restore_meta
+            or need_window_reup
+            or need_archive_reup
+        ):
             try:
                 rem = Remote(cred)
                 rem.__enter__()
@@ -962,6 +1590,7 @@ def run_once(cfg: AppConfig, cred: dict) -> None:
                     st["site"],
                     atomic=True,
                     filter_fn=lambda rel: site_rel_allowed(rel, pl),
+                    known_sig=st.setdefault("site_sig", {}),
                 )
             else:
                 n_site = 0
@@ -984,6 +1613,14 @@ def run_once(cfg: AppConfig, cred: dict) -> None:
                 log("Neue FTP-Aufnahmen während des Uploads – Index im nächsten Durchgang")
             else:
                 build_index(cfg)
+                try:
+                    n_enr = enrich_index_from_archive_window(
+                        cfg, index_dir, remote_days=remote_days
+                    )
+                    if n_enr:
+                        log(f"Index aus Archiv-Fenster: {n_enr} Dateien nachgezogen")
+                except Exception as exc:  # noqa: BLE001
+                    log(f"Index-Archiv-Fenster: {exc}")
                 n_idx = sync_public_index(rem, index_dir, st, cfg)
                 save_state(st)
                 if n_idx:
@@ -1027,6 +1664,157 @@ def run_once(cfg: AppConfig, cred: dict) -> None:
                 save_state(st)
             elif open_fs:
                 log(f"Index→USB/NAS übersprungen (Rückstau offen={open_fs}, nächster Sync bald)")
+
+            # USB/NAS Aufbewahrung (rollierend)
+            try:
+                from day_restore import cleanup_fs_retention
+                from player_sources import fs_roots
+
+                for name, root in fs_roots(cfg.raw):
+                    if name not in enabled:
+                        continue
+                    days = int((storage.get(name) or {}).get("retention_days") or 0)
+                    if days > 0:
+                        cleanup_fs_retention(root, days, log=log)
+            except Exception as exc:  # noqa: BLE001
+                log(f"FS-Retention: {exc}")
+
+        # NAS↔USB Sync: auch bei Live-Betrieb (explizit vom Nutzer), Fortschritt in State-Datei
+        live_open = sum(pending_counts.get(t, 0) for t in enabled)
+        try:
+            from storage_sync import get_sync_progress, process_pending_sync
+
+            cur = get_sync_progress()
+            if cur.get("pending") or cur.get("running"):
+                if not cur.get("running"):
+                    prog = process_pending_sync(cfg.raw)
+                    if prog and prog.get("message"):
+                        log(str(prog.get("message")))
+                else:
+                    log(str(cur.get("message") or "Archiv-Sync läuft…"))
+        except Exception as exc:  # noqa: BLE001
+            log(f"Archiv-Sync: {exc}")
+
+        # Manueller Archiv-Reupload (Sicherung) – nach Live
+        if rem is not None and live_open == 0 and isinstance(st.get("archive_reupload"), dict):
+            try:
+                from player_sources import fs_roots
+
+                job = st.get("archive_reupload") or {}
+                src = str(job.get("source") or "")
+                roots = {n: r for n, r in fs_roots(cfg.raw)}
+                if src in roots:
+                    n, _cur, _done = reupload_ftp_from_archive(
+                        cfg, roots[src], rem, limit=800
+                    )
+                    log(f"Archiv-Reupload ({src}): {n} Dateien")
+                st.pop("archive_reupload", None)
+                save_state(st)
+            except Exception as exc:  # noqa: BLE001
+                log(f"Archiv-Reupload: {exc}")
+
+        # FTP-Fenster aus Archiv nachziehen (nach remote_days-Wechsel).
+        # Auch bei leichtem Live-Rückstau – sonst hängt der Job ewig.
+        if rem is not None and isinstance(st.get("archive_window_reupload"), dict):
+            try:
+                from player_sources import fs_roots
+
+                job = dict(st.get("archive_window_reupload") or {})
+                src = str(job.get("source") or "")
+                roots = {n: r for n, r in fs_roots(cfg.raw)}
+                min_day = str(job.get("min_day") or "")
+                if not min_day:
+                    min_day = (
+                        datetime.now(timezone.utc)
+                        - timedelta(days=max(0, int(job.get("remote_days") or remote_days)))
+                    ).strftime("%Y-%m-%d")
+                if src in roots:
+                    n, cursor, done = reupload_ftp_from_archive(
+                        cfg,
+                        roots[src],
+                        rem,
+                        limit=1200,
+                        min_day=min_day,
+                        after_key=str(job.get("cursor") or ""),
+                    )
+                    if done:
+                        st.pop("archive_window_reupload", None)
+                        log(f"Archiv→FTP Fenster fertig ({n} Dateien)")
+                        # Index final spiegeln
+                        try:
+                            build_index(cfg)
+                            enrich_index_from_archive_window(
+                                cfg, index_dir, remote_days=remote_days
+                            )
+                            st["index"] = {}
+                            n_idx = sync_public_index(rem, index_dir, st, cfg)
+                            from day_restore import (
+                                clear_restores_in_window,
+                                publish_restore_meta,
+                            )
+
+                            clear_restores_in_window(remote_days, log=log)
+                            publish_restore_meta(rem, cfg.raw, index_dir, remote_days)
+                            if n_idx:
+                                log(f"Index nach Fenster-Upload: {n_idx} Dateien")
+                        except Exception as exc:  # noqa: BLE001
+                            log(f"Index nach Fenster-Upload: {exc}")
+                    else:
+                        job["cursor"] = cursor
+                        st["archive_window_reupload"] = job
+                        log(f"Archiv→FTP Fenster: {n} Dateien, weiter ab {cursor}")
+                    save_state(st)
+                else:
+                    st.pop("archive_window_reupload", None)
+                    save_state(st)
+                    log(f"Archiv→FTP abgebrochen: Quelle {src} nicht gemountet")
+            except Exception as exc:  # noqa: BLE001
+                log(f"Archiv→FTP Fenster: {exc}")
+
+        # Tages-Restore-Meta immer veröffentlichen (auch bei Live-Upload)
+        # Restore-Jobs nur wenn kein Live-Rückstau
+        try:
+            from day_restore import (
+                day_restore_enabled,
+                expire_restores,
+                fetch_inbox_jobs,
+                enqueue_jobs,
+                process_one_restore,
+                publish_restore_meta,
+                write_restore_meta_local,
+            )
+
+            if day_restore_enabled(cfg.raw):
+                if rem is not None and live_open == 0:
+                    jobs = fetch_inbox_jobs(rem)
+                    if jobs:
+                        nq = enqueue_jobs(jobs)
+                        if nq:
+                            log(f"Restore-Inbox: {nq} Aufträge übernommen")
+                    process_one_restore(cfg.raw, rem, log=log)
+                    expire_restores(cfg.raw, rem, remote_days, log=log)
+                # Meta nur bei Bedarf oder max. 1×/Stunde im Idle – nicht jede Upload-Runde
+                now_ts = time.time()
+                due_periodic = (now_ts - float(st.get("restore_meta_last_ts") or 0)) >= 3600.0
+                do_meta = bool(
+                    need_restore_meta
+                    or st.get("restore_meta_resync")
+                    or (live_open == 0 and due_periodic)
+                )
+                if do_meta and rem is not None:
+                    arch = publish_restore_meta(rem, cfg.raw, index_dir, remote_days)
+                    st["restore_meta_resync"] = False
+                    st["restore_meta_last_ts"] = now_ts
+                    save_state(st)
+                    n_arch = sum(len(v) for v in (arch.get("days") or {}).values())
+                    log(f"Restore-Meta: {n_arch} Archiv-Tage veröffentlicht (remote_days={remote_days})")
+                elif do_meta:
+                    write_restore_meta_local(index_dir, cfg.raw, remote_days)
+                    st["restore_meta_last_ts"] = now_ts
+                    save_state(st)
+                    log("Restore-Meta lokal geschrieben (FTP offline)")
+        except Exception as exc:  # noqa: BLE001
+            log(f"Tages-Restore: {exc}")
     finally:
         if rem is not None:
             rem.__exit__(None, None, None)

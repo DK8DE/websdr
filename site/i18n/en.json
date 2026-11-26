@@ -547,5 +547,12 @@
   "account.ui_lang_help": "Default language of the configuration UI when no personal choice is stored yet.",
   "account.ui_lang": "Default language",
   "account.ui_lang_save": "Save language",
-  "flash.ui_lang_saved": "Config default language saved."
+  "flash.ui_lang_saved": "Config default language saved.",
+  "player.archive_day": "Archive only – tap to restore",
+  "player.restored_day": "Temporarily restored (24 h)",
+  "player.restore_confirm": "Put this day online again? It may take a few minutes.",
+  "player.restore_queued": "Restore queued – may take a few minutes.",
+  "player.restore_limit": "Limit reached: max. 7 restores per IP.",
+  "player.restore_fail": "Restore failed.",
+  "player.restore_off": "Restore is disabled."
 }

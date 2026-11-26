@@ -68,23 +68,25 @@ class RuntimeChannel:
 
 
 def fm_demod(ch: RuntimeChannel, bb: np.ndarray) -> np.ndarray:
-    """Kanal-IQ auf Audiorate (aus dem FftChannelizer) → NFM-Demod → float-Audio."""
+    """Kanal-IQ auf Audiorate (aus dem FftChannelizer) → NFM-Demod → float32-Audio."""
     if bb.size < 1:
-        return np.zeros(0, dtype=np.float64)
+        return np.zeros(0, dtype=np.float32)
 
+    bb64 = bb.astype(np.complex64, copy=False)
     if ch.has_last:
-        seq = np.empty(len(bb) + 1, dtype=np.complex128)
-        seq[0] = ch.last_iq
-        seq[1:] = bb
+        seq = np.empty(len(bb64) + 1, dtype=np.complex64)
+        seq[0] = np.complex64(ch.last_iq)
+        seq[1:] = bb64
     else:
-        seq = bb
+        seq = bb64
         if len(seq) < 2:
-            return np.zeros(0, dtype=np.float64)
-    ch.last_iq = complex(bb[-1])
+            return np.zeros(0, dtype=np.float32)
+    ch.last_iq = complex(bb64[-1])
     ch.has_last = True
 
-    audio = np.angle(seq[1:] * np.conj(seq[:-1])).astype(np.float64)
-    audio -= np.mean(audio)
+    d = seq[1:] * np.conj(seq[:-1])
+    audio = np.atan2(d.imag, d.real).astype(np.float32, copy=False)
+    audio -= float(np.mean(audio))
     return audio
 
 
@@ -241,12 +243,22 @@ def main() -> int:
 
     # ZF-Offsets relativ zur Amateurfunk-Mitte (nicht zur Hardware-LO)
     decim = max(1, int(round(cfg.sample_rate_hz / cfg.audio_rate_hz)))
+    # Bei ≥1 MS/s reicht 4096: weniger FFT-Last, Decim muss aufgehen
+    nfft = 4096 if cfg.sample_rate_hz >= 1_000_000 else 8192
+    while nfft % decim or (nfft // 8) % decim:
+        nfft *= 2
+        if nfft > 16384:
+            nfft = 8192
+            break
     channelizer = FftChannelizer(
         cfg.sample_rate_hz,
         decim,
         [ch.offset_hz for ch in channels],
         cutoff_hz=cutoff_from_channel_bw(ch_bw),
+        nfft=nfft,
     )
+    log.info("Channelizer FFT=%d Decim=%d (%.0f kS/s → %d Hz)", nfft, decim, cfg.sample_rate_hz / 1e3, int(cfg.audio_rate_hz))
+
     block_ms = float(cfg.sdr.get("block_ms", 100))
     block_len = int(cfg.sample_rate_hz * (block_ms / 1000.0))
     block_len = max(block_len, 8192)
@@ -396,10 +408,14 @@ def main() -> int:
                         to_rec = ch.audio_filter.process_float(to_rec)
                     ch.recorder.write(to_rec)
 
-                # Live: eigener Filter auf ungatedem Audio (Rauschen mithören möglich)
-                live_f = audio
-                if ch.live_filter is not None and live.has_listeners(ch.relay_id):
-                    live_f = ch.live_filter.process_float(audio)
+                # Live: Filter/PCM nur bei Hörern – sonst nur Status (spart CPU)
+                listening = live.has_listeners(ch.relay_id)
+                if listening:
+                    live_f = audio
+                    if ch.live_filter is not None:
+                        live_f = ch.live_filter.process_float(audio)
+                else:
+                    live_f = audio[:0]
                 live.publish(
                     ch.relay_id,
                     audio_open=live_f,

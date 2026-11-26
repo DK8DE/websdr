@@ -70,7 +70,7 @@
   "dash.sd_free": "SD frei",
   "dash.usb_free": "USB frei",
   "dash.nas_free": "NAS frei",
-  "dash.sd_guard": "SD-Wache",
+  "dash.sd_guard": "SD-Überwachung",
   "dash.center": "Mitte",
   "dash.sample_rate": "Abtastrate",
   "dash.live": "Live-Mithören",
@@ -547,5 +547,12 @@
   "account.ui_lang_help": "Standardsprache der Konfigurations-Webseite, wenn noch keine persönliche Wahl gespeichert ist.",
   "account.ui_lang": "Standardsprache",
   "account.ui_lang_save": "Sprache speichern",
-  "flash.ui_lang_saved": "Config-Standardsprache gespeichert."
+  "flash.ui_lang_saved": "Config-Standardsprache gespeichert.",
+  "player.archive_day": "Nur im Archiv – tippen zum Wiederherstellen",
+  "player.restored_day": "Temporär wiederhergestellt (24 h)",
+  "player.restore_confirm": "Diesen Tag wieder online stellen? Das kann einige Minuten dauern.",
+  "player.restore_queued": "Wiederherstellung vorgemerkt – kann einige Minuten dauern.",
+  "player.restore_limit": "Limit erreicht: max. 7 Wiederherstellungen pro IP.",
+  "player.restore_fail": "Wiederherstellung fehlgeschlagen.",
+  "player.restore_off": "Wiederherstellung ist deaktiviert."
 }

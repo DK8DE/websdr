@@ -384,7 +384,70 @@ html.consent-open body { padding-bottom: 7.5rem; }
   background: #121b24; color: #5d6d7c; font: inherit; font-size: .82rem; cursor: pointer; padding: 0;
   font-variant-numeric: tabular-nums;
 }
-.cal-grid button.has { background: var(--has); color: #fff; }
+.cal-grid button.has { background: var(--has); color: #fff; } /* blau: online im Fenster */
+.cal-grid button.archive {
+  background: #a33a3a;
+  color: #fff;
+} /* rot: nur Archiv, wiederherstellbar */
+.cal-grid button.restored {
+  background: #2f7d4a;
+  color: #fff;
+} /* grün: temporär wiederhergestellt */
+
+/* Tages-Wiederherstellung: kleines Overlay über dem Player */
+.restore-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 30;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: .8rem;
+  background: rgba(8, 12, 18, 0.55);
+  border-radius: inherit;
+}
+.restore-overlay[hidden] { display: none !important; }
+.relay-group.restore-open,
+.player.restore-open { position: relative; }
+.restore-dialog {
+  width: min(280px, 100%);
+  padding: .85rem 1rem;
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.35);
+  text-align: center;
+}
+.restore-msg {
+  margin: 0 0 .85rem;
+  font-size: .92rem;
+  line-height: 1.35;
+  color: var(--text);
+}
+.restore-actions {
+  display: flex;
+  gap: .5rem;
+  justify-content: center;
+}
+.restore-actions .btn {
+  min-width: 4.5rem;
+  padding: .35rem .75rem;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: var(--ctl);
+  color: var(--text);
+  font: inherit;
+  font-size: .88rem;
+  cursor: pointer;
+}
+.restore-actions .restore-yes {
+  background: var(--play-bg);
+  border-color: var(--play-border);
+  color: #fff;
+}
+.restore-actions .btn:hover { border-color: var(--accent); }
+.restore-actions .btn:focus { outline: none; }
+.restore-actions .btn:focus-visible { outline: 1px solid var(--accent); outline-offset: 1px; }
 .cal-grid button.today { border-color: var(--muted); }
 .cal-grid button.sel { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent) inset; color: #fff; }
 .cal-grid button:hover { border-color: var(--accent); }

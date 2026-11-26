@@ -225,11 +225,55 @@ def data_relays():
     return _json_response(merge_relays(cfg.raw, cfg))
 
 
+@player_bp.route("/data/archive_days.json")
+@player_guard
+def data_archive_days():
+    """Rote Kalender-Tage: Archiv außerhalb remote_days (auch lokal für /player/)."""
+    from day_restore import build_archive_days_payload, day_restore_enabled
+
+    cfg = _cfg()
+    if not day_restore_enabled(cfg.raw):
+        return _json_response({"updated_at": "", "remote_days": 0, "cutoff": "", "days": {}})
+    remote_days = int((cfg.raw.get("retention") or {}).get("remote_days") or 60)
+    return _json_response(build_archive_days_payload(cfg.raw, remote_days))
+
+
+@player_bp.route("/data/restores.json")
+@player_guard
+def data_restores():
+    from day_restore import active_restores_payload, day_restore_enabled
+
+    cfg = _cfg()
+    if not day_restore_enabled(cfg.raw):
+        return _json_response({"updated_at": "", "restores": []})
+    return _json_response(active_restores_payload())
+
+
 @player_bp.route("/data/<relay_id>/days.json")
 @player_guard
 def data_days(relay_id: str):
+    """Online-Fenster: bei Tages-Restore nur remote_days (ältere → rote Archiv-Tage)."""
+    from datetime import datetime, timedelta, timezone
+
+    from day_restore import day_restore_enabled
+
     cfg = _cfg()
-    return _json_response(merge_days(cfg.raw, cfg, relay_id))
+    data = merge_days(cfg.raw, cfg, relay_id)
+    if day_restore_enabled(cfg.raw):
+        remote_days = int((cfg.raw.get("retention") or {}).get("remote_days") or 60)
+        cutoff = (datetime.now(timezone.utc) - timedelta(days=max(0, remote_days))).strftime(
+            "%Y-%m-%d"
+        )
+        days = [d for d in (data.get("days") or []) if str(d) >= cutoff]
+        hours = {
+            k: v
+            for k, v in (data.get("hours") or {}).items()
+            if str(k) >= cutoff
+        }
+        data = dict(data)
+        data["days"] = days
+        data["hours"] = hours
+    return _json_response(data)
 
 
 @player_bp.route("/data/<relay_id>/<day>/<hour>.json")
