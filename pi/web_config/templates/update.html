@@ -1,0 +1,59 @@
+{% extends "base.html" %}
+{% block title %}{{ _('update.title') }}{% endblock %}
+{% block body %}
+<div class="card">
+  <h2>{{ _('update.status_h') }}</h2>
+  <p class="muted">{{ _('update.help') }}</p>
+  <div class="status-grid">
+    <div class="status-item">
+      <div class="k">{{ _('update.current') }}</div>
+      <div class="v"><code>{{ update_check.current or '—' }}</code></div>
+    </div>
+    <div class="status-item">
+      <div class="k">{{ _('update.latest') }}</div>
+      <div class="v"><code>{{ update_check.latest or '—' }}</code></div>
+    </div>
+    <div class="status-item">
+      <div class="k">{{ _('update.repo') }}</div>
+      <div class="v"><code>{{ update_check.repo or '—' }}</code></div>
+    </div>
+    <div class="status-item">
+      <div class="k">{{ _('update.state') }}</div>
+      <div class="v">
+        {% if update_check.newer %}
+          <span class="flash warn" style="display:inline;padding:.15rem .45rem">{{ _('update.newer') }}</span>
+        {% elif update_check.ok %}
+          {{ _('update.up_to_date') }}
+        {% else %}
+          <span class="flash err" style="display:inline;padding:.15rem .45rem">{{ update_check.error or _('common.error') }}</span>
+        {% endif %}
+      </div>
+    </div>
+  </div>
+  <form method="post" class="actions" style="margin-top:1rem">
+    <input type="hidden" name="csrf" value="{{ csrf_token }}">
+    <button class="btn secondary" type="submit" name="action" value="check">{{ _('update.check_btn') }}</button>
+    {% if update_check.newer and update_check.asset_url %}
+    <button class="btn" type="submit" name="action" value="apply"
+            onclick="return confirm({{ _('dash.confirm_update_apply')|tojson }});">
+      {{ _('dash.update_now') }}
+    </button>
+    <input type="hidden" name="asset_url" value="{{ update_check.asset_url }}">
+    {% endif %}
+  </form>
+</div>
+
+{% if update_check.notes %}
+<div class="card">
+  <h2>{{ _('update.notes_h') }}</h2>
+  <pre class="log-view" style="white-space:pre-wrap">{{ update_check.notes }}</pre>
+</div>
+{% endif %}
+
+{% if update_check.asset_name %}
+<div class="card">
+  <h2>{{ _('update.asset_h') }}</h2>
+  <p class="muted"><code>{{ update_check.asset_name }}</code></p>
+</div>
+{% endif %}
+{% endblock %}

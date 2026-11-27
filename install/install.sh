@@ -64,13 +64,18 @@ rsync -a --delete --exclude '__pycache__' --exclude '*.pyc' "$ROOT/pi/" "$WEBSDR
 rsync -a --delete "$ROOT/site/" "$WEBSDR_HOME/site/"
 install -m 644 "$ROOT/VERSION" "$WEBSDR_HOME/VERSION"
 install -m 644 "$ROOT/requirements.txt" "$WEBSDR_HOME/requirements.txt"
-# Config nur wenn fehlend
-if [[ ! -f "$WEBSDR_HOME/config.json" ]]; then
-  if [[ -f "$ROOT/config.example.json" ]]; then
-    install -m 644 "$ROOT/config.example.json" "$WEBSDR_HOME/config.json"
-  fi
+# Config / Creds nur wenn fehlend (Secrets nicht überschreiben)
+if [[ ! -f "$WEBSDR_HOME/config.json" && -f "$ROOT/config.example.json" ]]; then
+  install -m 644 "$ROOT/config.example.json" "$WEBSDR_HOME/config.json"
+fi
+if [[ ! -f "$WEBSDR_HOME/ftp.json" && -f "$ROOT/ftp.example.json" ]]; then
+  install -m 600 "$ROOT/ftp.example.json" "$WEBSDR_HOME/ftp.json"
+fi
+if [[ ! -f "$WEBSDR_HOME/nas.json" && -f "$ROOT/nas.example.json" ]]; then
+  install -m 600 "$ROOT/nas.example.json" "$WEBSDR_HOME/nas.json"
 fi
 chown -R "${REAL_USER}:${REAL_USER}" "$WEBSDR_HOME"
+chmod 600 "$WEBSDR_HOME/ftp.json" "$WEBSDR_HOME/nas.json" 2>/dev/null || true
 
 echo "[6/8] Python-venv …"
 if [[ ! -x "$WEBSDR_HOME/venv/bin/python" ]]; then
@@ -79,17 +84,26 @@ fi
 sudo -u "$REAL_USER" "$WEBSDR_HOME/venv/bin/pip" install --upgrade pip
 sudo -u "$REAL_USER" "$WEBSDR_HOME/venv/bin/pip" install -r "$WEBSDR_HOME/requirements.txt"
 
-# Web-Secret
+# Web-Secret + GitHub-Repo für Update-Check
 ENV_FILE="/etc/websdr.env"
+GITHUB_REPO="${WEBSDR_GITHUB_REPO:-DK8DE/websdr}"
 if [[ ! -f "$ENV_FILE" ]]; then
   SECRET="$(openssl rand -hex 24 2>/dev/null || head -c 48 /dev/urandom | xxd -p)"
   umask 077
   cat > "$ENV_FILE" <<EOF
 WEBSDR_WEB_SECRET=${SECRET}
 WEBSDR_CONFIG=${WEBSDR_HOME}/config.json
-WEBSDR_GITHUB_REPO=${WEBSDR_GITHUB_REPO:-}
+WEBSDR_GITHUB_REPO=${GITHUB_REPO}
 EOF
   chmod 600 "$ENV_FILE"
+else
+  if ! grep -q '^WEBSDR_GITHUB_REPO=.\+' "$ENV_FILE" 2>/dev/null; then
+    if grep -q '^WEBSDR_GITHUB_REPO=' "$ENV_FILE" 2>/dev/null; then
+      sed -i "s|^WEBSDR_GITHUB_REPO=.*|WEBSDR_GITHUB_REPO=${GITHUB_REPO}|" "$ENV_FILE"
+    else
+      printf '\nWEBSDR_GITHUB_REPO=%s\n' "$GITHUB_REPO" >> "$ENV_FILE"
+    fi
+  fi
 fi
 
 echo "[7/8] systemd + sudoers …"
@@ -134,5 +148,6 @@ echo " Installation fertig."
 echo " Config-UI:  http://${IP}:8088/"
 echo " Login:      Admin / Admin  (Passwort sofort ändern)"
 echo " Rufzeichen & Relais in der Web-UI eintragen."
+echo " Updates:    Tab „Update“ (GitHub ${GITHUB_REPO})."
 echo " SDR neu einstecken falls rtl_test noch scheitert."
 echo "=========================================="

@@ -28,11 +28,21 @@
 </div>
 {% endif %}
 
-<div class="flash warn" id="upd-banner" hidden>
-  {{ _('dash.update_available') }} <strong id="upd-ver"></strong> {{ _('dash.update_available_suffix') }}
+{% if update_check and update_check.newer and update_check.asset_url and not update_dismissed %}
+<div class="flash warn" id="upd-banner">
+  {{ _('dash.update_available') }} <strong id="upd-ver">{{ update_check.latest }}</strong> {{ _('dash.update_available_suffix') }}
+  <a class="btn small" href="{{ url_for('update_page') }}">{{ _('nav.update') }}</a>
   <button type="button" class="btn small" id="upd-apply">{{ _('dash.update_now') }}</button>
   <button type="button" class="btn small secondary" id="upd-dismiss">{{ _('dash.update_later') }}</button>
 </div>
+{% else %}
+<div class="flash warn" id="upd-banner" hidden>
+  {{ _('dash.update_available') }} <strong id="upd-ver"></strong> {{ _('dash.update_available_suffix') }}
+  <a class="btn small" href="{{ url_for('update_page') }}">{{ _('nav.update') }}</a>
+  <button type="button" class="btn small" id="upd-apply">{{ _('dash.update_now') }}</button>
+  <button type="button" class="btn small secondary" id="upd-dismiss">{{ _('dash.update_later') }}</button>
+</div>
+{% endif %}
 
 <div class="card">
   <h2>{{ _('dash.betrieb') }} <span class="muted" id="dash-age" style="font-weight:500;font-size:.85rem"></span></h2>
@@ -235,29 +245,22 @@
 <script>
 (function () {
   function t(k,p){return (window.WebsdrI18n&&WebsdrI18n.t)?WebsdrI18n.t(k,p):k;}
-  /* —— Update-Hinweis (GitHub Release, nur nach Ja) —— */
+  /* —— Update-Hinweis (Session nach Login; Apply optional hier) —— */
   const updBanner = document.getElementById('upd-banner');
-  const updVer = document.getElementById('upd-ver');
   const updApply = document.getElementById('upd-apply');
   const updDismiss = document.getElementById('upd-dismiss');
   const csrfToken = {{ csrf_token|tojson }};
-  let updAsset = null;
-  async function checkUpdate() {
-    if (!updBanner) return;
-    if (sessionStorage.getItem('websdr_upd_dismiss')) return;
+  const updAsset = {{ (update_check.asset_url if update_check else none)|tojson }};
+  if (updDismiss) updDismiss.addEventListener('click', async () => {
+    if (updBanner) updBanner.hidden = true;
     try {
-      const r = await fetch({{ url_for('api_update_check')|tojson }}, { credentials: 'same-origin' });
-      if (!r.ok) return;
-      const d = await r.json();
-      if (!d.ok || !d.newer || !d.asset_url) return;
-      updAsset = d.asset_url;
-      updVer.textContent = d.latest || '';
-      updBanner.hidden = false;
+      await fetch({{ url_for('api_update_dismiss')|tojson }}, {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ csrf: csrfToken }),
+      });
     } catch (_) {}
-  }
-  if (updDismiss) updDismiss.addEventListener('click', () => {
-    updBanner.hidden = true;
-    sessionStorage.setItem('websdr_upd_dismiss', '1');
   });
   if (updApply) updApply.addEventListener('click', async () => {
     if (!confirm(t('dash.confirm_update_apply'))) return;
@@ -279,7 +282,6 @@
     updApply.disabled = false;
     updApply.textContent = t('dash.update_now');
   });
-  setTimeout(checkUpdate, 2500);
 
   /* —— Dashboard AJAX (light 5s / heavy 30s; Hintergrund drosseln) —— */
   const root = document.getElementById('dash-root');

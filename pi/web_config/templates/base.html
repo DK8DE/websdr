@@ -58,6 +58,7 @@
         <a href="{{ url_for('network_page') }}" class="{% if request.endpoint == 'network_page' %}active{% endif %}">{{ _('nav.network') }}</a>
         <a href="{{ url_for('time_page') }}" class="{% if request.endpoint == 'time_page' %}active{% endif %}">{{ _('nav.time') }}</a>
         <a href="{{ url_for('backup_page') }}" class="{% if request.endpoint == 'backup_page' %}active{% endif %}">{{ _('nav.backup') }}</a>
+        <a href="{{ url_for('update_page') }}" class="{% if request.endpoint == 'update_page' %}active{% endif %}">{{ _('nav.update') }}</a>
         <a href="{{ url_for('player.index') }}" target="_blank" rel="noopener">{{ _('nav.player') }}</a>
         <a href="{{ url_for('logs_view') }}" class="{% if request.endpoint == 'logs_view' %}active{% endif %}">{{ _('nav.logs') }}</a>
         <a href="{{ url_for('account') }}" class="{% if request.endpoint == 'account' %}active{% endif %}">{{ _('nav.account') }}</a>

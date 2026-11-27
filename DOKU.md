@@ -41,9 +41,11 @@ setzt Pakete, RTL-Blacklist, udev, Gruppen, journald, venv, Units, sudoers.
 
 ## 3. Update
 
-Web-UI Status: Hinweis bei neuer GitHub-Release → Bestätigung → Apply.  
+Nach Login einmal pro Session: GitHub `releases/latest` prüfen.  
+Web-UI: Banner auf **Status**, Details/Changelog/Apply im Tab **Update**.  
 CLI: `websdr_update.py --check` / `--apply`.  
-Repo: Umgebungsvariable `WEBSDR_GITHUB_REPO=owner/websdr`.
+Repo: `/etc/websdr.env` → `WEBSDR_GITHUB_REPO` (Default `DK8DE/websdr`).  
+Artefakt: Release-`tar.gz` (nicht `git pull` auf dem Pi). Bestehende Homes `~/websdr` und `~/aufzeichnen` werden erkannt.
 
 ---
 

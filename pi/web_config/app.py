@@ -353,6 +353,40 @@ def _relay_view(entry: dict, defaults: dict) -> dict:
     }
 
 
+def _run_update_check(*, timeout: float = 8.0) -> dict[str, Any]:
+    """GitHub-Release prüfen; Fehler als ok=False zurückgeben."""
+    try:
+        from websdr_update import check_update
+
+        return check_update(timeout=timeout)
+    except Exception as exc:  # noqa: BLE001
+        return {
+            "ok": False,
+            "current": None,
+            "latest": None,
+            "newer": False,
+            "repo": "",
+            "asset_url": None,
+            "notes": "",
+            "error": str(exc),
+        }
+
+
+def _store_update_check(info: dict[str, Any]) -> None:
+    session["update_check"] = {
+        "ok": bool(info.get("ok")),
+        "current": info.get("current"),
+        "latest": info.get("latest"),
+        "newer": bool(info.get("newer")),
+        "repo": info.get("repo") or "",
+        "asset_url": info.get("asset_url"),
+        "asset_name": info.get("asset_name"),
+        "notes": info.get("notes") or "",
+        "error": info.get("error"),
+    }
+    session.pop("update_dismissed", None)
+
+
 @app.route("/login", methods=["GET", "POST"])
 def login():
     if request.method == "POST":
@@ -360,6 +394,8 @@ def login():
         pw = request.form.get("password", "")
         if verify_login(user, pw):
             session["user"] = user
+            # Einmal pro Session: Release prüfen (kurz, blockiert Login nur leicht)
+            _store_update_check(_run_update_check(timeout=8.0))
             _flash("flash.logged_in", "ok")
             if must_change_password():
                 return redirect(url_for("change_password"))
@@ -417,6 +453,8 @@ def dashboard():
         relays=relays,
         live_channels=live_channels,
         net_pending=pending_info(),
+        update_check=session.get("update_check") or {},
+        update_dismissed=bool(session.get("update_dismissed")),
     )
 
 
@@ -2155,15 +2193,63 @@ def rebuild_index():
     return redirect(url_for("backup_page"))
 
 
+@app.route("/update", methods=["GET", "POST"])
+@login_required
+def update_page():
+    """Update-Tab: Version, Changelog, Prüfen / Einspielen."""
+    if request.method == "POST":
+        action = (request.form.get("action") or "").strip()
+        if not check_csrf(session, request.form.get("csrf")):
+            _flash("flash.csrf_token", "err")
+            return redirect(url_for("update_page"))
+        if action == "check":
+            _store_update_check(_run_update_check(timeout=12.0))
+            _flash("flash.update_checked", "ok")
+            return redirect(url_for("update_page"))
+        if action == "dismiss":
+            session["update_dismissed"] = True
+            return redirect(url_for("dashboard"))
+        if action == "apply":
+            from websdr_update import apply_update
+
+            info = session.get("update_check") or {}
+            url = request.form.get("asset_url") or info.get("asset_url")
+            ok, msg = apply_update(asset_url=url or None)
+            if ok:
+                session.pop("update_dismissed", None)
+                _store_update_check(_run_update_check(timeout=8.0))
+                _flash("flash.update_ok", "ok")
+            else:
+                _flash("flash.update_fail", "err", msg=msg)
+            return redirect(url_for("update_page"))
+        return redirect(url_for("update_page"))
+
+    info = session.get("update_check")
+    if not info:
+        _store_update_check(_run_update_check(timeout=8.0))
+        info = session.get("update_check") or {}
+    return render_template(
+        "update.html",
+        update_check=info,
+        csrf_token=ensure_csrf(session),
+    )
+
+
 @app.route("/api/update/check")
 @login_required
 def api_update_check():
-    try:
-        from websdr_update import check_update
+    info = _run_update_check(timeout=12.0)
+    _store_update_check(info)
+    return jsonify(info)
 
-        return jsonify(check_update())
-    except ImportError:
-        return jsonify({"ok": False, "available": False, "error": "update module missing"})
+
+@app.route("/api/update/dismiss", methods=["POST"])
+@login_required
+def api_update_dismiss():
+    if not check_csrf(session, request.form.get("csrf") or (request.json or {}).get("csrf")):
+        return jsonify({"ok": False, "error": "CSRF"}), 400
+    session["update_dismissed"] = True
+    return jsonify({"ok": True})
 
 
 @app.route("/api/update/apply", methods=["POST"])
@@ -2176,6 +2262,9 @@ def api_update_apply():
     body = request.get_json(silent=True) or {}
     url = body.get("asset_url") or request.form.get("asset_url")
     ok, msg = apply_update(asset_url=url or None)
+    if ok:
+        session.pop("update_dismissed", None)
+        _store_update_check(_run_update_check(timeout=8.0))
     return jsonify({"ok": ok, "message": msg})
 
 

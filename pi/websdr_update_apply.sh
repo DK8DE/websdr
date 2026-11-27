@@ -10,24 +10,49 @@ else
   USER_NAME="$(logname 2>/dev/null || echo pi)"
 fi
 HOME_DIR="$(getent passwd "$USER_NAME" | cut -d: -f6)"
-WEBSDR_HOME="${HOME_DIR}/websdr"
+
+# Ziel-Home: Marker aus Staging, sonst websdr vor aufzeichnen
+if [[ -f "$STAGING/target_home" ]]; then
+  APP_HOME="$(tr -d '[:space:]' < "$STAGING/target_home")"
+elif [[ -d "$HOME_DIR/websdr" ]]; then
+  APP_HOME="$HOME_DIR/websdr"
+elif [[ -d "$HOME_DIR/aufzeichnen" ]]; then
+  APP_HOME="$HOME_DIR/aufzeichnen"
+else
+  APP_HOME="$HOME_DIR/websdr"
+fi
+
+if [[ -f "$STAGING/service_prefix" ]]; then
+  PREFIX="$(tr -d '[:space:]' < "$STAGING/service_prefix")"
+elif [[ "$(basename "$APP_HOME")" == "aufzeichnen" ]]; then
+  PREFIX="aufzeichnen"
+else
+  PREFIX="websdr"
+fi
 
 if [[ ! -d "$STAGING/bin" || ! -d "$STAGING/site" ]]; then
   echo "Staging unvollständig: $STAGING"
   exit 1
 fi
 
-systemctl stop websdr-multi-rx.service websdr-upload.service || true
+if [[ ! -d "$APP_HOME" ]]; then
+  echo "Ziel-Home fehlt: $APP_HOME"
+  exit 1
+fi
+
+systemctl stop "${PREFIX}-multi-rx.service" "${PREFIX}-upload.service" || true
 # Web kurz laufen lassen bis Replace fertig – dann restart
 
-rsync -a --delete --exclude '__pycache__' --exclude '*.pyc' "$STAGING/bin/" "$WEBSDR_HOME/bin/"
-rsync -a --delete "$STAGING/site/" "$WEBSDR_HOME/site/"
+rsync -a --delete --exclude '__pycache__' --exclude '*.pyc' "$STAGING/bin/" "$APP_HOME/bin/"
+rsync -a --delete "$STAGING/site/" "$APP_HOME/site/"
 if [[ -f "$STAGING/VERSION" ]]; then
-  install -m 644 "$STAGING/VERSION" "$WEBSDR_HOME/VERSION"
+  install -m 644 "$STAGING/VERSION" "$APP_HOME/VERSION"
 fi
 if [[ -f "$STAGING/requirements.txt" ]]; then
-  install -m 644 "$STAGING/requirements.txt" "$WEBSDR_HOME/requirements.txt"
-  sudo -u "$USER_NAME" "$WEBSDR_HOME/venv/bin/pip" install -r "$WEBSDR_HOME/requirements.txt" || true
+  install -m 644 "$STAGING/requirements.txt" "$APP_HOME/requirements.txt"
+  if [[ -x "$APP_HOME/venv/bin/pip" ]]; then
+    sudo -u "$USER_NAME" "$APP_HOME/venv/bin/pip" install -r "$APP_HOME/requirements.txt" || true
+  fi
 fi
 
 # OS-Packaging nachziehen (idempotent)
@@ -40,11 +65,11 @@ if [[ -d "$STAGING/packaging" ]]; then
     install -m 644 "$STAGING/packaging/journald-websdr.conf" /etc/systemd/journald.conf.d/websdr.conf
 fi
 
-chown -R "${USER_NAME}:${USER_NAME}" "$WEBSDR_HOME"
-chmod +x "$WEBSDR_HOME/bin/"*.sh 2>/dev/null || true
+chown -R "${USER_NAME}:${USER_NAME}" "$APP_HOME"
+chmod +x "$APP_HOME/bin/"*.sh 2>/dev/null || true
 
 systemctl daemon-reload
-systemctl restart websdr-web.service websdr-upload.service websdr-multi-rx.service || true
+systemctl restart "${PREFIX}-web.service" "${PREFIX}-upload.service" "${PREFIX}-multi-rx.service" || true
 
 rm -rf "$STAGING"
-echo "Update angewendet."
+echo "Update angewendet (${APP_HOME}, ${PREFIX})."

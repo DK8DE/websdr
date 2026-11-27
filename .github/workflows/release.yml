@@ -42,6 +42,17 @@ jobs:
             echo "::error::pi/config.json darf nicht im Release-Checkout sein"
             exit 1
           fi
+          # Pflichtpfade für Install/Update (siehe install/FILES.md)
+          for req in \
+            VERSION requirements.txt config.example.json ftp.example.json nas.example.json \
+            install/install.sh pi/websdr_update.py pi/websdr_update_apply.sh \
+            pi/web_config/app.py site/index.html packaging/sudoers-websdr.in \
+            packaging/systemd/websdr-web.service; do
+            if [[ ! -e "$req" ]]; then
+              echo "::error::Pflichtpfad fehlt: $req"
+              exit 1
+            fi
+          done
 
       - name: tar.gz bauen
         run: |

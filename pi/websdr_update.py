@@ -4,7 +4,7 @@
 WebSDR-Update: GitHub Releases prüfen und nach Bestätigung einspielen.
 
 Umgebung:
-  WEBSDR_GITHUB_REPO=owner/websdr
+  WEBSDR_GITHUB_REPO=owner/websdr  (Default: DK8DE/websdr)
 """
 
 from __future__ import annotations
@@ -21,10 +21,12 @@ import urllib.request
 from pathlib import Path
 from typing import Any, Optional
 
-HOME = Path.home() / "websdr"
+from runtime_home import HOME, SERVICE_PREFIX  # noqa: E402
+
 VERSION_FILE = HOME / "VERSION"
 STAGING = Path("/var/tmp/websdr-update-staging")
 APPLY_SH = HOME / "bin" / "websdr_update_apply.sh"
+DEFAULT_GITHUB_REPO = "DK8DE/websdr"
 
 
 def current_version() -> str:
@@ -38,7 +40,8 @@ def github_repo() -> str:
     return (
         os.environ.get("WEBSDR_GITHUB_REPO")
         or os.environ.get("WEBSDR_UPDATE_REPO")
-        or ""
+        or os.environ.get("AUFZEICHNEN_GITHUB_REPO")
+        or DEFAULT_GITHUB_REPO
     ).strip()
 
 
@@ -52,7 +55,7 @@ def is_newer(remote: str, local: str) -> bool:
     return _parse_ver(remote) > _parse_ver(local)
 
 
-def _http_json(url: str) -> dict[str, Any]:
+def _http_json(url: str, *, timeout: float = 12.0) -> dict[str, Any]:
     req = urllib.request.Request(
         url,
         headers={
@@ -60,11 +63,11 @@ def _http_json(url: str) -> dict[str, Any]:
             "User-Agent": "websdr-update",
         },
     )
-    with urllib.request.urlopen(req, timeout=20) as resp:
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
         return json.loads(resp.read().decode("utf-8"))
 
 
-def check_update() -> dict[str, Any]:
+def check_update(*, timeout: float = 12.0) -> dict[str, Any]:
     """GitHub latest release prüfen."""
     local = current_version()
     repo = github_repo()
@@ -74,6 +77,8 @@ def check_update() -> dict[str, Any]:
         "latest": None,
         "newer": False,
         "repo": repo,
+        "home": str(HOME),
+        "service_prefix": SERVICE_PREFIX,
         "asset_url": None,
         "asset_name": None,
         "notes": "",
@@ -86,10 +91,17 @@ def check_update() -> dict[str, Any]:
         )
         return out
     try:
-        data = _http_json(f"https://api.github.com/repos/{repo}/releases/latest")
+        data = _http_json(
+            f"https://api.github.com/repos/{repo}/releases/latest",
+            timeout=timeout,
+        )
     except urllib.error.HTTPError as exc:
         out["ok"] = False
-        out["error"] = f"GitHub HTTP {exc.code}"
+        # 404 = noch kein Release
+        if exc.code == 404:
+            out["error"] = "Kein GitHub-Release gefunden."
+        else:
+            out["error"] = f"GitHub HTTP {exc.code}"
         return out
     except Exception as exc:  # noqa: BLE001
         out["ok"] = False
@@ -166,6 +178,9 @@ def prepare_staging(asset_url: str) -> Path:
                 shutil.copy2(src, STAGING / name)
         if (root / "packaging").is_dir():
             shutil.copytree(root / "packaging", STAGING / "packaging")
+        # Apply-Skript soll dasselbe Home treffen wie die laufende Instanz
+        (STAGING / "target_home").write_text(str(HOME) + "\n", encoding="utf-8")
+        (STAGING / "service_prefix").write_text(SERVICE_PREFIX + "\n", encoding="utf-8")
         return STAGING
     finally:
         shutil.rmtree(work, ignore_errors=True)
