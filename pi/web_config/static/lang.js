@@ -261,12 +261,51 @@
     },
   };
 
+  function localizeValidity(el) {
+    if (!el || !el.validity) return;
+    var v = el.validity;
+    if (v.valid) {
+      el.setCustomValidity("");
+      return;
+    }
+    if (v.valueMissing) el.setCustomValidity(t("validation.required"));
+    else if (v.typeMismatch) el.setCustomValidity(t("validation.type"));
+    else if (v.patternMismatch) el.setCustomValidity(t("validation.pattern"));
+    else if (v.rangeUnderflow)
+      el.setCustomValidity(t("validation.min", { min: el.min }));
+    else if (v.rangeOverflow)
+      el.setCustomValidity(t("validation.max", { max: el.max }));
+    else if (v.stepMismatch) el.setCustomValidity(t("validation.step"));
+    else if (v.badInput) el.setCustomValidity(t("validation.number"));
+    else if (v.tooShort) el.setCustomValidity(t("validation.too_short"));
+    else if (v.tooLong) el.setCustomValidity(t("validation.too_long"));
+    else el.setCustomValidity(t("validation.invalid"));
+  }
+
+  function bindFormValidation() {
+    document.querySelectorAll("form").forEach(function (form) {
+      if (form.getAttribute("data-i18n-validity") === "0") return;
+      form.querySelectorAll("input, select, textarea").forEach(function (el) {
+        el.addEventListener("invalid", function () {
+          localizeValidity(el);
+        });
+        el.addEventListener("input", function () {
+          el.setCustomValidity("");
+        });
+        el.addEventListener("change", function () {
+          el.setCustomValidity("");
+        });
+      });
+    });
+  }
+
   document.addEventListener("DOMContentLoaded", function () {
     document.querySelectorAll("[data-lang-toggle]").forEach(function (btn) {
       btn.addEventListener("click", function () {
         cycle();
       });
     });
+    whenReady(bindFormValidation);
   });
 
   boot();

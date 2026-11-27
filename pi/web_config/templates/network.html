@@ -14,6 +14,22 @@
 {% endif %}
 
 <div class="card">
+  <h2>{{ _('network.hostname_h') }}</h2>
+  <p class="muted">{{ _('network.hostname_help') }}</p>
+  <form method="post" class="form-grid">
+    <input type="hidden" name="action" value="hostname">
+    <label>{{ _('network.hostname') }}
+      <input type="text" name="hostname" value="{{ hostname or '' }}"
+             maxlength="63" pattern="[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
+             required autocomplete="off" spellcheck="false">
+    </label>
+    <div class="actions">
+      <button class="btn" type="submit">{{ _('network.hostname_save') }}</button>
+    </div>
+  </form>
+</div>
+
+<div class="card">
   <h2>{{ _('network.interfaces_h') }}</h2>
   <p class="muted">{{ _('network.interfaces_help') }}</p>
   <table>
@@ -229,7 +245,13 @@
           <code>{{ s.name }}</code>
         </td>
         <td>{% if s.autoconnect %}{{ _('common.on') }}{% else %}{{ _('common.off') }}{% endif %}</td>
-        <td>
+        <td style="white-space:nowrap">
+          {% if s.active %}
+          <form method="post" style="display:inline">
+            <input type="hidden" name="wifi_device" value="{{ s.device or w.device or '' }}">
+            <button class="btn small secondary" type="submit" name="action" value="wifi_disconnect">{{ _('network.wifi_disconnect') }}</button>
+          </form>
+          {% endif %}
           <form method="post" style="display:inline" onsubmit="return confirm({{ _('network.wifi_forget_confirm')|tojson }});">
             <input type="hidden" name="wifi_conn" value="{{ s.uuid }}">
             <button class="btn small secondary" type="submit" name="action" value="wifi_forget">{{ _('network.wifi_forget') }}</button>

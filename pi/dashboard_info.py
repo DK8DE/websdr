@@ -340,10 +340,34 @@ def _storage_snapshot(cfg) -> dict[str, Any]:
     }
 
 
+def _rx_display_label(rx: dict) -> str:
+    """Kurzlabel für Verbindungen-Tabelle (ohne USB-Scan)."""
+    rid = str(rx.get("id") or "").strip()
+    driver = str(rx.get("driver") or "rtl-sdr").strip().lower()
+    serial = str(rx.get("serial") or "").strip()
+    # HackRF-Seriennummern sind oft 32 Hex – nur Ende zeigen
+    if "hackrf" in driver and len(serial) > 12:
+        serial = serial[-8:]
+    if "hackrf" in driver:
+        base = f"HackRF …{serial}" if serial else "HackRF One"
+    else:
+        base = f"RTL-SDR SN {serial}" if serial else "RTL-SDR"
+    return f"{rid}: {base}" if rid else base
+
+
 def connections(cfg) -> dict[str, Any]:
     loc = _locale()
+    rx_sig = tuple(
+        (
+            str(r.get("id") or ""),
+            str(r.get("driver") or ""),
+            str(r.get("serial") or ""),
+            bool(r.get("enabled", True)),
+        )
+        for r in (getattr(cfg, "receivers", None) or [])
+    )
     key = _cfg_key(
-        loc, get_storage(cfg.raw), get_player_cfg(cfg.raw), (cfg.sdr or {}).get("serial")
+        loc, get_storage(cfg.raw), get_player_cfg(cfg.raw), rx_sig or (cfg.sdr or {}).get("serial")
     )
     return _CONN_CACHE.get(key, lambda: _connections(cfg, loc))
 
@@ -353,8 +377,7 @@ def _connections(cfg, loc: str = "de") -> dict[str, Any]:
     player = get_player_cfg(cfg.raw)
     services = {s["key"]: s for s in all_statuses()}
 
-    # SDR: Gerät auflisten + Empfangsdienst. Liste kann bei belegtem Stick
-    # leer sein — laufender multi-rx gilt dann trotzdem als OK.
+    # SDR: alle receivers[] – bei laufendem Empfang kein USB-Scan (blockiert).
     sdr_ok = False
     sdr_label = "kein Gerät"
     rx_active = False
@@ -362,26 +385,44 @@ def _connections(cfg, loc: str = "de") -> dict[str, Any]:
         rx_active = (services.get("multi-rx") or {}).get("active") == "active"
     except Exception:
         rx_active = False
+    receivers = list(getattr(cfg, "receivers", None) or [])
+    if not receivers and (cfg.sdr or {}):
+        receivers = [dict(cfg.sdr)]
     try:
+        enabled = [r for r in receivers if r.get("enabled", True)]
+        disabled = [r for r in receivers if not r.get("enabled", True)]
         if rx_active:
-            # Stick belegt – nicht auflisten (pyrtlsdr/USB kann sekundenlang blockieren)
-            sdr_ok = True
-            serial = str((cfg.sdr or {}).get("serial") or "").strip()
-            sdr_label = f"RTL-SDR SN {serial}" if serial else "RTL-SDR (in Betrieb)"
+            parts = [_rx_display_label(r) for r in enabled] or ["Empfang aktiv"]
+            for r in disabled:
+                parts.append(f"{_rx_display_label(r)} (aus)")
+            sdr_ok = bool(enabled)
+            sdr_label = " · ".join(parts) if parts else "kein Empfänger"
         else:
-            from sdr_device import list_rtl_devices
+            from sdr_device import list_sdr_devices
 
-            devs = list_rtl_devices()
-            if devs:
+            found = list_sdr_devices()
+            found_labs = [getattr(d, "label", None) or str(getattr(d, "serial", "") or d) for d in found]
+            if enabled:
+                parts = []
+                for r in enabled:
+                    parts.append(_rx_display_label(r))
+                if found_labs:
+                    sdr_ok = True
+                    sdr_label = " · ".join(parts) + f" · erkannt: {len(found)}"
+                else:
+                    sdr_label = " · ".join(parts) + " · nicht gefunden"
+            elif found_labs:
                 sdr_ok = True
-                d0 = devs[0]
-                sdr_label = getattr(d0, "label", None) or getattr(d0, "serial", None) or "RTL-SDR"
+                sdr_label = " · ".join(found_labs)
             else:
                 sdr_label = "nicht gefunden"
     except Exception:
-        if rx_active:
+        if rx_active and receivers:
             sdr_ok = True
-            sdr_label = "RTL-SDR (in Betrieb)"
+            sdr_label = " · ".join(_rx_display_label(r) for r in receivers if r.get("enabled", True)) or "SDR (in Betrieb)"
+        elif rx_active:
+            sdr_ok = True
+            sdr_label = "SDR (in Betrieb)"
         else:
             sdr_label = "Prüfung fehlgeschlagen"
 

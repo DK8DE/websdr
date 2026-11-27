@@ -1,16 +1,6 @@
 {% extends "base.html" %}
 {% block title %}{{ _('services.title') }}{% endblock %}
 {% block body %}
-{% if restart_needed %}
-<div class="flash warn">
-  {{ _('services.restart_needed') }} {{ restart_needed.reason }}
-  <form method="post" action="{{ url_for('services_page') }}" style="display:inline;margin-left:.5rem">
-    <input type="hidden" name="key" value="multi-rx">
-    <button class="btn small" type="submit" name="action" value="restart">{{ _('services.restart_now') }}</button>
-  </form>
-</div>
-{% endif %}
-
 <div class="card">
   <h2>{{ _('services.systemd_h') }}</h2>
   <p class="muted">{{ _('services.systemd_help') }}</p>

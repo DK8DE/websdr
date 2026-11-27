@@ -38,9 +38,29 @@ def _deep_merge(base: dict, override: dict) -> dict:
     return out
 
 
+_MOD_ALIASES = {
+    "fm": "nfm",
+    "nbfm": "nfm",
+    "narrow": "nfm",
+    "wide": "wfm",
+    "wbfm": "wfm",
+    "fm-wide": "wfm",
+}
+_MOD_OK = frozenset({"nfm", "wfm", "usb", "lsb"})
+
+
+def _norm_mod(value: Any) -> str:
+    m = str(value or "nfm").strip().lower()
+    m = _MOD_ALIASES.get(m, m)
+    return m if m in _MOD_OK else "nfm"
+
+
 DEFAULT_INPUT_SHIFT_HZ = -600_000
 # RTL-SDR: gültig sind 225001–300000 und 900001–3200000 S/s
 AUTO_SAMPLE_RATES = (256_000, 1_024_000, 2_048_000)
+# HackRF: typische nutzbare Raten für Multi-Kanal-NFM
+# HackRF One: Hardware-Minimum 2 MS/s – 2,048 MS/s ist FFT-freundlich (decim=128 @ 16 kHz)
+HACKRF_AUTO_SAMPLE_RATES = (2_048_000, 4_096_000, 8_000_000, 10_000_000)
 
 
 @dataclass
@@ -61,6 +81,12 @@ class RelayChannel:
     input_shift_hz: float = DEFAULT_INPUT_SHIFT_HZ
     kind: str = "output"
     parent_id: str = ""
+    # Empfänger-ID aus receivers[] (leer = Default/erster)
+    receiver: str = ""
+    # nfm | wfm | usb | lsb
+    modulation: str = "nfm"
+    # RF-Kanalbreite (0 = Default je Modulation)
+    bandwidth_hz: float = 0.0
 
     def input_channel(self) -> "RelayChannel":
         """Eingabe-Kanal: gleiche Behandlung wie die Ausgabe, nur andere QRG."""
@@ -75,7 +101,35 @@ class RelayChannel:
             volume=self.volume,
             kind="input",
             parent_id=self.id,
+            receiver=self.receiver,
+            modulation=self.modulation,
+            bandwidth_hz=self.bandwidth_hz,
         )
+
+
+def _normalize_receivers(raw: dict[str, Any]) -> list[dict[str, Any]]:
+    """
+    receivers[] aus Config, oder Legacy-sdr → ein Empfänger „main“.
+    """
+    rows = raw.get("receivers")
+    if isinstance(rows, list) and rows:
+        out: list[dict[str, Any]] = []
+        for i, r in enumerate(rows):
+            if not isinstance(r, dict):
+                continue
+            rid = str(r.get("id") or f"rx{i}").strip() or f"rx{i}"
+            entry = deepcopy(r)
+            entry["id"] = rid
+            entry.setdefault("enabled", True)
+            entry.setdefault("driver", "rtl-sdr")
+            out.append(entry)
+        if out:
+            return out
+    sdr = deepcopy(raw.get("sdr") or {})
+    sdr.setdefault("id", "main")
+    sdr.setdefault("enabled", True)
+    sdr.setdefault("driver", "rtl-sdr")
+    return [sdr]
 
 
 @dataclass
@@ -87,10 +141,40 @@ class AppConfig:
     paths: dict
     defaults: dict
     relays: list[RelayChannel] = field(default_factory=list)
+    receivers: list[dict] = field(default_factory=list)
 
     @property
     def enabled_relays(self) -> list[RelayChannel]:
         return [r for r in self.relays if r.enabled]
+
+    @property
+    def enabled_receivers(self) -> list[dict]:
+        return [r for r in self.receivers if r.get("enabled", True)]
+
+    @property
+    def default_receiver_id(self) -> str:
+        ers = self.enabled_receivers
+        if ers:
+            return str(ers[0].get("id") or "main")
+        if self.receivers:
+            return str(self.receivers[0].get("id") or "main")
+        return "main"
+
+    def receiver_by_id(self, rid: str) -> Optional[dict]:
+        rid = (rid or "").strip()
+        for r in self.receivers:
+            if str(r.get("id")) == rid:
+                return r
+        return None
+
+    def resolve_receiver_id(self, channel: RelayChannel) -> str:
+        rid = (channel.receiver or "").strip()
+        if rid and self.receiver_by_id(rid):
+            return rid
+        return self.default_receiver_id
+
+    def channels_for_receiver(self, receiver_id: str) -> list[RelayChannel]:
+        return [c for c in self.channels if self.resolve_receiver_id(c) == receiver_id]
 
     @property
     def channels(self) -> list[RelayChannel]:
@@ -102,22 +186,34 @@ class AppConfig:
                 out.append(r.input_channel())
         return out
 
-    def _span_hz(self) -> float:
-        freqs = [c.frequency_hz for c in self.channels]
+    def _span_hz(self, channels: Optional[list[RelayChannel]] = None) -> float:
+        chs = channels if channels is not None else self.channels
+        freqs = [c.frequency_hz for c in chs]
         return (max(freqs) - min(freqs)) if freqs else 0.0
+
+    def sample_rate_for(self, rx: dict, channels: Optional[list[RelayChannel]] = None) -> float:
+        """Sample-Rate für einen Empfänger (auto abhängig vom Treiber)."""
+        val = rx.get("sample_rate_hz", "auto")
+        if str(val).lower() != "auto":
+            return float(val)
+        driver = str(rx.get("driver") or "rtl-sdr").lower()
+        rates = (
+            HACKRF_AUTO_SAMPLE_RATES
+            if "hackrf" in driver
+            else AUTO_SAMPLE_RATES
+        )
+        need = self._span_hz(channels) / 2.0 + 6_250.0
+        for rate in rates:
+            if need <= 0.4 * rate:
+                return float(rate)
+        return float(rates[-1])
 
     @property
     def sample_rate_hz(self) -> float:
-        """Fest aus Config oder 'auto': kleinste Rate, die alle Kanäle abdeckt."""
-        val = self.sdr.get("sample_rate_hz", "auto")
-        if str(val).lower() != "auto":
-            return float(val)
-        # Kanal ±6,25 kHz muss in ±0,4·fs um die Mitte passen
-        need = self._span_hz() / 2.0 + 6_250.0
-        for rate in AUTO_SAMPLE_RATES:
-            if need <= 0.4 * rate:
-                return float(rate)
-        return float(AUTO_SAMPLE_RATES[-1])
+        """Legacy: Rate des Default-Empfängers."""
+        rid = self.default_receiver_id
+        rx = self.receiver_by_id(rid) or self.sdr
+        return self.sample_rate_for(rx, self.channels_for_receiver(rid))
 
     @property
     def audio_rate_hz(self) -> float:
@@ -135,32 +231,45 @@ class AppConfig:
     def recordings_dir(self) -> Path:
         return expand_path(self.paths.get("recordings", "~/websdr/recordings"))
 
-    def center_freq_hz(self) -> float:
-        """Mittenfrequenz: manuell oder Mitte zwischen niedrigstem und höchstem Kanal."""
-        mode = str(self.sdr.get("center_freq_mode", "auto")).lower()
-        manual = self.sdr.get("center_freq_hz")
-        channels = self.channels
+    def center_freq_for(self, rx: dict, channels: Optional[list[RelayChannel]] = None) -> float:
+        mode = str(rx.get("center_freq_mode", "auto")).lower()
+        manual = rx.get("center_freq_hz")
+        chs = channels if channels is not None else self.channels
         if mode == "manual" and manual:
             return float(manual)
-        if not channels:
-            raise ValueError("Keine aktivierten Relais in der Config")
-        freqs = [c.frequency_hz for c in channels]
+        if not chs:
+            raise ValueError("Keine Kanäle für Mittenfrequenz")
+        freqs = [c.frequency_hz for c in chs]
         return float((min(freqs) + max(freqs)) / 2.0)
 
+    def center_freq_hz(self) -> float:
+        """Legacy: Mitte des Default-Empfängers."""
+        rid = self.default_receiver_id
+        rx = self.receiver_by_id(rid) or self.sdr
+        return self.center_freq_for(rx, self.channels_for_receiver(rid))
+
     def validate_bandwidth(self) -> list[str]:
-        """Prüft, ob alle Kanäle in der nutzbaren SDR-Bandbreite liegen."""
+        """Prüft je Empfänger, ob seine Kanäle in der Bandbreite liegen."""
         warnings: list[str] = []
-        center = self.center_freq_hz()
-        # nutzbar grob ±0.4 * sample_rate (Filter-/Aliasing-Reserve)
-        half = 0.4 * self.sample_rate_hz
-        for r in self.channels:
-            off = abs(r.frequency_hz - center)
-            if off > half:
-                warnings.append(
-                    f"{r.id}: Offset {off/1e3:.1f} kHz liegt außerhalb "
-                    f"der Bandbreite (±{half/1e3:.0f} kHz bei "
-                    f"{self.sample_rate_hz/1e3:.0f} kS/s)"
-                )
+        for rx in self.enabled_receivers:
+            rid = str(rx.get("id") or "")
+            chs = self.channels_for_receiver(rid)
+            if not chs:
+                continue
+            try:
+                center = self.center_freq_for(rx, chs)
+                rate = self.sample_rate_for(rx, chs)
+            except ValueError as exc:
+                warnings.append(f"{rid}: {exc}")
+                continue
+            half = 0.4 * rate
+            for r in chs:
+                off = abs(r.frequency_hz - center)
+                if off > half:
+                    warnings.append(
+                        f"{r.id}@{rid}: Offset {off/1e3:.1f} kHz außerhalb "
+                        f"±{half/1e3:.0f} kHz bei {rate/1e3:.0f} kS/s"
+                    )
         return warnings
 
 
@@ -214,17 +323,25 @@ def load_config(path: Optional[Path] = None) -> AppConfig:
                 comment=str(entry.get("comment", "")),
                 input_enabled=bool(inp.get("enabled", False)),
                 input_shift_hz=float(inp.get("shift_hz", DEFAULT_INPUT_SHIFT_HZ)),
+                receiver=str(entry.get("receiver") or "").strip(),
+                modulation=_norm_mod(entry.get("modulation")),
+                bandwidth_hz=float(entry.get("bandwidth_hz") or 0),
             )
         )
+
+    receivers = _normalize_receivers(raw)
+    # Legacy-Feld sdr = erster Empfänger (Dashboard / alte Pfade)
+    sdr = deepcopy(receivers[0]) if receivers else dict(raw.get("sdr") or {})
 
     return AppConfig(
         raw=raw,
         path=path,
-        sdr=raw.get("sdr", {}),
+        sdr=sdr,
         audio=raw.get("audio", {}),
         paths=raw.get("paths", {}),
         defaults=defaults,
         relays=relays,
+        receivers=receivers,
     )
 
 

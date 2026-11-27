@@ -2,99 +2,136 @@
 {% block title %}{{ _('sdr.title') }}{% endblock %}
 {% block body %}
 <div class="card">
-  <h2>{{ _('sdr.heading') }}</h2>
-  <p class="muted">{{ _('sdr.help') }}</p>
-  <form method="post">
-    <div class="grid2">
-      <div>
-        <label for="driver">{{ _('sdr.driver') }}</label>
-        <select id="driver" name="driver">
-          <option value="rtl-sdr" {% if sdr.driver == 'rtl-sdr' %}selected{% endif %}>{{ _('sdr.driver_rtl') }}</option>
-        </select>
+  <h2>{{ _('sdr.receivers_h') }}</h2>
+  <p class="muted">{{ _('sdr.receivers_help') }}</p>
 
-        <label for="device_pick">{{ _('sdr.device') }}</label>
-        <select id="device_pick" name="device_pick">
+  {% for rx in receivers %}
+  <form method="post" class="rx-panel">
+    <input type="hidden" name="action" value="save_receiver">
+    <input type="hidden" name="rx_id" value="{{ rx.id }}">
+
+    <div class="rx-panel-head">
+      <div>
+        <strong>{{ _('sdr.receiver') }}</strong>
+        <code>{{ rx.id }}</code>
+        <span class="badge {% if rx.enabled %}on{% else %}off{% endif %}">{{ rx.driver }}</span>
+      </div>
+      <label class="row-check rx-enabled">
+        <input type="checkbox" name="enabled" value="1" {% if rx.enabled %}checked{% endif %}>
+        {{ _('sdr.rx_enabled') }}
+      </label>
+    </div>
+
+    <div class="form-grid">
+      <label>{{ _('sdr.driver') }}
+        <select name="driver">
+          <option value="rtl-sdr" {% if rx.driver == 'rtl-sdr' %}selected{% endif %}>{{ _('sdr.driver_rtl') }}</option>
+          <option value="hackrf" {% if rx.driver == 'hackrf' %}selected{% endif %}>{{ _('sdr.driver_hackrf') }}</option>
+        </select>
+      </label>
+      <label class="rx-span-2">{{ _('sdr.device') }}
+        <select name="device_pick">
           <option value="">{{ _('sdr.pick') }}</option>
           {% for d in devices %}
-          <option value="{{ d.index }}|{{ d.serial }}"
-            {% if (sdr.serial and sdr.serial == d.serial) or (sdr.device_index == d.index and not sdr.serial) %}selected{% endif %}>
+          <option value="{{ d.driver }}|{{ d.index }}|{{ d.serial }}"
+            {% if rx.serial and rx.serial == d.serial %}selected
+            {% elif (not rx.serial) and rx.device_index == d.index and d.driver == rx.driver %}selected{% endif %}>
             {{ d.label }}
           </option>
-          {% else %}
-          <option value="" disabled>{{ _('sdr.none') }}</option>
           {% endfor %}
         </select>
-        <p class="muted">{{ _('sdr.serial_help') }}</p>
-        {% if devices %}
-        <ul class="muted" style="margin:0.25rem 0 0.75rem 1rem;padding:0">
-          {% for d in devices %}
-          <li>{{ d.label }} · {{ d.driver }}{% if d.vendor_product %} · {{ d.vendor_product }}{% endif %}</li>
-          {% endfor %}
-        </ul>
-        {% endif %}
+      </label>
 
-        <label for="hardware_offset_khz">{{ _('sdr.offset') }}</label>
-        <input id="hardware_offset_khz" name="hardware_offset_khz" type="number" step="0.001"
-               value="{{ '%.3f'|format((sdr.hardware_offset_hz or 0)/1000) }}">
-        <p class="muted">{{ _('sdr.offset_help') }}</p>
-        {% if hw_lo_mhz %}
-        <p class="muted">{{ _('sdr.hw_lo') }} <strong>{{ '%.4f'|format(hw_lo_mhz) }} MHz</strong></p>
-        {% endif %}
-      </div>
-      <div>
-        <label for="ppm">{{ _('sdr.ppm') }}</label>
-        <input id="ppm" name="ppm" type="number" step="1" value="{{ sdr.ppm }}">
+      <label>{{ _('sdr.offset') }}
+        <input name="hardware_offset_khz" type="number" step="0.001"
+               value="{{ '%.3f'|format((rx.hardware_offset_hz or 0)/1000) }}">
+      </label>
+      <label>{{ _('sdr.ppm') }}
+        <input name="ppm" type="number" step="1" value="{{ rx.ppm }}">
+      </label>
 
-        <label for="gain_db">{{ _('sdr.gain_label') }}</label>
-        <input id="gain_db" name="gain_db" type="number" step="0.1" value="{{ sdr.gain_db }}">
+      {% if rx.driver == 'hackrf' %}
+      <label>{{ _('sdr.lna_gain') }}
+        <input name="lna_gain" type="number" step="8" min="0" max="40" value="{{ rx.lna_gain }}">
+      </label>
+      <label>{{ _('sdr.vga_gain') }}
+        <input name="vga_gain" type="number" step="2" min="0" max="62" value="{{ rx.vga_gain }}">
+      </label>
+      <label class="row-check rx-check-field">
+        <input type="checkbox" name="amp_enable" value="1" {% if rx.amp_enable %}checked{% endif %}>
+        {{ _('sdr.amp_enable') }}
+      </label>
+      {% else %}
+      <label>{{ _('sdr.gain_label') }}
+        <input name="gain_db" type="number" step="0.1" value="{{ rx.gain_db }}">
+      </label>
+      {% endif %}
 
-        <label for="sample_rate_hz">{{ _('sdr.sample_hz') }}</label>
-        <input id="sample_rate_hz" name="sample_rate_hz" type="text" value="{{ sdr.sample_rate_hz }}">
-        <p class="muted">{{ _('sdr.sample_help') }}</p>
-
-        <label for="center_freq_mode">{{ _('sdr.center_mode') }}</label>
-        <select id="center_freq_mode" name="center_freq_mode">
-          <option value="auto" {% if sdr.center_freq_mode == 'auto' %}selected{% endif %}>{{ _('sdr.center_auto') }}</option>
-          <option value="manual" {% if sdr.center_freq_mode == 'manual' %}selected{% endif %}>{{ _('sdr.center_manual') }}</option>
+      <label>{{ _('sdr.sample_hz') }}
+        <input name="sample_rate_hz" type="text" value="{{ rx.sample_rate_hz }}">
+      </label>
+      <label>{{ _('sdr.block_ms') }}
+        <input name="block_ms" type="number" step="1" value="{{ rx.block_ms }}">
+      </label>
+      <label>{{ _('sdr.center_mode') }}
+        <select name="center_freq_mode">
+          <option value="auto" {% if rx.center_freq_mode == 'auto' %}selected{% endif %}>{{ _('sdr.center_auto') }}</option>
+          <option value="manual" {% if rx.center_freq_mode == 'manual' %}selected{% endif %}>{{ _('sdr.center_manual') }}</option>
         </select>
-
-        <label for="center_freq_mhz">{{ _('sdr.center_manual_mhz') }}</label>
-        <input id="center_freq_mhz" name="center_freq_mhz" type="number" step="0.0001"
-               value="{{ '%.4f'|format((sdr.center_freq_hz or 0)/1e6) if sdr.center_freq_hz else '' }}"
+      </label>
+      <label>{{ _('sdr.center_manual_mhz') }}
+        <input name="center_freq_mhz" type="number" step="0.0001"
+               value="{{ '%.4f'|format((rx.center_freq_hz or 0)/1e6) if rx.center_freq_hz else '' }}"
                placeholder="{{ _('sdr.center_placeholder') }}">
-
-        <label for="block_ms">{{ _('sdr.block_ms') }}</label>
-        <input id="block_ms" name="block_ms" type="number" step="1" value="{{ sdr.block_ms }}">
-      </div>
+      </label>
     </div>
-
-    <div class="grid2" style="margin-top:0.5rem">
-      <div>
-        <label for="audio_rate">{{ _('sdr.audio_rate') }}</label>
-        <input id="audio_rate" name="audio_sample_rate_hz" type="number" value="{{ audio.sample_rate_hz }}">
-      </div>
-      <div>
-        <label for="bitrate">{{ _('sdr.bitrate') }}</label>
-        <input id="bitrate" name="mp3_bitrate_kbps" type="number" value="{{ audio.mp3_bitrate_kbps }}">
-      </div>
-    </div>
-    <label class="check" style="margin-top:0.75rem;display:block">
-      <input type="checkbox" name="discard_noise_only" value="1"
-             {% if audio.get('discard_noise_only', True) %}checked{% endif %}>
-      {{ _('sdr.discard_noise') }}
-    </label>
-    <p class="muted">{{ _('sdr.discard_noise_help') }}</p>
-
-    {% if bandwidth_warnings %}
-    <p class="flash warn" style="margin-top:1rem">
-      {% for w in bandwidth_warnings %}{{ w }}<br>{% endfor %}
-    </p>
-    {% endif %}
 
     <div class="actions">
-      <button class="btn" type="submit" name="action" value="save">{{ _('common.save') }}</button>
+      <button class="btn" type="submit">{{ _('common.save') }}</button>
+      {% if receivers|length > 1 %}
+      <button class="btn secondary" type="submit" name="action" value="delete_receiver"
+              onclick="return confirm({{ _('sdr.delete_rx_confirm')|tojson }});">{{ _('sdr.delete_rx') }}</button>
+      {% endif %}
+    </div>
+  </form>
+  {% endfor %}
+
+  <form method="post" class="actions" style="margin-top:0.5rem">
+    <input type="hidden" name="action" value="add_receiver">
+    <button class="btn secondary" type="submit">{{ _('sdr.add_receiver') }}</button>
+  </form>
+</div>
+
+<div class="card">
+  <h2>{{ _('sdr.audio_h') }}</h2>
+  <form method="post">
+    <input type="hidden" name="action" value="save_audio">
+    <div class="form-grid">
+      <label>{{ _('sdr.audio_rate') }}
+        <input name="audio_sample_rate_hz" type="number" value="{{ audio.sample_rate_hz }}">
+      </label>
+      <label>{{ _('sdr.bitrate') }}
+        <input name="mp3_bitrate_kbps" type="number" value="{{ audio.mp3_bitrate_kbps }}">
+      </label>
+      <label class="row-check rx-check-field">
+        <input type="checkbox" name="discard_noise_only" value="1"
+               {% if audio.get('discard_noise_only', True) %}checked{% endif %}>
+        {{ _('sdr.discard_noise') }}
+      </label>
+    </div>
+    <p class="muted">{{ _('sdr.discard_noise_help') }}</p>
+    <div class="actions">
+      <button class="btn" type="submit">{{ _('common.save') }}</button>
       <button class="btn secondary" type="submit" name="action" value="save_restart">{{ _('sdr.save_restart') }}</button>
     </div>
   </form>
 </div>
+
+{% if bandwidth_warnings %}
+<div class="card">
+  <p class="flash warn" style="margin:0">
+    {% for w in bandwidth_warnings %}{{ w }}{% if not loop.last %}<br>{% endif %}{% endfor %}
+  </p>
+</div>
+{% endif %}
 {% endblock %}

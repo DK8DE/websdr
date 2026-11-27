@@ -7,7 +7,7 @@
   <table>
     <thead>
       <tr>
-        <th>{{ _('relays.id') }}</th><th>{{ _('relays.name') }}</th><th>{{ _('relays.freq') }}</th><th>{{ _('relays.filter') }}</th><th>{{ _('relays.status') }}</th><th></th>
+        <th>{{ _('relays.id') }}</th><th>{{ _('relays.name') }}</th><th>{{ _('relays.freq') }}</th><th>{{ _('relays.modulation') }}</th><th>{{ _('relays.receiver') }}</th><th>{{ _('relays.filter') }}</th><th>{{ _('relays.status') }}</th><th></th>
       </tr>
     </thead>
     <tbody>
@@ -16,6 +16,8 @@
         <td><code>{{ r.id }}</code></td>
         <td>{{ r.name }}</td>
         <td>{{ '%.3f'|format(r.frequency_hz/1e6) }} MHz</td>
+        <td><code>{{ (r.modulation or 'nfm')|upper }}</code></td>
+        <td><code>{{ r.receiver or default_receiver }}</code></td>
         <td class="muted">
           HP {{ r.filter.highpass_hz }} /
           LP {{ r.filter.lowpass_hz }}

@@ -35,12 +35,15 @@ apt-get update -y
 apt-get install -y \
   python3 python3-venv python3-pip \
   rtl-sdr librtlsdr0 \
+  hackrf soapysdr0.8-module-hackrf python3-soapysdr soapysdr-tools \
   lame cifs-utils exfatprogs \
   network-manager usbutils curl ca-certificates
 
 echo "[2/8] RTL-SDR Kernel-Treiber deaktivieren …"
 install -m 644 "$ROOT/packaging/blacklist-rtl-dvb.conf" /etc/modprobe.d/blacklist-rtl-dvb.conf
 install -m 644 "$ROOT/packaging/99-websdr-rtl-sdr.rules" /etc/udev/rules.d/99-websdr-rtl-sdr.rules
+[[ -f "$ROOT/packaging/53-hackrf.rules" ]] && \
+  install -m 644 "$ROOT/packaging/53-hackrf.rules" /etc/udev/rules.d/53-hackrf.rules
 udevadm control --reload-rules || true
 udevadm trigger || true
 for m in dvb_usb_rtl28xxu dvb_usb_v2 rtl2832_sdr rtl2832 rtl2830 r820t dvb_core; do

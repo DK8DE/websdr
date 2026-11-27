@@ -70,6 +70,8 @@ from ftp_creds import (  # noqa: E402
 from sdr_device import (  # noqa: E402
     hardware_freq_hz,
     list_rtl_devices,
+    list_sdr_devices,
+    normalize_driver,
     validate_center_with_offset,
 )
 from storage_nas import (  # noqa: E402
@@ -99,9 +101,11 @@ from network_nm import (  # noqa: E402
     confirm_network,
     device_detail,
     ensure_wifi_autoconnect,
+    get_hostname,
     list_devices,
     nm_available,
     pending_info,
+    set_hostname,
     wifi_connect,
     wifi_disconnect,
     wifi_forget,
@@ -259,6 +263,17 @@ def _i18n_context():
     }
 
 
+@app.context_processor
+def _restart_banner_context():
+    """Neustart-Hinweis für alle eingeloggten Seiten (nicht nur Dienste)."""
+    if not session.get("user"):
+        return {"restart_needed_banner": None}
+    try:
+        return {"restart_needed_banner": restart_needed()}
+    except Exception:
+        return {"restart_needed_banner": None}
+
+
 @app.after_request
 def _i18n_after_request(resp):
     lang = getattr(g, "locale", None)
@@ -319,6 +334,23 @@ def _parse_notch(text: str) -> list:
     return out
 
 
+_MOD_OK = frozenset({"nfm", "wfm", "usb", "lsb"})
+_MOD_ALIASES = {
+    "fm": "nfm",
+    "nbfm": "nfm",
+    "narrow": "nfm",
+    "wide": "wfm",
+    "wbfm": "wfm",
+    "fm-wide": "wfm",
+}
+
+
+def _norm_mod_ui(value) -> str:
+    m = str(value or "nfm").strip().lower()
+    m = _MOD_ALIASES.get(m, m)
+    return m if m in _MOD_OK else "nfm"
+
+
 def _defaults_relay(cfg) -> dict:
     d = cfg.defaults
     return {
@@ -328,6 +360,9 @@ def _defaults_relay(cfg) -> dict:
         "frequency_hz": 145_700_000.0,
         "record": True,
         "comment": "",
+        "receiver": cfg.default_receiver_id,
+        "modulation": "nfm",
+        "bandwidth_hz": 0.0,
         "squelch": deepcopy(d.get("squelch", {})),
         "filter": deepcopy(d.get("filter", {})),
         "input_enabled": False,
@@ -346,6 +381,9 @@ def _relay_view(entry: dict, defaults: dict) -> dict:
         "frequency_hz": float(entry.get("frequency_hz", 0)),
         "record": bool(entry.get("record", True)),
         "comment": entry.get("comment", ""),
+        "receiver": str(entry.get("receiver") or "").strip(),
+        "modulation": _norm_mod_ui(entry.get("modulation")),
+        "bandwidth_hz": float(entry.get("bandwidth_hz") or 0),
         "squelch": sq,
         "filter": filt,
         "input_enabled": bool(inp.get("enabled", False)),
@@ -483,115 +521,215 @@ def api_dashboard():
     )
 
 
+def _receivers_raw(raw: dict) -> list[dict]:
+    rows = raw.get("receivers")
+    if isinstance(rows, list) and rows:
+        return [r for r in rows if isinstance(r, dict)]
+    sdr = deepcopy(raw.get("sdr") or {})
+    sdr.setdefault("id", "main")
+    sdr.setdefault("enabled", True)
+    raw["receivers"] = [sdr]
+    return raw["receivers"]
+
+
+def _sync_legacy_sdr(raw: dict) -> None:
+    """Erstes receivers[]-Element nach sdr spiegeln (Kompatibilität)."""
+    rows = _receivers_raw(raw)
+    if rows:
+        raw["sdr"] = deepcopy(rows[0])
+
+
 @app.route("/sdr", methods=["GET", "POST"])
 @login_required
 def sdr_settings():
     cfg = _cfg()
     if request.method == "POST":
         raw = deepcopy(cfg.raw)
-        sdr = raw.setdefault("sdr", {})
         audio = raw.setdefault("audio", {})
-        sdr["driver"] = (request.form.get("driver") or "rtl-sdr").strip().lower()
+        action = (request.form.get("action") or "save_receiver").strip()
+        receivers = _receivers_raw(raw)
+
+        if action == "add_receiver":
+            used = {str(r.get("id")) for r in receivers}
+            n = 2
+            while f"rx{n}" in used:
+                n += 1
+            receivers.append(
+                {
+                    "id": f"rx{n}",
+                    "enabled": True,
+                    "driver": "hackrf",
+                    "device_index": 0,
+                    "serial": "",
+                    "ppm": 0,
+                    "gain_db": 0,
+                    "lna_gain": 24,
+                    "vga_gain": 20,
+                    "amp_enable": False,
+                    "hardware_offset_hz": 0.0,
+                    "sample_rate_hz": 2_000_000,
+                    "center_freq_mode": "auto",
+                    "center_freq_hz": None,
+                    "block_ms": 50,
+                    "channel_bw_hz": 12500,
+                }
+            )
+            raw["receivers"] = receivers
+            _sync_legacy_sdr(raw)
+            cfg.raw = raw
+            save_config(cfg, CONFIG_PATH)
+            _flash("flash.sdr_rx_added", "ok")
+            mark_restart_needed("Empfänger hinzugefügt")
+            return redirect(url_for("sdr_settings"))
+
+        if action == "delete_receiver":
+            rid = (request.form.get("rx_id") or "").strip()
+            if len(receivers) <= 1:
+                _flash("flash.sdr_rx_last", "err")
+            else:
+                raw["receivers"] = [r for r in receivers if str(r.get("id")) != rid]
+                _sync_legacy_sdr(raw)
+                cfg.raw = raw
+                save_config(cfg, CONFIG_PATH)
+                _flash("flash.sdr_rx_deleted", "ok")
+                mark_restart_needed("Empfänger entfernt")
+            return redirect(url_for("sdr_settings"))
+
+        if action in ("save_audio", "save_restart"):
+            audio["sample_rate_hz"] = int(float(request.form.get("audio_sample_rate_hz") or 16000))
+            audio["mp3_bitrate_kbps"] = int(float(request.form.get("mp3_bitrate_kbps") or 32))
+            audio["discard_noise_only"] = "discard_noise_only" in request.form
+            cfg.raw = raw
+            save_config(cfg, CONFIG_PATH)
+            _flash("flash.sdr_saved", "ok")
+            if action == "save_restart":
+                ok, msg = _restart_multi_rx()
+                flash(msg, "ok" if ok else "err")
+            else:
+                mark_restart_needed("Audio-Einstellungen geändert")
+            return redirect(url_for("sdr_settings"))
+
+        # save_receiver
+        rid = (request.form.get("rx_id") or "").strip()
+        target = next((r for r in receivers if str(r.get("id")) == rid), None)
+        if target is None:
+            _flash("flash.sdr_rx_missing", "err")
+            return redirect(url_for("sdr_settings"))
+        target["enabled"] = "enabled" in request.form
+        target["driver"] = normalize_driver(request.form.get("driver") or "rtl-sdr")
         pick = (request.form.get("device_pick") or "").strip()
-        if "|" in pick:
-            idx_s, ser = pick.split("|", 1)
+        # Format: driver|index|serial
+        if pick.count("|") >= 2:
+            _drv, idx_s, ser = pick.split("|", 2)
             try:
-                sdr["device_index"] = int(idx_s)
+                target["device_index"] = int(idx_s)
             except ValueError:
-                sdr["device_index"] = 0
-            sdr["serial"] = ser.strip()
-        else:
-            # unverändert lassen, wenn nichts gewählt
-            sdr.setdefault("device_index", 0)
-            sdr.setdefault("serial", "")
+                target["device_index"] = 0
+            target["serial"] = ser.strip()
         try:
-            sdr["hardware_offset_hz"] = float(request.form.get("hardware_offset_khz") or 0) * 1e3
+            target["hardware_offset_hz"] = float(request.form.get("hardware_offset_khz") or 0) * 1e3
         except ValueError:
-            sdr["hardware_offset_hz"] = 0.0
-        sdr["ppm"] = int(float(request.form.get("ppm") or 0))
-        sdr["gain_db"] = float(request.form.get("gain_db") or 40.2)
+            target["hardware_offset_hz"] = 0.0
+        target["ppm"] = int(float(request.form.get("ppm") or 0))
+        target["gain_db"] = float(request.form.get("gain_db") or target.get("gain_db") or 40.2)
+        target["lna_gain"] = int(float(request.form.get("lna_gain") or target.get("lna_gain") or 24))
+        target["vga_gain"] = int(float(request.form.get("vga_gain") or target.get("vga_gain") or 20))
+        target["amp_enable"] = "amp_enable" in request.form
         rate = (request.form.get("sample_rate_hz") or "auto").strip().lower()
-        sdr["sample_rate_hz"] = "auto" if rate == "auto" else int(float(rate))
-        sdr["center_freq_mode"] = request.form.get("center_freq_mode") or "auto"
-        sdr["block_ms"] = int(float(request.form.get("block_ms") or 100))
+        target["sample_rate_hz"] = "auto" if rate == "auto" else int(float(rate))
+        target["center_freq_mode"] = request.form.get("center_freq_mode") or "auto"
+        target["block_ms"] = int(float(request.form.get("block_ms") or 100))
         mhz = request.form.get("center_freq_mhz") or ""
         if mhz.strip():
-            sdr["center_freq_hz"] = int(float(mhz) * 1e6)
+            target["center_freq_hz"] = int(float(mhz) * 1e6)
         else:
-            sdr["center_freq_hz"] = None
-        audio["sample_rate_hz"] = int(float(request.form.get("audio_sample_rate_hz") or 16000))
-        audio["mp3_bitrate_kbps"] = int(float(request.form.get("mp3_bitrate_kbps") or 32))
-        audio["discard_noise_only"] = "discard_noise_only" in request.form
+            target["center_freq_hz"] = None
+        raw["receivers"] = receivers
+        _sync_legacy_sdr(raw)
         cfg.raw = raw
         save_config(cfg, CONFIG_PATH)
         get_logger("WEB").info(
-            "SDR gespeichert: driver=%s serial=%s offset_hz=%s ppm=%s",
-            sdr.get("driver"),
-            sdr.get("serial"),
-            sdr.get("hardware_offset_hz"),
-            sdr.get("ppm"),
+            "SDR Empfänger %s gespeichert: driver=%s serial=%s",
+            rid,
+            target.get("driver"),
+            target.get("serial"),
         )
         _flash("flash.sdr_saved", "ok")
-        if request.form.get("action") == "save_restart":
-            ok, msg = _restart_multi_rx()
-            flash(msg, "ok" if ok else "err")
-        else:
-            mark_restart_needed("SDR-Einstellungen geändert")
+        mark_restart_needed("SDR-Einstellungen geändert")
         return redirect(url_for("sdr_settings"))
 
-    # Bei laufendem Empfang Stick nicht abfragen (pyrtlsdr blockiert sonst ~1–2 s)
     rx_busy = _service_active() == "active"
     if rx_busy:
         from sdr_device import SdrDeviceInfo
 
-        ser = str(cfg.sdr.get("serial") or "").strip()
-        idx = int(cfg.sdr.get("device_index") or 0)
-        devices = [
-            SdrDeviceInfo(
-                index=idx,
-                serial=ser or f"index-{idx}",
-                label=(
-                    f"RTL-SDR #{idx} · SN {ser} (in Betrieb)"
-                    if ser
-                    else f"RTL-SDR #{idx} (in Betrieb)"
-                ),
+        devices = []
+        for rx in cfg.receivers:
+            ser = str(rx.get("serial") or "").strip()
+            idx = int(rx.get("device_index") or 0)
+            drv = normalize_driver(str(rx.get("driver") or "rtl-sdr"))
+            devices.append(
+                SdrDeviceInfo(
+                    index=idx,
+                    serial=ser or f"index-{idx}",
+                    label=f"{drv} #{idx}" + (f" · SN {ser}" if ser else "") + " (in Betrieb)",
+                    driver=drv,
+                )
             )
-        ]
     else:
-        devices = list_rtl_devices()
-    try:
-        center = cfg.center_freq_hz()
-    except ValueError:
-        center = 0.0
-    hw_off = float(cfg.sdr.get("hardware_offset_hz") or 0)
-    hw_lo_mhz = hardware_freq_hz(center, hw_off) / 1e6 if center else None
-    bw_warn = []
-    if cfg.enabled_relays:
-        bw_warn = cfg.validate_bandwidth()
+        try:
+            devices = list_sdr_devices()
+        except Exception:
+            devices = list_rtl_devices()
+
+    bw_warn = cfg.validate_bandwidth() if cfg.enabled_relays else []
+    for rx in cfg.enabled_receivers:
+        rid = str(rx.get("id") or "")
+        chs = cfg.channels_for_receiver(rid)
+        if not chs:
+            continue
+        try:
+            center = cfg.center_freq_for(rx, chs)
+            rate = cfg.sample_rate_for(rx, chs)
+        except ValueError:
+            continue
         bw_warn += validate_center_with_offset(
             center,
-            hw_off,
-            cfg.sample_rate_hz,
-            [c.frequency_hz for c in cfg.channels],
+            float(rx.get("hardware_offset_hz") or 0),
+            rate,
+            [c.frequency_hz for c in chs],
+            driver=str(rx.get("driver") or "rtl-sdr"),
         )
-    # Defaults für ältere Configs
-    sdr_view = dict(cfg.sdr)
-    sdr_view.setdefault("driver", "rtl-sdr")
-    sdr_view.setdefault("device_index", 0)
-    sdr_view.setdefault("serial", "")
-    sdr_view.setdefault("hardware_offset_hz", 0)
+
+    receivers_view = []
+    for rx in cfg.receivers:
+        v = dict(rx)
+        v.setdefault("id", "main")
+        v.setdefault("enabled", True)
+        v["driver"] = normalize_driver(str(v.get("driver") or "rtl-sdr"))
+        v.setdefault("device_index", 0)
+        v.setdefault("serial", "")
+        v.setdefault("hardware_offset_hz", 0)
+        v.setdefault("ppm", 0)
+        v.setdefault("gain_db", 40.2)
+        v.setdefault("lna_gain", 24)
+        v.setdefault("vga_gain", 20)
+        v.setdefault("amp_enable", False)
+        v.setdefault("sample_rate_hz", "auto")
+        v.setdefault("center_freq_mode", "auto")
+        v.setdefault("center_freq_hz", None)
+        v.setdefault("block_ms", 100)
+        receivers_view.append(v)
+
     audio_view = dict(cfg.audio)
-    # Standard: Noise-Gate an (nur explizit false schaltet ab)
     if audio_view.get("discard_noise_only") is None:
         audio_view["discard_noise_only"] = True
     else:
         audio_view["discard_noise_only"] = bool(audio_view.get("discard_noise_only"))
     return render_template(
         "sdr.html",
-        sdr=sdr_view,
+        receivers=receivers_view,
         audio=audio_view,
         devices=devices,
-        hw_lo_mhz=hw_lo_mhz,
         bandwidth_warnings=bw_warn,
     )
 
@@ -601,7 +739,12 @@ def sdr_settings():
 def relays():
     cfg = _cfg()
     items = [_relay_view(e, cfg.defaults) for e in cfg.raw.get("relays", [])]
-    return render_template("relays.html", relays=items)
+    return render_template(
+        "relays.html",
+        relays=items,
+        receivers=cfg.receivers,
+        default_receiver=cfg.default_receiver_id,
+    )
 
 
 @app.route("/relays/new", methods=["GET", "POST"])
@@ -611,7 +754,12 @@ def relay_new():
     blank = _defaults_relay(cfg)
     if request.method == "POST":
         return _save_relay(cfg, None, is_new=True)
-    return render_template("relay_edit.html", relay=blank, is_new=True)
+    return render_template(
+        "relay_edit.html",
+        relay=blank,
+        is_new=True,
+        receivers=cfg.receivers,
+    )
 
 
 @app.route("/relays/<relay_id>", methods=["GET", "POST"])
@@ -629,6 +777,7 @@ def relay_edit(relay_id: str):
         "relay_edit.html",
         relay=_relay_view(entry, cfg.defaults),
         is_new=False,
+        receivers=cfg.receivers,
     )
 
 
@@ -677,6 +826,9 @@ def _save_relay(cfg, relay_id: str | None, is_new: bool):
         "frequency_hz": int(mhz * 1e6),
         "record": "record" in request.form,
         "comment": request.form.get("comment") or "",
+        "receiver": (request.form.get("receiver") or "").strip(),
+        "modulation": _norm_mod_ui(request.form.get("modulation")),
+        "bandwidth_hz": float(request.form.get("bandwidth_khz") or 0) * 1e3,
         "squelch": {
             "threshold": float(request.form.get("squelch_threshold") or 0),
             "open_ratio": float(request.form.get("squelch_open_ratio") or 0.96),
@@ -700,6 +852,15 @@ def _save_relay(cfg, relay_id: str | None, is_new: bool):
             ),
         },
     }
+    # SSB: NFM-Quieting-Ratios (<1) → Power-Defaults speichern
+    if entry["modulation"] in ("usb", "lsb"):
+        sq = entry["squelch"]
+        if float(sq.get("open_ratio") or 0) < 1.05:
+            sq["open_ratio"] = 3.0
+        if float(sq.get("close_ratio") or 0) < 1.05 or float(sq["close_ratio"]) >= float(
+            sq["open_ratio"]
+        ):
+            sq["close_ratio"] = max(1.2, float(sq["open_ratio"]) * (2.0 / 3.0))
 
     prev = next((e for e in relays if e.get("id") == (relay_id if not is_new else None)), None)
     if is_new:
@@ -1227,11 +1388,13 @@ def services_page():
         ok, msg = service_control(key, action)
         flash(msg, "ok" if ok else "err")
         get_logger("WEB").info("Dienst %s %s → %s", key, action, "ok" if ok else msg)
+        nxt = (request.form.get("next") or "").strip()
+        if nxt.startswith("/") and not nxt.startswith("//"):
+            return redirect(nxt)
         return redirect(url_for("services_page"))
     return render_template(
         "services.html",
         services=all_statuses(),
-        restart_needed=restart_needed(),
     )
 
 
@@ -1268,6 +1431,7 @@ def network_page():
             wifi_networks=wifi_networks or [],
             wifi_ssid=wifi_ssid,
             wifi_saved=wifi_saved_connections(),
+            hostname=get_hostname(),
         )
 
     if not nm_available():
@@ -1283,6 +1447,7 @@ def network_page():
             wifi_networks=[],
             wifi_ssid="",
             wifi_saved=[],
+            hostname=get_hostname(),
         )
 
     wifi_ssid = (request.args.get("ssid") or "").strip()
@@ -1335,6 +1500,11 @@ def network_page():
             ok, msg = wifi_forget(key)
             flash(msg, "ok" if ok else "err")
             log.info("WLAN-Forget %s: %s", key, msg)
+            return redirect(url_for("network_page"))
+        if action == "hostname":
+            ok, msg = set_hostname(request.form.get("hostname") or "")
+            flash(msg, "ok" if ok else "err")
+            log.info("Hostname: %s", msg)
             return redirect(url_for("network_page"))
 
     do_scan = request.args.get("scan") in ("1", "true", "yes")

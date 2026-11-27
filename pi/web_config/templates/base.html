@@ -89,6 +89,18 @@
       {% endfor %}
     {% endwith %}
 
+    {% if session.get('user') %}
+    <div class="flash warn" id="global-restart-needed" {% if not restart_needed_banner %}hidden{% endif %}>
+      {{ _('services.restart_needed') }}
+      <span data-k="restart_reason">{% if restart_needed_banner %}{{ restart_needed_banner.reason }}{% endif %}</span>
+      <form method="post" action="{{ url_for('services_page') }}" style="display:inline;margin-left:.5rem">
+        <input type="hidden" name="key" value="multi-rx">
+        <input type="hidden" name="next" value="{{ request.path }}">
+        <button class="btn small" type="submit" name="action" value="restart">{{ _('services.restart_now') }}</button>
+      </form>
+    </div>
+    {% endif %}
+
     {% block body %}{% endblock %}
   </div>
   <script>

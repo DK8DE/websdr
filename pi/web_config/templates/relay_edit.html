@@ -17,6 +17,32 @@
         <input id="frequency_mhz" name="frequency_mhz" type="number" step="0.0001" required
                value="{{ '%.4f'|format(relay.frequency_hz/1e6) }}">
 
+        <label for="receiver">{{ _('relay_edit.receiver') }}</label>
+        <select id="receiver" name="receiver">
+          <option value="">{{ _('relay_edit.receiver_default') }}</option>
+          {% for rx in receivers %}
+          <option value="{{ rx.id }}" {% if relay.receiver == rx.id %}selected{% endif %}>
+            {{ rx.id }} · {{ rx.driver }}{% if not rx.enabled %} ({{ _('common.off') }}){% endif %}
+          </option>
+          {% endfor %}
+        </select>
+        <p class="muted">{{ _('relay_edit.receiver_help') }}</p>
+
+        <label for="modulation">{{ _('relay_edit.modulation') }}</label>
+        <select id="modulation" name="modulation">
+          <option value="nfm" {% if relay.modulation == 'nfm' %}selected{% endif %}>{{ _('relay_edit.mod_nfm') }}</option>
+          <option value="wfm" {% if relay.modulation == 'wfm' %}selected{% endif %}>{{ _('relay_edit.mod_wfm') }}</option>
+          <option value="usb" {% if relay.modulation == 'usb' %}selected{% endif %}>{{ _('relay_edit.mod_usb') }}</option>
+          <option value="lsb" {% if relay.modulation == 'lsb' %}selected{% endif %}>{{ _('relay_edit.mod_lsb') }}</option>
+        </select>
+        <p class="muted">{{ _('relay_edit.modulation_help') }}</p>
+
+        <label for="bandwidth_khz">{{ _('relay_edit.bandwidth') }}</label>
+        <input id="bandwidth_khz" name="bandwidth_khz" type="number" step="0.1" min="0"
+               value="{{ '%.1f'|format(relay.bandwidth_hz/1e3) if relay.bandwidth_hz else '' }}"
+               placeholder="{{ _('relay_edit.bandwidth_auto') }}">
+        <p class="muted">{{ _('relay_edit.bandwidth_help') }}</p>
+
         <label for="comment">{{ _('relay_edit.comment') }}</label>
         <input id="comment" name="comment" type="text" value="{{ relay.comment }}">
 
@@ -43,22 +69,24 @@
 
       <div>
         <h2 style="font-size:1rem">{{ _('relay_edit.squelch_h') }}</h2>
-        <label for="threshold">{{ _('relay_edit.threshold') }}</label>
-        <input id="threshold" name="squelch_threshold" type="number" step="0.0001"
+        <p class="muted" id="squelch_help"></p>
+        <label for="threshold" id="threshold_label">{{ _('relay_edit.threshold') }}</label>
+        <input id="threshold" name="squelch_threshold" type="number" min="0" step="any"
                value="{{ relay.squelch.threshold }}">
 
-        <label for="open_ratio">{{ _('relay_edit.open_ratio') }}</label>
-        <input id="open_ratio" name="squelch_open_ratio" type="number" step="0.001"
+        <label for="open_ratio" id="open_ratio_label">{{ _('relay_edit.open_ratio') }}</label>
+        <input id="open_ratio" name="squelch_open_ratio" type="number" min="0" step="any"
                value="{{ relay.squelch.open_ratio }}">
+        <p class="muted" id="open_ratio_help"></p>
 
         <label for="hang_s">{{ _('relay_edit.hang_s') }}</label>
-        <input id="hang_s" name="squelch_hang_s" type="number" step="0.1" value="{{ relay.squelch.hang_s }}">
+        <input id="hang_s" name="squelch_hang_s" type="number" min="0" step="0.1" value="{{ relay.squelch.hang_s }}">
 
         <label for="tail_s">{{ _('relay_edit.tail_s') }}</label>
-        <input id="tail_s" name="squelch_tail_s" type="number" step="0.1" value="{{ relay.squelch.tail_s }}">
+        <input id="tail_s" name="squelch_tail_s" type="number" min="0" step="0.1" value="{{ relay.squelch.tail_s }}">
 
         <label for="prebuffer_s">{{ _('relay_edit.prebuffer_s') }}</label>
-        <input id="prebuffer_s" name="squelch_prebuffer_s" type="number" step="0.1" value="{{ relay.squelch.prebuffer_s }}">
+        <input id="prebuffer_s" name="squelch_prebuffer_s" type="number" min="0" step="0.1" value="{{ relay.squelch.prebuffer_s }}">
       </div>
     </div>
 
@@ -108,6 +136,48 @@
   f.addEventListener('input', upd);
   s.addEventListener('input', upd);
   upd();
+
+  const mod = document.getElementById('modulation');
+  const openRatio = document.getElementById('open_ratio');
+  const hang = document.getElementById('hang_s');
+  const tail = document.getElementById('tail_s');
+  const thrLabel = document.getElementById('threshold_label');
+  const openLabel = document.getElementById('open_ratio_label');
+  const sqHelp = document.getElementById('squelch_help');
+  const openHelp = document.getElementById('open_ratio_help');
+  let prevSsb = null;
+
+  function isSsb(v){ return v === 'usb' || v === 'lsb'; }
+
+  function syncSquelchUi(applyDefaults) {
+    const ssb = isSsb(mod.value);
+    if (thrLabel) thrLabel.textContent = t(ssb ? 'relay_edit.threshold_ssb' : 'relay_edit.threshold');
+    if (openLabel) openLabel.textContent = t(ssb ? 'relay_edit.open_ratio_ssb' : 'relay_edit.open_ratio');
+    if (sqHelp) sqHelp.textContent = t(ssb ? 'relay_edit.squelch_help_ssb' : 'relay_edit.squelch_help_fm');
+    if (openHelp) openHelp.textContent = ssb ? t('relay_edit.open_ratio_help_ssb') : '';
+    if (openRatio) {
+      openRatio.min = ssb ? '1' : '0';
+      openRatio.step = 'any';
+    }
+    if (applyDefaults && prevSsb !== null && prevSsb !== ssb) {
+      const cur = parseFloat(openRatio && openRatio.value);
+      if (ssb && (!isFinite(cur) || cur < 1.05)) {
+        openRatio.value = '3.0';
+        if (hang && parseFloat(hang.value) >= 4.5) hang.value = '2.5';
+        if (tail && parseFloat(tail.value) >= 1.9) tail.value = '1.5';
+      } else if (!ssb && isFinite(cur) && cur >= 1.05) {
+        openRatio.value = '0.96';
+        if (hang && parseFloat(hang.value) <= 3.0) hang.value = '5';
+        if (tail && parseFloat(tail.value) <= 1.6) tail.value = '2';
+      }
+    }
+    prevSsb = ssb;
+  }
+
+  if (mod) {
+    mod.addEventListener('change', function () { syncSquelchUi(true); });
+    syncSquelchUi(false);
+  }
 })();
 </script>
 {% endblock %}

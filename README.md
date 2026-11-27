@@ -1,6 +1,6 @@
 # WebSDR
 
-Relais-Aufzeichnung mit RTL-SDR auf dem Raspberry Pi: Multi-Kanal-NFM, MP3, JSON-Index, USB/NAS/FTP, lokale Config-UI und öffentlicher Player.
+Relais-Aufzeichnung mit RTL-SDR und optional HackRF auf dem Raspberry Pi: Multi-Kanal-NFM, parallel mehrere Empfänger für verschiedene Bereiche, MP3, JSON-Index, USB/NAS/FTP, lokale Config-UI und öffentlicher Player.
 
 ## Schnellstart (Pi / Debian)
 

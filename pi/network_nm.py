@@ -308,6 +308,10 @@ def wifi_disconnect(device: str = "") -> tuple[bool, str]:
     st = wifi_status()
     ifname = (device or st.get("device") or "").strip()
     if not ifname:
+        # Fallback: erstes WLAN-Gerät
+        devs = wifi_devices()
+        ifname = (devs[0].get("device") if devs else "") or ""
+    if not ifname:
         return False, "Kein WLAN-Gerät."
     code, out, err = _run(["nmcli", "device", "disconnect", ifname], sudo=True, timeout=45)
     if code != 0:
@@ -315,19 +319,83 @@ def wifi_disconnect(device: str = "") -> tuple[bool, str]:
     return True, f"{ifname} getrennt."
 
 
+def _wifi_active_ids() -> tuple[str, str, str]:
+    """(name, uuid, device) der aktiven WLAN-Verbindung, sonst leer."""
+    code, out, _ = _run(
+        ["nmcli", "-t", "-f", "NAME,UUID,TYPE,DEVICE", "connection", "show", "--active"]
+    )
+    if code != 0:
+        st = wifi_status()
+        return (st.get("connection") or "", "", st.get("device") or "")
+    for line in out.splitlines():
+        parts = _split_nmcli_terse(line)
+        if len(parts) < 3:
+            continue
+        name, uuid, typ = parts[0], parts[1], parts[2]
+        device = parts[3] if len(parts) > 3 else ""
+        if typ not in ("802-11-wireless", "wifi", "wireless"):
+            continue
+        return name, uuid, device if device not in ("", "--") else ""
+    st = wifi_status()
+    return (st.get("connection") or "", "", st.get("device") or "")
+
+
+def _wifi_conn_ssid(uuid_or_name: str) -> str:
+    code, out, _ = _run(
+        ["nmcli", "-g", "802-11-wireless.ssid", "connection", "show", uuid_or_name]
+    )
+    return (out or "").strip() if code == 0 else ""
+
+
 def wifi_forget(name_or_uuid: str) -> tuple[bool, str]:
-    """Gespeicherte WLAN-Verbindung löschen (Vergessen)."""
+    """Gespeicherte WLAN-Verbindung löschen; bei aktiver Verbindung zuerst trennen."""
     key = (name_or_uuid or "").strip()
     if not key:
         return False, "Keine Verbindung angegeben."
-    # Aktive Verbindung zuerst trennen
-    st = wifi_status()
-    if (st.get("connection") or "") == key or key in (st.get("connection") or ""):
-        wifi_disconnect(st.get("device") or "")
-    code, out, err = _run(["nmcli", "connection", "delete", key], sudo=True, timeout=45)
+
+    rows = wifi_saved_connections()
+    match = next((r for r in rows if r["uuid"] == key or r["name"] == key), None)
+    uuid = (match or {}).get("uuid") or key
+    name = (match or {}).get("name") or key
+    ssid = _wifi_conn_ssid(uuid) or name
+
+    active_name, active_uuid, active_dev = _wifi_active_ids()
+    in_use = bool(
+        (active_uuid and active_uuid == uuid)
+        or (active_name and active_name == name)
+        or (match and match.get("active"))
+        or (match and match.get("device"))
+    )
+    if in_use:
+        wifi_disconnect(active_dev or (match or {}).get("device") or "")
+
+    # Primär per UUID löschen
+    code, out, err = _run(["nmcli", "connection", "delete", uuid], sudo=True, timeout=45)
     if code != 0:
-        return False, err or out or "Vergessen fehlgeschlagen"
-    return True, f"„{key}“ vergessen."
+        # Fallback: Name
+        code2, out2, err2 = _run(
+            ["nmcli", "connection", "delete", name], sudo=True, timeout=45
+        )
+        if code2 != 0:
+            return False, err or err2 or out or out2 or "Vergessen fehlgeschlagen"
+
+    # Doppelte Profile mit gleichem Namen/SSID mitlöschen
+    for r in wifi_saved_connections():
+        same = r["uuid"] == uuid or r["name"] == name
+        if not same and ssid:
+            same = (_wifi_conn_ssid(r["uuid"]) or "") == ssid
+        if same:
+            _run(["nmcli", "connection", "delete", r["uuid"]], sudo=True, timeout=45)
+
+    # Verifizieren
+    left = [
+        r
+        for r in wifi_saved_connections()
+        if r["uuid"] == uuid or r["name"] == name or (_wifi_conn_ssid(r["uuid"]) or "") == ssid
+    ]
+    if left:
+        return False, f"„{ssid}“ konnte nicht vollständig entfernt werden."
+    return True, f"„{ssid}“ vergessen" + (" und getrennt." if in_use else ".")
 
 
 def wifi_saved_connections() -> list[dict[str, Any]]:
@@ -338,7 +406,7 @@ def wifi_saved_connections() -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = []
     if code != 0:
         return rows
-    active = (wifi_status().get("connection") or "").strip()
+    active_name, active_uuid, _active_dev = _wifi_active_ids()
     for line in out.splitlines():
         parts = _split_nmcli_terse(line)
         if len(parts) < 4:
@@ -347,13 +415,17 @@ def wifi_saved_connections() -> list[dict[str, Any]]:
         device = parts[4] if len(parts) > 4 else ""
         if typ not in ("802-11-wireless", "wifi", "wireless"):
             continue
+        device = device if device not in ("", "--") else ""
+        active = bool(device) or name == active_name or (
+            bool(active_uuid) and uuid == active_uuid
+        )
         rows.append(
             {
                 "name": name,
                 "uuid": uuid,
                 "autoconnect": autoconnect.lower() in ("yes", "true", "1"),
-                "device": device if device not in ("", "--") else "",
-                "active": name == active,
+                "device": device,
+                "active": active,
             }
         )
     rows.sort(key=lambda r: (not r["active"], r["name"].lower()))
@@ -758,3 +830,38 @@ def rollback_if_unconfirmed() -> tuple[bool, str]:
     except OSError:
         pass
     return ok, msg
+
+
+HOSTNAME_SCRIPT = Path(__file__).resolve().parent / "hostname_cfg.sh"
+HOSTNAME_RE = re.compile(r"^[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?$")
+
+
+def get_hostname() -> str:
+    """Aktueller Static-Hostname (Netzwerkname)."""
+    code, out, _ = _run(["hostnamectl", "--static"])
+    if code == 0 and out:
+        return out.strip()
+    code, out, _ = _run(["hostname"])
+    return (out or "").strip() or "localhost"
+
+
+def set_hostname(name: str) -> tuple[bool, str]:
+    """Hostname setzen (hostnamectl + /etc/hosts via hostname_cfg.sh)."""
+    name = (name or "").strip()
+    if not name:
+        return False, "Hostname fehlt."
+    if len(name) > 63 or not HOSTNAME_RE.match(name):
+        return False, (
+            "Ungültiger Hostname (1–63 Zeichen, nur Buchstaben/Ziffern/Bindestrich, "
+            "nicht am Anfang/Ende)."
+        )
+    if not HOSTNAME_SCRIPT.is_file():
+        return False, f"Skript fehlt: {HOSTNAME_SCRIPT}"
+    code, out, err = _run(
+        ["bash", str(HOSTNAME_SCRIPT), name],
+        sudo=True,
+        timeout=30,
+    )
+    if code != 0:
+        return False, (err or out or "hostnamectl fehlgeschlagen").strip()
+    return True, out or f"Hostname: {name.lower()}"

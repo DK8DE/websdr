@@ -678,7 +678,47 @@ html[data-theme="dark"] .level-wrap { background: #2a3848; }
   gap: 0.85rem 1rem;
   align-items: end;
 }
-.form-grid label { display: flex; flex-direction: column; gap: 0.3rem; font-size: 0.9rem; }
+.form-grid label { display: flex; flex-direction: column; gap: 0.3rem; font-size: 0.9rem; margin: 0; }
+.form-grid .rx-span-2 { grid-column: span 2; }
+@media (max-width: 720px) {
+  .form-grid .rx-span-2 { grid-column: span 1; }
+}
+
+.rx-panel {
+  background: var(--status-bg);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 0.9rem 1rem 1rem;
+  margin: 0.85rem 0 1rem;
+}
+.rx-panel-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem 1rem;
+  margin-bottom: 0.85rem;
+}
+.rx-panel-head code {
+  margin: 0 0.35rem;
+}
+.rx-panel-head .badge {
+  vertical-align: middle;
+}
+.rx-panel .form-grid {
+  margin-bottom: 0.85rem;
+}
+.rx-panel .actions {
+  margin-top: 0.25rem;
+}
+.rx-enabled {
+  margin-top: 0;
+}
+.rx-check-field {
+  margin-top: 0;
+  align-self: end;
+  min-height: 2.4rem;
+}
 .form-inline {
   display: flex;
   flex-wrap: wrap;

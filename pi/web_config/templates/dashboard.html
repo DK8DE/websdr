@@ -16,18 +16,6 @@
 </div>
 {% endif %}
 
-{% if status.restart_needed %}
-<div class="flash warn" id="dash-restart">
-  {{ _('dash.restart_link') }} <span data-k="restart_reason">{{ status.restart_needed.reason }}</span>
-  · <a href="{{ url_for('services_page') }}">{{ _('dash.services_link') }}</a>
-</div>
-{% else %}
-<div class="flash warn" id="dash-restart" hidden>
-  {{ _('dash.restart_link') }} <span data-k="restart_reason"></span>
-  · <a href="{{ url_for('services_page') }}">{{ _('dash.services_link') }}</a>
-</div>
-{% endif %}
-
 {% if update_check and update_check.newer and update_check.asset_url and not update_dismissed %}
 <div class="flash warn" id="upd-banner">
   {{ _('dash.update_available') }} <strong id="upd-ver">{{ update_check.latest }}</strong> {{ _('dash.update_available_suffix') }}
@@ -332,10 +320,10 @@
     setText('[data-k="sd_message_w"]', d.sd_message || '');
     document.getElementById('dash-sd-stop').hidden = d.sd_state !== 'storage_stop';
     document.getElementById('dash-sd-warn').hidden = d.sd_state !== 'warn';
-    const rr = document.getElementById('dash-restart');
+    const rr = document.getElementById('global-restart-needed');
     if (rr) {
       rr.hidden = !d.restart_needed;
-      if (d.restart_needed) setText('[data-k="restart_reason"]', d.restart_needed.reason || '');
+      if (d.restart_needed) setText('#global-restart-needed [data-k="restart_reason"]', d.restart_needed.reason || '');
     }
     const sys = d.system || {};
     setText('[data-k="temp_c"]', sys.temp_c != null ? sys.temp_c : '—');

@@ -82,14 +82,14 @@ class IqDecimator:
         self.cutoff_hz = cut
         self.stages: list[_FirStage] = []
 
-        # Vorstufe, wenn die Gesamtdezimierung groß ist (z.B. 1024k → 16k = 64)
+        # Grobe CIC-Vordezimierung möglichst groß (HackRF 2 MS/s → sonst FIR zu teuer)
         pre = 1
-        for d in (8, 4, 2):
-            if self.decim % d == 0 and self.decim // d >= 8:
+        for d in (32, 16, 8, 4, 2):
+            if self.decim % d == 0 and self.decim // d >= 4:
                 pre = d
                 break
         if pre > 1:
-            # Ordnung 3: ≥ 77 dB Alias-Dämpfung bei 22 Taps (Pi-2-tauglich)
+            # Ordnung 3: starke Alias-Dämpfung, wenige Taps
             self.stages.append(_FirStage(_cic_taps(pre, 3), pre))
             fs = fs / pre
         h2 = firwin(int(taps), cut, fs=fs)
@@ -101,6 +101,68 @@ class IqDecimator:
         for st in self.stages:
             y = st.process(y)
         return y
+
+
+class MixerBank:
+    """
+    Wenige Kanäle: Mischen + FIR-Dezimierung (günstiger als große FFT bei ≥2 MS/s).
+    """
+
+    def __init__(
+        self,
+        sample_rate: float,
+        decim: int,
+        offsets_hz: list[float],
+        cutoff_hz: float | list[float] = 6250.0,
+        taps: int = 65,
+    ):
+        self.fs = float(sample_rate)
+        self.decim = max(1, int(decim))
+        n_ch = len(offsets_hz)
+        if isinstance(cutoff_hz, (list, tuple)):
+            cuts = [float(c) for c in cutoff_hz]
+            if len(cuts) != n_ch:
+                raise ValueError("cutoff_hz-Liste muss zur Kanalanzahl passen")
+        else:
+            cuts = [float(cutoff_hz)] * n_ch
+        self._dphi = [-2.0 * np.pi * float(o) / self.fs for o in offsets_hz]
+        self._phase = [0.0] * n_ch
+        # Weniger Taps bei hoher Rate – Pi-CPU
+        tap_n = int(taps) if self.fs < 1_500_000 else min(int(taps), 49)
+        self._dec = [
+            IqDecimator(self.fs, self.decim, cut, taps=tap_n) for cut in cuts
+        ]
+        self._lo_cache: dict[tuple[int, int], np.ndarray] = {}
+
+    def process(self, iq: np.ndarray) -> list[np.ndarray]:
+        x = iq.astype(np.complex64, copy=False)
+        n = len(x)
+        # Länge auf Vielfaches der Dezimierung
+        n_use = (n // self.decim) * self.decim
+        if n_use <= 0:
+            return [np.zeros(0, dtype=np.complex64) for _ in self._dec]
+        x = x[:n_use]
+        out: list[np.ndarray] = []
+        for i, dec in enumerate(self._dec):
+            dphi = self._dphi[i]
+            if abs(dphi) < 1e-15:
+                mixed = x
+            else:
+                lo = self._lo_table(i, n_use)
+                mixed = x * lo
+                self._phase[i] = (self._phase[i] + dphi * n_use) % (2.0 * np.pi)
+            out.append(dec.process(mixed))
+        return out
+
+    def _lo_table(self, i: int, n: int) -> np.ndarray:
+        key = (i, n)
+        tab = self._lo_cache.get(key)
+        if tab is None:
+            tab = np.exp(1j * self._dphi[i] * np.arange(n)).astype(np.complex64)
+            self._lo_cache[key] = tab
+            if len(self._lo_cache) > 8:
+                self._lo_cache.pop(next(iter(self._lo_cache)))
+        return tab * np.complex64(np.exp(1j * self._phase[i]))
 
 
 class FftChannelizer:
@@ -118,7 +180,7 @@ class FftChannelizer:
         sample_rate: float,
         decim: int,
         offsets_hz: list[float],
-        cutoff_hz: float = 6250.0,
+        cutoff_hz: float | list[float] = 6250.0,
         nfft: int = 8192,
     ):
         from scipy.signal import firwin
@@ -132,13 +194,23 @@ class FftChannelizer:
         self.hop = self.n - self.overlap
         self.band = self.n // self.decim
         out_nyq = self.fs / self.decim / 2.0
-        cut = max(1000.0, min(float(cutoff_hz), out_nyq * 0.95))
-        self.cutoff_hz = cut
+        n_ch = len(offsets_hz)
+        if isinstance(cutoff_hz, (list, tuple)):
+            cuts = [float(c) for c in cutoff_hz]
+            if len(cuts) != n_ch:
+                raise ValueError("cutoff_hz-Liste muss zur Kanalanzahl passen")
+        else:
+            cuts = [float(cutoff_hz)] * n_ch
+        cuts = [max(800.0, min(c, out_nyq * 0.95)) for c in cuts]
+        self.cutoff_hz = cuts[0] if cuts else 6250.0
+        self.cutoffs_hz = cuts
 
-        h = firwin(self.overlap + 1, cut, fs=self.fs)
         rel = np.arange(-self.band // 2, self.band // 2)
-        H = np.fft.fft(h, self.n)
-        self._hb = H[rel % self.n].astype(np.complex64)
+        self._hb: list[np.ndarray] = []
+        for cut in cuts:
+            h = firwin(self.overlap + 1, cut, fs=self.fs)
+            H = np.fft.fft(h, self.n)
+            self._hb.append(H[rel % self.n].astype(np.complex64))
 
         bin_hz = self.fs / self.n
         self._bins: list[np.ndarray] = []
@@ -154,12 +226,12 @@ class FftChannelizer:
             self._dphi.append(-2.0 * np.pi * resid * self.decim / self.fs)
             self._phase.append(0.0)
 
-        # scipy.fft: complex64, begrenzt auf 2 Worker – lässt Kerne für Upload/Web frei
+        # scipy.fft: 1 Worker – bei 2 MS/s + mehreren Kanälen sind 2 Worker auf dem Pi kontraproduktiv
         try:
             import scipy.fft as _fft
 
-            self._fft = lambda a: _fft.fft(a, axis=1, workers=2)
-            self._ifft = lambda a: _fft.ifft(a, axis=1, workers=2)
+            self._fft = lambda a: _fft.fft(a, axis=1, workers=1)
+            self._ifft = lambda a: _fft.ifft(a, axis=1, workers=1)
         except ImportError:
             self._fft = lambda a: np.fft.fft(a, axis=1)
             self._ifft = lambda a: np.fft.ifft(a, axis=1)
@@ -188,7 +260,7 @@ class FftChannelizer:
 
         out: list[np.ndarray] = []
         for i, c in enumerate(self._c):
-            yb = spec[:, self._bins[i]] * self._hb
+            yb = spec[:, self._bins[i]] * self._hb[i]
             y = self._ifft(np.fft.ifftshift(yb, axes=1))[:, skip:]
             # Phase der Bin-Verschiebung je Rahmen (ganzzahlig, ohne Drift)
             frame_ph = np.exp(-2j * np.pi * ((c * starts) % self.n) / self.n).astype(np.complex64)
@@ -215,7 +287,41 @@ class FftChannelizer:
         return tab * np.complex64(np.exp(1j * self._phase[i]))
 
 
-def cutoff_from_channel_bw(channel_bw_hz: float) -> float:
+def cutoff_from_channel_bw(
+    channel_bw_hz: float, *, modulation: str = "nfm"
+) -> float:
     """Einseitige ZF-Bandbreite ≈ Kanalbreite / 2."""
     bw = float(channel_bw_hz) if channel_bw_hz else 12500.0
+    mod = str(modulation or "nfm").lower()
+    if mod in ("usb", "lsb"):
+        return max(800.0, bw * 0.5)
     return max(3000.0, bw * 0.5)
+
+
+# Standard-Kanalbandbreiten (RF) je Modulation
+MODULATION_BW_HZ = {
+    "nfm": 12_500.0,   # Schmalband-FM (12,5 kHz)
+    "wfm": 25_000.0,   # Breit-FM Amateurfunk (25 kHz)
+    "usb": 2_800.0,
+    "lsb": 2_800.0,
+}
+
+
+def normalize_modulation(mod: str) -> str:
+    m = str(mod or "nfm").strip().lower()
+    aliases = {
+        "fm": "nfm",
+        "nbfm": "nfm",
+        "narrow": "nfm",
+        "wide": "wfm",
+        "wbfm": "wfm",
+        "fm-wide": "wfm",
+    }
+    m = aliases.get(m, m)
+    if m not in MODULATION_BW_HZ:
+        return "nfm"
+    return m
+
+
+def default_bw_for_modulation(modulation: str) -> float:
+    return float(MODULATION_BW_HZ.get(normalize_modulation(modulation), 12_500.0))

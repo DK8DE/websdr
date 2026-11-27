@@ -1,0 +1,3 @@
+# HackRF One – Zugriff für plugdev (WebSDR / aufzeichnen)
+SUBSYSTEM=="usb", ATTR{idVendor}=="1d50", ATTR{idProduct}=="6089", GROUP="plugdev", MODE="0660"
+SUBSYSTEM=="usb", ATTR{idVendor}=="1d50", ATTR{idProduct}=="cc15", GROUP="plugdev", MODE="0660"

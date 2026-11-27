@@ -43,6 +43,9 @@ Cmnd_Alias WEBSDR_NM = \
 Cmnd_Alias WEBSDR_TIME = \
   /bin/bash /home/__WEBSDR_USER__/websdr/bin/time_cfg.sh *
 
+Cmnd_Alias WEBSDR_HOSTNAME = \
+  /bin/bash /home/__WEBSDR_USER__/websdr/bin/hostname_cfg.sh *
+
 Cmnd_Alias WEBSDR_POWER = \
   /bin/systemctl poweroff, \
   /sbin/shutdown -h now, /usr/sbin/shutdown -h now, \
@@ -51,4 +54,4 @@ Cmnd_Alias WEBSDR_POWER = \
 Cmnd_Alias WEBSDR_UPDATE = \
   /bin/bash /home/__WEBSDR_USER__/websdr/bin/websdr_update_apply.sh
 
-__WEBSDR_USER__ ALL=(root) NOPASSWD: WEBSDR_CTL, WEBSDR_MOUNT, WEBSDR_USB, WEBSDR_NM, WEBSDR_TIME, WEBSDR_POWER, WEBSDR_UPDATE
+__WEBSDR_USER__ ALL=(root) NOPASSWD: WEBSDR_CTL, WEBSDR_MOUNT, WEBSDR_USB, WEBSDR_NM, WEBSDR_TIME, WEBSDR_HOSTNAME, WEBSDR_POWER, WEBSDR_UPDATE
