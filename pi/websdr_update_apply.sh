@@ -61,8 +61,10 @@ if [[ -d "$STAGING/packaging" ]]; then
     install -m 644 "$STAGING/packaging/blacklist-rtl-dvb.conf" /etc/modprobe.d/blacklist-rtl-dvb.conf
   [[ -f "$STAGING/packaging/99-websdr-rtl-sdr.rules" ]] && \
     install -m 644 "$STAGING/packaging/99-websdr-rtl-sdr.rules" /etc/udev/rules.d/99-websdr-rtl-sdr.rules
-  [[ -f "$STAGING/packaging/journald-websdr.conf" ]] && \
+  if [[ -f "$STAGING/packaging/journald-websdr.conf" ]]; then
+    mkdir -p /etc/systemd/journald.conf.d
     install -m 644 "$STAGING/packaging/journald-websdr.conf" /etc/systemd/journald.conf.d/websdr.conf
+  fi
 fi
 
 chown -R "${USER_NAME}:${USER_NAME}" "$APP_HOME"
