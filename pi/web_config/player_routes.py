@@ -98,7 +98,7 @@ def player_guard(view: Callable):
 
 
 def _json_response(data: dict) -> Response:
-    body = json.dumps(data, ensure_ascii=False, indent=2) + "\n"
+    body = json.dumps(data, ensure_ascii=False, separators=(",", ":")) + "\n"
     return Response(
         body,
         mimetype="application/json; charset=utf-8",
@@ -109,9 +109,9 @@ def _json_response(data: dict) -> Response:
 def _display_timezone() -> str:
     """System-Zeitzone für die Player-Anzeige (Dateien bleiben UTC)."""
     try:
-        from time_ctl import time_status
+        from time_ctl import display_timezone
 
-        tz = (time_status().get("timezone") or "").strip()
+        tz = (display_timezone() or "").strip()
         if tz:
             return tz
     except Exception:
@@ -213,6 +213,8 @@ def data_station():
             "copyright": str(brand.get("copyright") or ""),
             "hide_header": bool(brand.get("hide_header")),
             "logo_v": int(brand.get("logo_v") or 0),
+            "logo_dark": bool(brand.get("logo_dark")),
+            "logo_light": bool(brand.get("logo_light")),
             "default_lang": default_lang,
         }
     )
@@ -235,7 +237,7 @@ def data_archive_days():
     if not day_restore_enabled(cfg.raw):
         return _json_response({"updated_at": "", "remote_days": 0, "cutoff": "", "days": {}})
     remote_days = int((cfg.raw.get("retention") or {}).get("remote_days") or 60)
-    return _json_response(build_archive_days_payload(cfg.raw, remote_days))
+    return _json_response(build_archive_days_payload(cfg.raw, remote_days, cached=True))
 
 
 @player_bp.route("/data/restores.json")

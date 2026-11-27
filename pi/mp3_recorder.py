@@ -71,10 +71,12 @@ class Mp3Recorder:
     frequency_hz: float
     outdir: Path
     sample_rate: int = 16000
-    bitrate_kbps: int = 64
+    bitrate_kbps: int = 32
     # NFM-Demod liefert Winkel ~±π; 1.5e4 clippt Idle-Rauschen/starke Eingaben hart
     # → Waveform als „Ziegel“. Weiches Soft-Clip hält Reserven für Sprache.
     audio_scale: float = 9.0e3
+    # Reine Rausch-Clips vor lame verwerfen (abschaltbar im SDR-Tab)
+    discard_noise_only: bool = True
 
     _active: bool = False
     _pcm: bytearray = field(default_factory=bytearray)
@@ -127,6 +129,7 @@ class Mp3Recorder:
             outdir=self.outdir,
             sample_rate=self.sample_rate,
             bitrate_kbps=self.bitrate_kbps,
+            discard_noise_only=bool(self.discard_noise_only),
             pcm=bytes(self._pcm),
             start_utc=self._start_utc,
             end_utc=datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ"),
@@ -149,6 +152,7 @@ class _FinishJob:
     start_utc: str
     end_utc: str
     stamp: str
+    discard_noise_only: bool = True
 
 
 _jobs: "Queue[Optional[_FinishJob]]" = Queue()
@@ -246,10 +250,47 @@ def _shift_utc(utc: str, delta_s: float) -> str:
     return (dt + timedelta(seconds=delta_s)).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
 
 
+def _is_noise_only(pcm: bytes, sample_rate: int) -> bool:
+    """
+    True, wenn die PCM fast nur Idle-Rauschen enthält (kein Quieting).
+
+    NFM: Träger → Hochton-Rauschen sinkt. Reine False-OPEN-Clips bleiben
+    durchgehend laut im Hochton – die verwerfen wir vor lame.
+    """
+    samples = np.frombuffer(pcm, dtype=np.int16)
+    n_samp = int(samples.size)
+    if n_samp < sample_rate:  # < 1 s
+        return True
+    # float-Demod-Skala ist weg; int16 nutzen – 2× Diff wie AudioSquelch
+    x = samples.astype(np.float32)
+    win = max(1, sample_rate // 50)  # 20 ms
+    n = (n_samp // win) * win
+    if n < win * 10:
+        return True
+    frames = x[:n].reshape(-1, win)
+    # Hochton-RMS je Fenster (2. Differenz)
+    d2 = frames[:, 2:] - 2.0 * frames[:, 1:-1] + frames[:, :-2]
+    hp = np.sqrt(np.mean(d2 * d2, axis=1))
+    if hp.size < 8:
+        return True
+    # Robustes Idle: oberes Perzentil; Quieting = deutlich darunter
+    idle = float(np.percentile(hp, 75))
+    if idle <= 1e-6:
+        return True
+    quiet_thr = idle * 0.85
+    quiet_frac = float(np.mean(hp < quiet_thr))
+    # Wenig Quieting → praktisch nur Rauschen
+    return quiet_frac < 0.12
+
+
 def _encode(job: _FinishJob) -> Optional[RecordingMeta]:
     pcm, lead_s, trail_s = _trim_silence(job.pcm, job.sample_rate)
-    if len(pcm) < job.sample_rate:  # < 1 s nach Trimmen
+    min_bytes = int(job.sample_rate * 1.5) * 2  # < ~1,5 s nach Trimmen
+    if len(pcm) < min_bytes:
         log.info("%s: nach Stille-Trim zu kurz, verworfen", job.relay_name)
+        return None
+    if job.discard_noise_only and _is_noise_only(pcm, job.sample_rate):
+        log.info("%s: nur Rauschen, verworfen", job.relay_name)
         return None
     if lead_s > 0.05 or trail_s > 0.05:
         log.info(
@@ -266,7 +307,7 @@ def _encode(job: _FinishJob) -> Optional[RecordingMeta]:
     mp3_path = job.outdir / f"{base}.mp3"
     json_path = job.outdir / f"{base}.json"
 
-    # nice + -q 7: Empfang hat Vorrang; Sprache bei 64 kbps braucht kein q≤2
+    # nice + -q 7: Empfang hat Vorrang; Sprache bei 32 kbps braucht kein q≤2
     cmd = [
         "nice",
         "-n",

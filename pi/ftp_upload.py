@@ -23,10 +23,11 @@ import re
 import shutil
 import sys
 import tempfile
+import threading
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Optional
+from typing import Any, Optional
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from app_log import configure_logging, get_logger, maybe_cleanup  # noqa: E402
@@ -46,6 +47,7 @@ from storage_targets import (  # noqa: E402
     enabled_targets,
     ensure_entry_targets,
     get_storage,
+    local_priors_ready_for_ftp,
     mark_target,
     migrate_recording_entry,
     needs_delivery,
@@ -88,18 +90,57 @@ def _tree_files(root: Path) -> list[Path]:
     return [p for p in root.rglob("*") if p.is_file() and not p.name.endswith(".tmp")]
 
 
-def tree_dirty(root: Path, known_sha: dict, known_sig: dict) -> bool:
-    """True wenn Dateien fehlen/neu/mtime-size anders als nach letztem Sync."""
+def warm_sigs(
+    root: Path,
+    known_sha: dict,
+    known_sig: dict,
+    filter_fn=None,
+) -> int:
+    """Nach Upgrade: mtime-Sigs für bekannte SHA-Einträge nachziehen (kein Re-Upload)."""
+    if not known_sha or known_sig:
+        return 0
+    n = 0
+    for p in _tree_files(root):
+        rel = p.relative_to(root).as_posix()
+        if filter_fn is not None and not filter_fn(rel):
+            continue
+        if rel in known_sha:
+            try:
+                known_sig[rel] = file_sig(p)
+                n += 1
+            except OSError:
+                pass
+    return n
+
+
+def tree_dirty(root: Path, known_sha: dict, known_sig: dict, filter_fn=None) -> bool:
+    """True wenn Dateien fehlen/neu oder Größe sich geändert hat.
+
+    Reine mtime-Änderungen bei gleicher Größe aktualisieren nur den Sig-Cache
+    (z.B. Rewrite mit gleichem Inhalt) und zählen nicht als Dirty.
+    """
     files = _tree_files(root)
     seen: set[str] = set()
     for p in files:
         rel = p.relative_to(root).as_posix()
+        if filter_fn is not None and not filter_fn(rel):
+            continue
         seen.add(rel)
         if rel not in known_sha:
             return True
         sig = file_sig(p)
-        if known_sig.get(rel) != sig:
+        old = known_sig.get(rel)
+        if old == sig:
+            continue
+        try:
+            old_size = int((old or "").split(":")[-1])
+            new_size = int(sig.split(":")[-1])
+        except ValueError:
             return True
+        if old_size == new_size:
+            known_sig[rel] = sig
+            continue
+        return True
     for rel in known_sha:
         if rel not in seen:
             return True
@@ -109,11 +150,11 @@ def tree_dirty(root: Path, known_sha: dict, known_sig: dict) -> bool:
 # ---------------------------------------------------------------- Zustand
 
 
-def load_state() -> dict:
-    try:
-        st = json.loads(STATE_PATH.read_text(encoding="utf-8"))
-    except (FileNotFoundError, json.JSONDecodeError):
-        st = {}
+_STATE_RO_CACHE: dict[str, Any] = {"sig": None, "data": None}
+_STATE_RO_LOCK = threading.Lock()
+
+
+def _normalize_state(st: dict) -> dict:
     st.setdefault("recordings", {})  # stem -> {day, relay, targets{...}}
     st.setdefault("index", {})  # rel -> sha
     st.setdefault("site", {})  # rel -> sha
@@ -123,15 +164,48 @@ def load_state() -> dict:
     st.setdefault("ftp_purge", [])  # Kanal-IDs: nur online löschen (nicht USB/NAS)
     st.setdefault("site_resync", False)  # Player-Seite erzwingen (Installer/Updater)
     st.setdefault("restore_meta_last_ts", 0.0)
-    # Alte Einträge lazy beim Zugriff migrieren
     return st
+
+
+def load_state() -> dict:
+    try:
+        st = json.loads(STATE_PATH.read_text(encoding="utf-8"))
+    except (FileNotFoundError, json.JSONDecodeError):
+        st = {}
+    # Alte Einträge lazy beim Zugriff migrieren
+    return _normalize_state(st)
+
+
+def load_state_ro() -> dict:
+    """
+    Gecachter Upload-State nur zum Lesen (Dashboard/Queue-Zählung).
+
+    Nicht mutieren und nicht an save_state() übergeben – dafür load_state().
+    """
+    try:
+        info = STATE_PATH.stat()
+        sig = (info.st_mtime_ns, info.st_size)
+    except OSError:
+        return load_state()
+    with _STATE_RO_LOCK:
+        if _STATE_RO_CACHE["sig"] == sig and isinstance(_STATE_RO_CACHE["data"], dict):
+            return _STATE_RO_CACHE["data"]
+    data = load_state()
+    with _STATE_RO_LOCK:
+        _STATE_RO_CACHE["sig"] = sig
+        _STATE_RO_CACHE["data"] = data
+    return data
 
 
 def save_state(st: dict) -> None:
     # Eindeutiger Tmp-Name – parallele Läufe dürfen sich nicht die .tmp wegschlagen
     tmp = STATE_PATH.with_name(f"upload_state.{os.getpid()}.tmp")
-    tmp.write_text(json.dumps(st, indent=1, ensure_ascii=False), encoding="utf-8")
+    # ohne indent: C-Encoder statt Python-Encoder (State hat tausende Einträge)
+    tmp.write_text(json.dumps(st, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
     tmp.replace(STATE_PATH)
+    with _STATE_RO_LOCK:
+        _STATE_RO_CACHE["sig"] = None
+        _STATE_RO_CACHE["data"] = None
 
 
 def write_site_manifest(site_dir: Path = SITE_DIR) -> Optional[Path]:
@@ -487,6 +561,9 @@ def deliver_ftp_pending(
         entry["relay"] = relay or entry.get("relay") or ""
         if not needs_delivery(entry, "ftp", enabled):
             continue
+        # Lokal zuerst: FTP wartet, bis USB/NAS für diese Aufnahme durch sind
+        if not local_priors_ready_for_ftp(entry, enabled):
+            continue
         n_try += 1
         if rem is None:
             entry = mark_target(
@@ -638,17 +715,16 @@ def deliver_fs_pending(cfg: AppConfig, st: dict, enabled: list[str]) -> int:
 
 def deliver_to_targets(cfg: AppConfig, st: dict, rem: Optional[Remote]) -> int:
     """
-    Alle aktivierten Ziele bedienen. FTP zuerst (neueste zuerst), danach
-    USB/NAS begrenzt – damit der öffentliche Index nicht hinter einem
-    lokalen Rückstau stecken bleibt. USB/NAS-Fehler blockieren FTP nicht.
+    Alle aktivierten Ziele bedienen: USB → NAS → FTP.
+    Lokales Speichern hat Vorrang; FTP erst danach (pro Datei).
     """
     storage = get_storage(cfg.raw)
     enabled = enabled_targets(storage)
     if not enabled:
         log("WARNUNG: kein Speicherziel aktiv – nichts zuzustellen")
         return 0
-    n_ok = deliver_ftp_pending(cfg, st, rem, enabled)
-    n_ok += deliver_fs_pending(cfg, st, enabled)
+    n_ok = deliver_fs_pending(cfg, st, enabled)
+    n_ok += deliver_ftp_pending(cfg, st, rem, enabled)
     return n_ok
 
 
@@ -1118,14 +1194,11 @@ def enrich_index_from_archive_window(
         nonlocal n
         try:
             dest.parent.mkdir(parents=True, exist_ok=True)
+            # Nur fehlende Tage auffüllen: vorhandene Index-Dateien stammen vom SD-Index
+            # und sind maßgeblich (USB/NAS-Kopien können älter sein, CIFS-mtime ist
+            # nach dem Überschreiben unzuverlässig).
             if dest.is_file():
-                try:
-                    if src.stat().st_size == dest.stat().st_size and int(src.stat().st_mtime) <= int(
-                        dest.stat().st_mtime
-                    ) + 1:
-                        return False
-                except OSError:
-                    pass
+                return False
             tmp = dest.with_name(dest.name + ".tmp")
             shutil.copy2(src, tmp)
             tmp.replace(dest)
@@ -1156,44 +1229,19 @@ def enrich_index_from_archive_window(
                         if _copy_file(hour, index_dir / relay / path.name / hour.name):
                             touched.add(relay)
 
-    # days.json je Relais aus vorhandenen Tagesdateien neu schreiben
+    # days.json wie build_index: bisherige Tage (inkl. SD-Tage vor cutoff) + Fenster-Tage
+    from json_index import rewrite_days_json
+
+    keep: dict[str, set[str]] = {}
     for relay_dir in index_dir.iterdir():
         if not relay_dir.is_dir():
             continue
-        relay = relay_dir.name
-        day_set: set[str] = set()
-        hours: dict[str, list[str]] = {}
-        for p in relay_dir.iterdir():
-            if p.is_file() and p.name.endswith(".json") and day_re.match(p.name[:-5]):
-                day = p.name[:-5]
-                if day < cutoff:
-                    continue
-                day_set.add(day)
-                try:
-                    payload = json.loads(p.read_text(encoding="utf-8"))
-                    hs = payload.get("hours") or {}
-                    if isinstance(hs, dict):
-                        hours[day] = sorted(str(h) for h in hs.keys())
-                except (OSError, json.JSONDecodeError):
-                    hours.setdefault(day, [])
-            elif p.is_dir() and day_re.match(p.name) and p.name >= cutoff:
-                day_set.add(p.name)
-                hh = sorted(f.stem for f in p.glob("??.json") if f.is_file())
-                if hh:
-                    hours[p.name] = hh
-        if not day_set:
-            continue
-        day_list = sorted(day_set)
-        out = {
-            "relay_id": relay,
-            "days": day_list,
-            "hours": {d: hours.get(d) or [] for d in day_list},
-        }
-        dest = relay_dir / "days.json"
-        tmp = dest.with_suffix(".tmp")
-        tmp.write_text(json.dumps(out, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-        tmp.replace(dest)
-        touched.add(relay)
+        try:
+            cur = json.loads((relay_dir / "days.json").read_text(encoding="utf-8"))
+            keep[relay_dir.name] = {str(d) for d in (cur.get("days") or [])}
+        except (OSError, ValueError, AttributeError):
+            pass
+    touched |= rewrite_days_json(index_dir, cutoff, keep=keep)
     return n
 
 
@@ -1482,18 +1530,30 @@ def run_once(cfg: AppConfig, cred: dict) -> None:
         )
 
     ftp_on = "ftp" in enabled
-    site_files = _tree_files(SITE_DIR) if SITE_DIR.is_dir() else []
+    from player_sources import get_player_cfg
+
+    pl = get_player_cfg(cfg.raw or {})
+    site_filter = lambda rel: site_rel_allowed(rel, pl)
+    site_sig = st.setdefault("site_sig", {})
+    index_sig = st.setdefault("index_sig", {})
+    # Einmalig nach Code-Upgrade: Sig-Cache aus vorhandenem SHA-Stand füllen
+    warmed = 0
+    warmed += warm_sigs(SITE_DIR, st.get("site") or {}, site_sig, filter_fn=site_filter)
+    warmed += warm_sigs(index_dir, st.get("index") or {}, index_sig)
+    if warmed:
+        save_state(st)
+
+    site_files = [p for p in _tree_files(SITE_DIR) if site_filter(p.relative_to(SITE_DIR).as_posix())]
     # Dirty-Check über mtime+size – kein SHA256 über den ganzen Baum jede Runde
     site_hash_dirty = bool(site_files) and tree_dirty(
-        SITE_DIR, st.get("site") or {}, st.setdefault("site_sig", {})
+        SITE_DIR, st.get("site") or {}, site_sig, filter_fn=site_filter
     )
     # Erstaktivierung / Update / geänderte Dateien auf dem Pi
     need_site = ftp_on and bool(site_files) and (
         bool(st.get("site_resync")) or site_hash_dirty or not st.get("site")
     )
-    index_dirty = ftp_on and (
-        tree_dirty(index_dir, st.get("index") or {}, st.setdefault("index_sig", {}))
-        or any(not (index_dir / r).is_file() for r in (st.get("index") or {}))
+    index_dirty = ftp_on and tree_dirty(
+        index_dir, st.get("index") or {}, index_sig
     )
     need_cleanup = ftp_on and (
         st.get("last_remote_cleanup") != datetime.now(timezone.utc).strftime("%Y-%m-%d")
@@ -1545,6 +1605,7 @@ def run_once(cfg: AppConfig, cred: dict) -> None:
                     cleanup_fs_retention(root, days, log=log)
         except Exception as exc:  # noqa: BLE001
             log(f"FS-Retention: {exc}")
+        save_state(st)  # Sig-Cache / Warm-Ups persistieren
         return
 
     rem: Optional[Remote] = None
@@ -1567,7 +1628,44 @@ def run_once(cfg: AppConfig, cred: dict) -> None:
                 log(f"FTP nicht erreichbar: {exc} – USB/NAS werden trotzdem versucht")
                 rem = None
 
-        # 1) Fehlende Remote-MP3s zurück in Queue → 2) FTP-Aufnahmen → 3) Seite → 4) Index
+        # 1) USB/HDD → 2) NAS → 3) FTP (lokal hat Vorrang)
+        fs_total = 0
+        for batch in range(FS_CATCHUP_BATCHES):
+            n_fs = deliver_fs_pending(cfg, st, enabled)
+            fs_total += n_fs
+            if n_fs == 0:
+                break
+            if batch == 0 or (batch + 1) % 2 == 0:
+                log(f"USB/NAS-Batch {batch + 1}: {n_fs} Zustellungen (Summe {fs_total})")
+
+        if "usb" in enabled or "nas" in enabled:
+            open_fs = _fs_open_count(st, enabled)
+            now_ts = time.time()
+            last_idx = float(st.get("last_fs_index_ts") or 0)
+            # Bei großem Rückstau Index höchstens alle FS_INDEX_SYNC_MIN_S spiegeln
+            due = (now_ts - last_idx) >= FS_INDEX_SYNC_MIN_S
+            catchup_done = open_fs == 0
+            if catchup_done or due:
+                try:
+                    build_index(cfg)
+                except Exception as exc:  # noqa: BLE001
+                    log(f"Index-Build: {exc}")
+                from player_sources import fs_roots, sync_index_to_fs
+
+                for name, root in fs_roots(cfg.raw):
+                    if name not in enabled:
+                        continue
+                    try:
+                        n = sync_index_to_fs(index_dir, root)
+                        if n:
+                            log(f"Index -> {name}: {n} Dateien")
+                    except Exception as exc:  # noqa: BLE001
+                        log(f"Index -> {name} fehlgeschlagen: {exc}")
+                st["last_fs_index_ts"] = now_ts
+                save_state(st)
+            elif open_fs:
+                log(f"Index→USB/NAS übersprungen (Rückstau offen={open_fs}, nächster Sync bald)")
+
         if rem is not None:
             try:
                 reconcile_ftp_missing(cfg, st, rem)
@@ -1627,44 +1725,6 @@ def run_once(cfg: AppConfig, cred: dict) -> None:
                     log(f"Index: {n_idx} Dateien aktualisiert")
                 cleanup_remote(rem, st, remote_days, max_files=max_files)
 
-        # USB/NAS-Catch-up: mehrere Batches, Index-Spiegel nur selten während Rückstau
-        fs_total = 0
-        for batch in range(FS_CATCHUP_BATCHES):
-            n_fs = deliver_fs_pending(cfg, st, enabled)
-            fs_total += n_fs
-            if n_fs == 0:
-                break
-            if batch == 0 or (batch + 1) % 2 == 0:
-                log(f"USB/NAS-Batch {batch + 1}: {n_fs} Zustellungen (Summe {fs_total})")
-
-        if "usb" in enabled or "nas" in enabled:
-            open_fs = _fs_open_count(st, enabled)
-            now_ts = time.time()
-            last_idx = float(st.get("last_fs_index_ts") or 0)
-            # Bei großem Rückstau Index höchstens alle FS_INDEX_SYNC_MIN_S spiegeln
-            due = (now_ts - last_idx) >= FS_INDEX_SYNC_MIN_S
-            catchup_done = open_fs == 0
-            if catchup_done or due:
-                try:
-                    build_index(cfg)
-                except Exception as exc:  # noqa: BLE001
-                    log(f"Index-Build: {exc}")
-                from player_sources import fs_roots, sync_index_to_fs
-
-                for name, root in fs_roots(cfg.raw):
-                    if name not in enabled:
-                        continue
-                    try:
-                        n = sync_index_to_fs(index_dir, root)
-                        if n:
-                            log(f"Index -> {name}: {n} Dateien")
-                    except Exception as exc:  # noqa: BLE001
-                        log(f"Index -> {name} fehlgeschlagen: {exc}")
-                st["last_fs_index_ts"] = now_ts
-                save_state(st)
-            elif open_fs:
-                log(f"Index→USB/NAS übersprungen (Rückstau offen={open_fs}, nächster Sync bald)")
-
             # USB/NAS Aufbewahrung (rollierend)
             try:
                 from day_restore import cleanup_fs_retention
@@ -1684,7 +1744,7 @@ def run_once(cfg: AppConfig, cred: dict) -> None:
         try:
             from storage_sync import get_sync_progress, process_pending_sync
 
-            cur = get_sync_progress()
+            cur = get_sync_progress(with_archive=False)
             if cur.get("pending") or cur.get("running"):
                 if not cur.get("running"):
                     prog = process_pending_sync(cfg.raw)

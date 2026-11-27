@@ -13,12 +13,19 @@ import json
 import os
 from copy import deepcopy
 from dataclasses import dataclass, field
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, Optional
 
 
-def expand_path(p: str) -> Path:
+@lru_cache(maxsize=256)
+def _expand_path_cached(p: str, cwd: str) -> Path:
     return Path(os.path.expanduser(p)).resolve()
+
+
+def expand_path(p: str) -> Path:
+    # resolve() = realpath-Syscalls; wird in Upload-Schleifen tausendfach gerufen
+    return _expand_path_cached(str(p), os.getcwd())
 
 
 def _deep_merge(base: dict, override: dict) -> dict:

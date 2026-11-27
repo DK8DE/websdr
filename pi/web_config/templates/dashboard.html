@@ -2,6 +2,20 @@
 {% block title %}{{ _('dash.title') }}{% endblock %}
 {% block body %}
 <div id="dash-root" data-api="{{ url_for('api_dashboard') }}">
+{% if net_pending %}
+<div class="flash warn" id="dash-net-pending">
+  {{ _('network.pending', s=net_pending.deadline_s) }}
+  {% if net_pending.device %}
+  · <code>{{ net_pending.device }}</code>
+  {% endif %}
+  <form method="post" action="{{ url_for('network_confirm') }}" style="display:inline;margin-left:.5rem">
+    <input type="hidden" name="next" value="dashboard">
+    <button class="btn small" type="submit">{{ _('network.confirm_now') }}</button>
+  </form>
+  · <a href="{{ url_for('network_page') }}">{{ _('nav.network') }}</a>
+</div>
+{% endif %}
+
 {% if status.restart_needed %}
 <div class="flash warn" id="dash-restart">
   {{ _('dash.restart_link') }} <span data-k="restart_reason">{{ status.restart_needed.reason }}</span>
@@ -75,6 +89,7 @@
         <span class="level-num muted">–</span>
       </div>
       <div class="live-controls">
+        <label class="force-label" title="{{ _('dash.live_squelch_help') }}"><input type="checkbox" class="live-squelch" checked> {{ _('dash.live_squelch') }}</label>
         <button type="button" class="btn small live-toggle">{{ _('dash.live_listen') }}</button>
       </div>
     </div>
@@ -106,7 +121,7 @@
         {% endfor %}
       </div>
     </div>
-    <div class="status-pair status-pair-3">
+    <div class="pi-tiles">
       <div class="status-item">
         <div class="k">{{ _('dash.cpu_temp') }}</div>
         <div class="v"><span data-k="temp_c">{{ status.system.temp_c if status.system.temp_c is not none else '—' }}</span> °C</div>
@@ -114,7 +129,6 @@
       <div class="status-item">
         <div class="k">{{ _('dash.ram') }} <span data-k="mem_avail_mb">{{ status.system.mem_avail_mb or '—' }}</span> / <span data-k="mem_total_mb">{{ status.system.mem_total_mb or '—' }}</span> MB</div>
         <div class="meter-row">
-          <span class="meter-label">{{ _('dash.used') }}</span>
           <div class="meter" title="{{ status.system.mem_used_pct or 0 }}% belegt">
             <div class="meter-fill {% if status.system.mem_used_pct is not none and status.system.mem_used_pct >= 90 %}hot{% elif status.system.mem_used_pct is not none and status.system.mem_used_pct >= 75 %}warm{% endif %}"
                  style="width: {{ status.system.mem_used_pct or 0 }}%"
@@ -127,15 +141,6 @@
         <div class="k">{{ _('dash.uptime') }}</div>
         <div class="v" data-k="uptime_human">{{ status.system.uptime_human }}</div>
       </div>
-    </div>
-    <div class="status-item"><div class="k">{{ _('dash.ip') }}</div><div class="v" data-k="ips">{{ status.system.ips|join(', ') or '—' }}</div></div>
-    <div class="status-item"><div class="k">{{ _('dash.os') }}</div><div class="v" data-k="os">{{ status.system.os }}</div></div>
-    <div class="status-item"><div class="k">{{ _('dash.software') }}</div><div class="v" data-k="software_version">{{ status.system.software_version }}</div></div>
-    <div class="status-pair">
-      <div class="status-item">
-        <div class="k">{{ _('dash.timesync') }}</div>
-        <div class="v"><span data-k="ntp">{{ _('common.ok') if status.system.ntp_sync else (_('dash.ntp_no') if status.system.ntp_sync is sameas false else '—') }}</span> · <a href="{{ url_for('time_page') }}">{{ _('nav.time') }}</a></div>
-      </div>
       <div class="status-item">
         <div class="k">{{ _('dash.psu') }}</div>
         <div class="v" data-k="throttle" title="{{ status.system.throttle_detail or '' }}">
@@ -146,8 +151,51 @@
           {% endif %}
         </div>
       </div>
+      <div class="status-item">
+        <div class="k">{{ _('dash.timesync') }} · <a href="{{ url_for('time_page') }}">{{ _('nav.time') }}</a></div>
+        <div class="v" data-k="ntp">{{ _('common.ok') if status.system.ntp_sync else (_('dash.ntp_no') if status.system.ntp_sync is sameas false else '—') }}</div>
+      </div>
+      <div class="status-item"><div class="k">{{ _('dash.ip') }}</div><div class="v" data-k="ips">{{ status.system.ips|join(', ') or '—' }}</div></div>
+      <div class="status-item"><div class="k">{{ _('dash.os') }}</div><div class="v v-text" data-k="os" title="{{ status.system.os }}">{{ status.system.os }}</div></div>
+      <div class="status-item"><div class="k">{{ _('dash.software') }}</div><div class="v" data-k="software_version">{{ status.system.software_version }}</div></div>
     </div>
   </div>
+</div>
+
+<div class="card">
+  <h2>{{ _('dash.storage_queue') }}</h2>
+  <div class="status-grid">
+    <div class="status-item"><div class="k">{{ _('dash.sd_thresholds') }}</div><div class="v" data-k="sd_thresholds">{{ status.storage.sd.warn_gb }} / {{ status.storage.sd.stop_gb }} / {{ status.storage.sd.resume_gb }} GB</div></div>
+    <div class="status-item"><div class="k">{{ _('conn.usb') }}</div><div class="v" data-k="usb_line">{% if not status.storage.usb.enabled %}{{ _('common.off') }}{% elif status.storage.usb.free_gb is not none and status.storage.usb.total_gb is not none %}{{ status.storage.usb.free_gb }} / {{ status.storage.usb.total_gb }} GB{% elif status.storage.usb.free_gb is not none %}{{ status.storage.usb.free_gb }} {{ _('dash.gb_free_suffix') }}{% else %}{{ status.storage.usb.message or '—' }}{% endif %}</div></div>
+    <div class="status-item"><div class="k">{{ _('conn.nas') }}</div><div class="v" data-k="nas_line">{% if not status.storage.nas.enabled %}{{ _('common.off') }}{% elif status.storage.nas.free_gb is not none and status.storage.nas.total_gb is not none %}{{ status.storage.nas.free_gb }} / {{ status.storage.nas.total_gb }} GB{% elif status.storage.nas.free_gb is not none %}{{ status.storage.nas.free_gb }} {{ _('dash.gb_free_suffix') }}{% else %}{{ status.storage.nas.message or '—' }}{% endif %}</div></div>
+    <div class="status-item"><div class="k">{{ _('dash.last_recording') }}</div><div class="v" style="font-size:.9rem" data-k="last_recording">{{ status.stats.last_recording or '—' }}</div></div>
+  </div>
+  <p class="muted" style="margin-top:.75rem">{{ _('dash.queue_help') }}</p>
+  <table style="margin-top:.5rem">
+    <thead><tr><th>{{ _('dash.target') }}</th><th>{{ _('dash.open') }}</th><th>{{ _('dash.errors') }}</th><th>{{ _('dash.done') }}</th></tr></thead>
+    <tbody id="dash-queue">
+      {% for t in ['usb','nas','ftp'] %}
+      {% set q = status.stats.queue[t] %}
+      {% set open_n = q.open if q.open is defined else q.pending %}
+      <tr data-q="{{ t }}" class="{% if open_n %}q-backlog{% endif %}">
+        <td>{{ t|upper }}</td>
+        <td class="q-pending">{% if open_n %}<strong>{{ open_n }}</strong>{% else %}0{% endif %}</td>
+        <td class="q-error">{{ q.error }}</td>
+        <td class="q-done">{{ q.completed }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% set backlog_bits = [] %}
+  {% for t in ['usb','nas','ftp'] %}
+    {% set q = status.stats.queue[t] %}
+    {% set open_n = q.open if q.open is defined else q.pending %}
+    {% if open_n %}{% set _ = backlog_bits.append(t|upper ~ ': ' ~ open_n) %}{% endif %}
+  {% endfor %}
+  <p class="flash" id="dash-queue-warn" style="margin-top:.75rem" {% if not backlog_bits %}hidden{% endif %}>{% if backlog_bits %}{{ _('dash.backlog_prefix') }} {{ backlog_bits|join(', ') }}{% endif %}</p>
+  <ul class="muted" id="dash-errors" style="margin-top:.75rem">
+    {% for e in status.stats.last_errors %}<li>{{ e }}</li>{% endfor %}
+  </ul>
 </div>
 
 <div class="card">
@@ -179,42 +227,6 @@
       {% endfor %}
     </tbody>
   </table>
-</div>
-
-<div class="card">
-  <h2>{{ _('dash.storage_queue') }}</h2>
-  <div class="status-grid">
-    <div class="status-item"><div class="k">{{ _('dash.sd_thresholds') }}</div><div class="v" data-k="sd_thresholds">{{ status.storage.sd.warn_gb }} / {{ status.storage.sd.stop_gb }} / {{ status.storage.sd.resume_gb }} GB</div></div>
-    <div class="status-item"><div class="k">{{ _('conn.usb') }}</div><div class="v" data-k="usb_line">{% if not status.storage.usb.enabled %}{{ _('common.off') }}{% elif status.storage.usb.free_gb is not none and status.storage.usb.total_gb is not none %}{{ status.storage.usb.free_gb }} / {{ status.storage.usb.total_gb }} GB{% elif status.storage.usb.free_gb is not none %}{{ status.storage.usb.free_gb }} {{ _('dash.gb_free_suffix') }}{% else %}{{ status.storage.usb.message or '—' }}{% endif %}</div></div>
-    <div class="status-item"><div class="k">{{ _('conn.nas') }}</div><div class="v" data-k="nas_line">{% if not status.storage.nas.enabled %}{{ _('common.off') }}{% elif status.storage.nas.free_gb is not none and status.storage.nas.total_gb is not none %}{{ status.storage.nas.free_gb }} / {{ status.storage.nas.total_gb }} GB{% elif status.storage.nas.free_gb is not none %}{{ status.storage.nas.free_gb }} {{ _('dash.gb_free_suffix') }}{% else %}{{ status.storage.nas.message or '—' }}{% endif %}</div></div>
-    <div class="status-item"><div class="k">{{ _('dash.last_recording') }}</div><div class="v" style="font-size:.9rem" data-k="last_recording">{{ status.stats.last_recording or '—' }}</div></div>
-  </div>
-  <p class="muted" style="margin-top:.75rem">{{ _('dash.queue_help') }}</p>
-  <table style="margin-top:.5rem">
-    <thead><tr><th>{{ _('dash.target') }}</th><th>{{ _('dash.open') }}</th><th>{{ _('dash.errors') }}</th><th>{{ _('dash.done') }}</th></tr></thead>
-    <tbody id="dash-queue">
-      {% for t in ['ftp','usb','nas'] %}
-      {% set q = status.stats.queue[t] %}
-      {% set open_n = q.open if q.open is defined else q.pending %}
-      <tr data-q="{{ t }}" class="{% if open_n %}q-backlog{% endif %}">
-        <td>{{ t|upper }}</td>
-        <td class="q-pending">{% if open_n %}<strong>{{ open_n }}</strong>{% else %}0{% endif %}</td>
-        <td class="q-error">{{ q.error }}</td>
-        <td class="q-done">{{ q.completed }}</td>
-      </tr>
-      {% endfor %}
-    </tbody>
-  </table>
-  {% set backlog_bits = [] %}
-  {% for t in ['ftp','usb','nas'] %}
-    {% set q = status.stats.queue[t] %}
-    {% set open_n = q.open if q.open is defined else q.pending %}
-    {% if open_n %}{% set _ = backlog_bits.append(t|upper ~ ': ' ~ open_n) %}{% endif %}
-  {% endfor %}
-  <p class="flash warn" id="dash-queue-warn" style="margin-top:.75rem" {% if not backlog_bits %}hidden{% endif %}>{% if backlog_bits %}{{ _('dash.backlog_prefix') }} {{ backlog_bits|join(', ') }}{% endif %}</p>
-  <ul class="muted" id="dash-errors" style="margin-top:.75rem">
-    {% for e in status.stats.last_errors %}<li>{{ e }}</li>{% endfor %}
-  </ul>
 </div>
 </div><!-- #dash-root -->
 {% endblock %}
@@ -385,7 +397,7 @@
       setText('[data-k="last_recording"]', d.stats.last_recording || '—');
       const q = d.stats.queue || {};
       const backlog = [];
-      for (const t of ['ftp','usb','nas']) {
+      for (const t of ['usb','nas','ftp']) {
         const row = document.querySelector('tr[data-q="'+t+'"]');
         if (!row || !q[t]) continue;
         const openN = (q[t].open != null) ? q[t].open : q[t].pending;
@@ -468,7 +480,8 @@
     else { lightEvery = 8000; heavyEvery = 45000; tickDash(); }
   });
   setInterval(tickDash, 2000);
-  setTimeout(tickDash, 2000);
+  // SSR ist light → Queue/heavy schnell nachziehen
+  setTimeout(tickDash, 150);
 
   const statusUrl = {{ url_for('live_status')|tojson }};
   const streamBase = {{ url_for('live_stream', relay_id='__ID__')|tojson }};
@@ -476,9 +489,16 @@
   let sampleRate = 16000;
   const players = new Map();
 
-  function streamUrl(id) {
-    // force=1: Stream bleibt bei SQL zu hörbar (Rauschen)
-    return streamBase.replace('__ID__', encodeURIComponent(id)) + '?force=1';
+  const SQL_KEY = 'websdr.liveSquelch.';
+  function squelchOn(row) {
+    const cb = row.querySelector('.live-squelch');
+    return !cb || cb.checked;
+  }
+
+  function streamUrl(row) {
+    // force=1: ohne Rauschsperre (Rauschen hörbar); force=0: Stille bei SQL zu
+    const id = row.dataset.relay;
+    return streamBase.replace('__ID__', encodeURIComponent(id)) + (squelchOn(row) ? '?force=0' : '?force=1');
   }
 
   function setPlaying(row, on) {
@@ -712,7 +732,7 @@ registerProcessor('live-ring', LiveRingProcessor);
     stopRow(row);
     setPlaying(row, true);
     try {
-      const player = createPlayer(streamUrl(id), sampleRate);
+      const player = createPlayer(streamUrl(row), sampleRate);
       players.set(id, player);
       await player.done;
       if (players.get(id) === player) {
@@ -739,11 +759,23 @@ registerProcessor('live-ring', LiveRingProcessor);
   rows.forEach((row) => {
     const id = row.dataset.relay;
     const btn = row.querySelector('.live-toggle');
+    const cb = row.querySelector('.live-squelch');
 
     btn.addEventListener('click', () => {
       if (players.has(id)) stopRow(row);
       else startRow(row);
     });
+
+    if (cb) {
+      try {
+        const saved = localStorage.getItem(SQL_KEY + id);
+        if (saved !== null) cb.checked = saved === '1';
+      } catch (_) {}
+      cb.addEventListener('change', () => {
+        try { localStorage.setItem(SQL_KEY + id, cb.checked ? '1' : '0'); } catch (_) {}
+        if (players.has(id)) startRow(row);
+      });
+    }
   });
 
   function updateStatus(data) {

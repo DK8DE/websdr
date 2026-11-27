@@ -28,6 +28,38 @@
 </div>
 
 <div class="card">
+  <h2>{{ _('logs.export_h') }}</h2>
+  <p class="muted">{{ _('logs.export_help') }}</p>
+  <form method="get" action="{{ url_for('logs_export') }}" class="form-grid">
+    <label>{{ _('logs.export_from') }}
+      <input type="datetime-local" name="from" value="{{ export_from }}" required>
+    </label>
+    <label>{{ _('logs.export_to') }}
+      <input type="datetime-local" name="to" value="{{ export_to }}" required>
+    </label>
+    <label>{{ _('logs.level') }}
+      <select name="level">
+        <option value="">{{ _('logs.all') }}</option>
+        {% for lv in ['DEBUG','INFO','WARNING','ERROR','CRITICAL'] %}
+        <option value="{{ lv }}">{{ lv }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    <label>{{ _('logs.component') }}
+      <select name="component">
+        <option value="">{{ _('logs.all') }}</option>
+        {% for c in ['RECORDER','UPLOAD','WEB'] %}
+        <option value="{{ c }}">{{ c }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    <div class="actions">
+      <button class="btn" type="submit">{{ _('logs.export_btn') }}</button>
+    </div>
+  </form>
+</div>
+
+<div class="card">
   <h2>{{ _('logs.recent_h') }}</h2>
   <form method="get" class="form-inline">
     <label>{{ _('logs.level') }}

@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 from storage_fs import free_gb, is_mount_usable, write_probe
+from ttl_cache import TtlCache
 
 DEFAULT_MOUNT = "/mnt/websdr-usb"
 USER_UID = os.getuid()
@@ -71,9 +72,12 @@ def _lsblk_json() -> dict[str, Any]:
         return {}
 
 
-def list_usb_disks() -> list[UsbDisk]:
+_LSBLK_CACHE = TtlCache(5.0)
+
+
+def list_usb_disks(*, cached: bool = False) -> list[UsbDisk]:
     """Entfernbare / USB-Datenträger mit Partitionen auflisten."""
-    data = _lsblk_json()
+    data = _LSBLK_CACHE.get("lsblk", _lsblk_json) if cached else _lsblk_json()
     disks: list[UsbDisk] = []
     for blk in data.get("blockdevices") or []:
         if blk.get("type") != "disk":
@@ -125,11 +129,11 @@ def _fmt_size(raw: Any) -> str:
     return f"{n} B"
 
 
-def find_partition_by_uuid(uuid: str) -> Optional[dict[str, Any]]:
+def find_partition_by_uuid(uuid: str, *, cached: bool = False) -> Optional[dict[str, Any]]:
     uuid = (uuid or "").strip()
     if not uuid:
         return None
-    for d in list_usb_disks():
+    for d in list_usb_disks(cached=cached):
         for p in d.partitions:
             if p.get("uuid") == uuid:
                 return {**p, "disk": d.path, "disk_model": f"{d.vendor} {d.model}".strip()}
@@ -345,13 +349,26 @@ def remove_fstab() -> tuple[bool, str]:
     return True, out or "fstab-Eintrag entfernt"
 
 
-def status_for_config(usb_cfg: dict[str, Any]) -> dict[str, Any]:
-    """Status für die Web-UI."""
+def status_for_config(usb_cfg: dict[str, Any], *, include_disks: bool = True) -> dict[str, Any]:
+    """Status für die Web-UI. include_disks=False fürs Dashboard (ohne lsblk)."""
     uuid = str(usb_cfg.get("uuid") or "").strip()
     mp = Path(str(usb_cfg.get("mount_point") or DEFAULT_MOUNT))
     enabled = bool(usb_cfg.get("enabled"))
     ok, msg = is_mount_usable(mp, expect_uuid=uuid) if (enabled or mp.exists()) else (False, "deaktiviert")
-    part = find_partition_by_uuid(uuid) if uuid else None
+    part = find_partition_by_uuid(uuid, cached=True) if uuid else None
+    disks: list[dict[str, Any]] = []
+    if include_disks:
+        disks = [
+            {
+                "name": d.name,
+                "path": d.path,
+                "size": d.size,
+                "model": d.model,
+                "vendor": d.vendor,
+                "partitions": d.partitions,
+            }
+            for d in list_usb_disks(cached=True)
+        ]
     return {
         "enabled": enabled,
         "uuid": uuid,
@@ -361,17 +378,7 @@ def status_for_config(usb_cfg: dict[str, Any]) -> dict[str, Any]:
         "free_gb": round(free_gb(mp), 2) if ok else None,
         "fstype": (part or {}).get("fstype") or "",
         "recommend": "exFAT (Windows + Linux, keine 4‑GB-Grenze wie bei FAT32/vfat)",
-        "disks": [
-            {
-                "name": d.name,
-                "path": d.path,
-                "size": d.size,
-                "model": d.model,
-                "vendor": d.vendor,
-                "partitions": d.partitions,
-            }
-            for d in list_usb_disks()
-        ],
+        "disks": disks,
     }
 
 

@@ -38,11 +38,6 @@
         </select>
       </div>
       <div>
-        <label for="https_timeout_s">{{ _('storage.https_timeout') }}</label>
-        <input id="https_timeout_s" name="https_timeout_s" type="number" step="1" min="3"
-               value="{{ player.https_timeout_s|int }}">
-      </div>
-      <div>
         <label for="public_https_base">{{ _('storage.public_base_url') }}</label>
         <input id="public_https_base" name="public_https_base" type="url"
                value="{{ player.public_https_base }}" autocomplete="off"
@@ -77,21 +72,29 @@
     <div class="grid2">
       <div>
         <label for="logo_dark">{{ _('storage.player_logo_dark') }}</label>
-        <input id="logo_dark" name="logo_dark" type="file" accept=".jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp">
-        {% if player.enabled and player.logo_v %}
-        <p class="muted"><img src="{{ url_for('player.static_asset', asset='logo-dark.jpg') }}?v={{ player.logo_v }}" alt="" height="36" style="vertical-align:middle;border-radius:4px"> {{ _('storage.player_logo_current') }}</p>
-        {% elif player.logo_v %}
-        <p class="muted">{{ _('storage.player_logo_current') }} (v={{ player.logo_v }})</p>
-        {% endif %}
+        <input id="logo_dark" name="logo_dark" type="file" accept=".jpg,.jpeg,.png,image/jpeg,image/png">
+        <p id="logo-dark-preview" class="muted logo-preview"{% if not player.logo_dark %} hidden{% endif %}>
+          <img id="logo-dark-img"
+               data-src="{{ url_for('player.static_asset', asset='logo-dark.jpg') }}"
+               src="{{ url_for('player.static_asset', asset='logo-dark.jpg') }}?v={{ player.logo_v }}"
+               alt="" height="36" style="vertical-align:middle;border-radius:4px">
+          <span>{{ _('storage.player_logo_current') }}</span>
+          <button type="submit" name="logo_dark_delete" value="1" class="btn small danger"
+                  onclick="return confirm({{ _('storage.player_logo_delete_confirm')|tojson }})">{{ _('storage.player_logo_delete') }}</button>
+        </p>
       </div>
       <div>
         <label for="logo_light">{{ _('storage.player_logo_light') }}</label>
-        <input id="logo_light" name="logo_light" type="file" accept=".jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp">
-        {% if player.enabled and player.logo_v %}
-        <p class="muted"><img src="{{ url_for('player.static_asset', asset='logo-light.jpg') }}?v={{ player.logo_v }}" alt="" height="36" style="vertical-align:middle;border-radius:4px;background:#eee;padding:2px"> {{ _('storage.player_logo_current') }}</p>
-        {% elif player.logo_v %}
-        <p class="muted">{{ _('storage.player_logo_current') }} (v={{ player.logo_v }})</p>
-        {% endif %}
+        <input id="logo_light" name="logo_light" type="file" accept=".jpg,.jpeg,.png,image/jpeg,image/png">
+        <p id="logo-light-preview" class="muted logo-preview"{% if not player.logo_light %} hidden{% endif %}>
+          <img id="logo-light-img"
+               data-src="{{ url_for('player.static_asset', asset='logo-light.jpg') }}"
+               src="{{ url_for('player.static_asset', asset='logo-light.jpg') }}?v={{ player.logo_v }}"
+               alt="" height="36" style="vertical-align:middle;border-radius:4px;background:#eee;padding:2px">
+          <span>{{ _('storage.player_logo_current') }}</span>
+          <button type="submit" name="logo_light_delete" value="1" class="btn small danger"
+                  onclick="return confirm({{ _('storage.player_logo_delete_confirm')|tojson }})">{{ _('storage.player_logo_delete') }}</button>
+        </p>
       </div>
     </div>
     <label class="row-check">
@@ -203,6 +206,21 @@
     }
   }
 
+  function updateLogoPreview(kind, present, version) {
+    const box = document.getElementById('logo-' + kind + '-preview');
+    const img = document.getElementById('logo-' + kind + '-img');
+    const file = document.getElementById('logo_' + kind);
+    if (file) file.value = '';
+    if (!box || !img) return;
+    if (present) {
+      const base = img.getAttribute('data-src') || (img.src || '').split('?')[0];
+      img.src = base + '?v=' + (version || Date.now());
+      box.hidden = false;
+    } else {
+      box.hidden = true;
+    }
+  }
+
   function applyPayload(data) {
     showMessages(data.messages || []);
     if (data.player) {
@@ -211,6 +229,9 @@
         link.hidden = !data.player.enabled;
         if (data.player_url) link.href = data.player_url;
       }
+      const v = data.player.logo_v || Date.now();
+      updateLogoPreview('dark', !!data.player.logo_dark, v);
+      updateLogoPreview('light', !!data.player.logo_light, v);
     }
   }
 

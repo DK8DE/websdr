@@ -28,24 +28,38 @@
     });
     if (!window.WEBSDR_DEFAULT_THEME) window.WEBSDR_DEFAULT_THEME = theme;
 
-    var h1 = document.querySelector("header.site-head h1[data-brand-heading]");
-    if (h1) h1.textContent = heading;
-
     var docTitle = heading;
     if (call && heading.toUpperCase().indexOf(call) < 0) {
       docTitle = heading + " · " + call;
     }
+    var h1 = document.querySelector("header.site-head h1[data-brand-heading]");
+    if (h1) h1.textContent = docTitle;
     if (!document.body || !document.body.classList.contains("marks-body")) {
       if (!window.WEBSDR_RELAY) document.title = docTitle;
     }
 
-    document.querySelectorAll(".brand img").forEach(function (img) {
-      var src = img.getAttribute("src") || "";
-      var base = src.split("?")[0];
-      if (!base) return;
-      img.setAttribute("src", logoV ? base + "?v=" + logoV : base);
-      img.setAttribute("alt", heading);
-    });
+    // Logos nur einfügen, wenn die Dateien existieren – kein leeres <img> im Markup
+    var brand = document.querySelector("header.site-head .brand");
+    if (brand) {
+      brand.querySelectorAll("img").forEach(function (img) { img.remove(); });
+      var hasDark = !!b.logo_dark;
+      var hasLight = !!b.logo_light;
+      function addLogo(cls, file) {
+        var img = document.createElement("img");
+        img.className = cls;
+        img.src = logoV ? file + "?v=" + logoV : file;
+        img.alt = heading;
+        img.width = 150;
+        img.height = 45;
+        brand.appendChild(img);
+      }
+      if (hasDark) addLogo("logo-dark", "logo-dark.jpg");
+      if (hasLight) addLogo("logo-light", "logo-light.jpg");
+      // Nur ein Logo vorhanden → für beide Themes nutzen
+      if (hasDark && !hasLight) addLogo("logo-light", "logo-dark.jpg");
+      if (hasLight && !hasDark) addLogo("logo-dark", "logo-light.jpg");
+      brand.hidden = !(hasDark || hasLight);
+    }
 
     var foot = document.getElementById("site-footer-copy");
     if (foot && copyright) foot.textContent = copyright;
@@ -87,6 +101,8 @@
       bg_transparent: d.bg_transparent,
       colors: d.colors,
       logo_v: d.logo_v,
+      logo_dark: d.logo_dark,
+      logo_light: d.logo_light,
     });
   }
 

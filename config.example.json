@@ -19,7 +19,8 @@
 
   "audio": {
     "sample_rate_hz": 16000,
-    "mp3_bitrate_kbps": 64
+    "mp3_bitrate_kbps": 32,
+    "discard_noise_only": true
   },
 
   "paths": {
@@ -32,7 +33,7 @@
     "level": "INFO",
     "dir": "~/websdr/logs",
     "max_file_mb": 5,
-    "max_total_mb": 40,
+    "max_total_mb": 200,
     "retain_days": 90
   },
 

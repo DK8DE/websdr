@@ -78,6 +78,12 @@
         <input id="bitrate" name="mp3_bitrate_kbps" type="number" value="{{ audio.mp3_bitrate_kbps }}">
       </div>
     </div>
+    <label class="check" style="margin-top:0.75rem;display:block">
+      <input type="checkbox" name="discard_noise_only" value="1"
+             {% if audio.get('discard_noise_only', True) %}checked{% endif %}>
+      {{ _('sdr.discard_noise') }}
+    </label>
+    <p class="muted">{{ _('sdr.discard_noise_help') }}</p>
 
     {% if bandwidth_warnings %}
     <p class="flash warn" style="margin-top:1rem">

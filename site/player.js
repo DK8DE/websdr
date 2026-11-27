@@ -48,6 +48,7 @@ const RMS_GAMMA = 0.7;            // < 1: leise Stellen etwas anheben, ohne alle
 const waveHeight = rms => Math.pow(Math.min(1, rms / RMS_FULL), RMS_GAMMA);
 const SNAP_PX = 14;               // Einrast-Abstand zum Aufnahmebeginn in Pixeln
 const SNAP_INSIDE_MS = 1500;      // innerhalb einer Aufnahme nur so nah am Anfang einrasten
+const GAP_HOLD_MS = 1000;         // in einer Lücke nach Scrub kurz warten (weiter zurückschieben)
 const WHEEL_FACTOR = 0.3;         // Mausrad/Touchpad-Empfindlichkeit
 const REFRESH_MS = 15_000;        // Index + aktuelle Stunde neu laden (neue Aufnahmen)
 const LIVE_HOUR_MAX_AGE = 12_000; // Stunden-Dateien der letzten Zeit öfter neu laden
@@ -541,6 +542,8 @@ class RelayPlayer {
     this.playing = old.playing;
     if (old.anim) { cancelAnimationFrame(old.anim); old.anim = null; }
     clearTimeout(old.wheelTimer);
+    clearTimeout(old.gapHoldTimer);
+    old.gapHoldTimer = null;
     old.playing = false;
     old.scrubbing = false;
     old.drag = null;
@@ -559,6 +562,8 @@ class RelayPlayer {
       if (!p.playing && !p.scrubbing && !p.clock && p.audio.paused) continue;
       if (p.anim) { cancelAnimationFrame(p.anim); p.anim = null; }
       clearTimeout(p.wheelTimer);
+      clearTimeout(p.gapHoldTimer);
+      p.gapHoldTimer = null;
       p.playing = false;
       p.scrubbing = false;
       p.drag = null;
@@ -573,6 +578,8 @@ class RelayPlayer {
 
   pause() {
     this.playing = false;
+    clearTimeout(this.gapHoldTimer);
+    this.gapHoldTimer = null;
     this.clock = null;
     this.audio.pause();
     this.updateUi();
@@ -789,6 +796,8 @@ class RelayPlayer {
     this.activate();
     this.silenceOthers();
     this.scrubbing = true;
+    clearTimeout(this.gapHoldTimer);
+    this.gapHoldTimer = null;
     this.clock = null;
     this.lastScrubT = this.t;
     if (this.anim) cancelAnimationFrame(this.anim);
@@ -837,8 +846,23 @@ class RelayPlayer {
     const done = () => {
       this.scrubbing = false;
       const r = this.recAt(this.t);
-      if (r) this.current = r;
-      if (this.playing) this.play();
+      if (r) {
+        // direkt auf einer MP3: sofort abspielen wie bisher
+        this.current = r;
+        if (this.playing) this.play();
+        this.updateUi();
+        return;
+      }
+      // in einer Lücke: kurz halten, damit man (bes. am Handy) weiter zurückschieben kann,
+      // bevor zur nächsten Aufnahme gesprungen wird
+      if (this.playing) {
+        clearTimeout(this.gapHoldTimer);
+        this.gapHoldTimer = setTimeout(() => {
+          this.gapHoldTimer = null;
+          if (!this.playing || this.scrubbing || this.drag) return;
+          this.play();
+        }, GAP_HOLD_MS);
+      }
       this.updateUi();
     };
     if (target === null) return done();

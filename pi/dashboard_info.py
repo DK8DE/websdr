@@ -27,14 +27,35 @@ from storage_fs import is_mount_usable, target_root
 from storage_targets import (
     TARGETS,
     enabled_targets,
-    ensure_entry_targets,
     get_storage,
-    migrate_recording_entry,
 )
 from storage_usb import status_for_config
+from ttl_cache import TtlCache, ttl_cache
 
 from runtime_home import HOME  # noqa: E402
 STEM_DAY_RE = re.compile(r"_(\d{8})T")
+# Dateiname …_YYYYMMDDTHHMMSSZ.mp3 → neueste Aufnahme ohne st_mtime
+STEM_TS_RE = re.compile(r"_(\d{8}T\d{6})Z?")
+
+# Config wird pro Request neu geladen → Schlüssel aus den relevanten Werten.
+_STORAGE_CACHE = TtlCache(20.0, stale=180.0)
+_CONN_CACHE = TtlCache(20.0, stale=180.0)
+_STATS_CACHE = TtlCache(30.0, stale=300.0)
+
+
+def _cfg_key(*parts: Any) -> str:
+    return json.dumps(parts, sort_keys=True, default=str)
+
+
+def _locale() -> str:
+    try:
+        from flask import g, has_request_context
+
+        if has_request_context():
+            return getattr(g, "locale", "de") or "de"
+    except Exception:
+        pass
+    return "de"
 
 
 def _utc_today() -> str:
@@ -50,18 +71,15 @@ def _run(cmd: list[str], timeout: float = 2.0) -> str:
 
 
 def system_info() -> dict[str, Any]:
-    # CPU-Temp
+    # CPU-Temp: sysfs zuerst (kein Subprozess)
     temp_c = None
-    raw = _run(["vcgencmd", "measure_temp"])
-    m = re.search(r"([\d.]+)", raw)
-    if m:
-        temp_c = float(m.group(1))
-    else:
-        try:
-            milli = int(Path("/sys/class/thermal/thermal_zone0/temp").read_text().strip())
-            temp_c = round(milli / 1000.0, 1)
-        except (OSError, ValueError):
-            pass
+    try:
+        milli = int(Path("/sys/class/thermal/thermal_zone0/temp").read_text().strip())
+        temp_c = round(milli / 1000.0, 1)
+    except (OSError, ValueError):
+        m = re.search(r"([\d.]+)", _run(["vcgencmd", "measure_temp"]))
+        if m:
+            temp_c = float(m.group(1))
 
     # Load
     load1 = load5 = load15 = None
@@ -110,6 +128,37 @@ def system_info() -> dict[str, Any]:
     except (OSError, ValueError, IndexError):
         pass
 
+    def _fmt_up(s: Optional[int]) -> str:
+        if s is None:
+            return "—"
+        d, rem = divmod(int(s), 86400)
+        h, rem = divmod(rem, 3600)
+        m, _ = divmod(rem, 60)
+        if d:
+            return f"{d}d {h}h"
+        if h:
+            return f"{h}h {m}min"
+        return f"{m} min"
+
+    return {
+        "temp_c": temp_c,
+        "load": [load1, load5, load15],
+        "load_pct": [_load_pct(load1), _load_pct(load5), _load_pct(load15)],
+        "cpu_count": cpu_count,
+        "mem_total_mb": mem_total,
+        "mem_avail_mb": mem_avail,
+        "mem_used_pct": mem_used_pct,
+        "mem_free_pct": mem_free_pct,
+        "uptime_s": uptime_s,
+        "uptime_human": _fmt_up(uptime_s),
+        "software_version": SOFTWARE_VERSION,
+        **_system_slow(),
+    }
+
+
+@ttl_cache(30.0, stale=600.0)
+def _system_slow() -> dict[str, Any]:
+    """Subprozess-Werte (IP, Throttle, Zeitsync) – ändern sich selten."""
     # IP (erste nicht-lo IPv4)
     ips: list[str] = []
     try:
@@ -198,33 +247,10 @@ def system_info() -> dict[str, Any]:
                 timezone = line.split("Time zone:", 1)[1].strip().split()[0]
                 break
 
-    def _fmt_up(s: Optional[int]) -> str:
-        if s is None:
-            return "—"
-        d, rem = divmod(int(s), 86400)
-        h, rem = divmod(rem, 3600)
-        m, _ = divmod(rem, 60)
-        if d:
-            return f"{d}d {h}h"
-        if h:
-            return f"{h}h {m}min"
-        return f"{m} min"
-
     return {
-        "temp_c": temp_c,
-        "load": [load1, load5, load15],
-        "load_pct": [_load_pct(load1), _load_pct(load5), _load_pct(load15)],
-        "cpu_count": cpu_count,
-        "mem_total_mb": mem_total,
-        "mem_avail_mb": mem_avail,
-        "mem_used_pct": mem_used_pct,
-        "mem_free_pct": mem_free_pct,
-        "uptime_s": uptime_s,
-        "uptime_human": _fmt_up(uptime_s),
         "ips": ips,
         "hostname": hostname,
         "os": os_pretty or "Linux",
-        "software_version": SOFTWARE_VERSION,
         "throttled": throttled_hex,
         "undervoltage": undervoltage,
         "throttled_now": throttled_now,
@@ -238,6 +264,11 @@ def system_info() -> dict[str, Any]:
 
 
 def storage_snapshot(cfg) -> dict[str, Any]:
+    key = _cfg_key(get_storage(cfg.raw), get_sd_guard_cfg(cfg.raw), str(cfg.recordings_dir))
+    return _STORAGE_CACHE.get(key, lambda: _storage_snapshot(cfg))
+
+
+def _storage_snapshot(cfg) -> dict[str, Any]:
     storage = get_storage(cfg.raw)
     free_gb, total_gb = free_space_gb(
         cfg.recordings_dir if cfg.recordings_dir.exists() else Path.home()
@@ -247,7 +278,7 @@ def storage_snapshot(cfg) -> dict[str, Any]:
     sd_eval = evaluate(free_gb, sd_cfg, was_stopped=live.get("state") == "storage_stop")
 
     usb_cfg = storage.get("usb") or {}
-    usb_st = status_for_config(usb_cfg)
+    usb_st = status_for_config(usb_cfg, include_disks=False)
     usb_free = usb_st.get("free_gb")
     usb_total = None
     if usb_cfg.get("enabled") and usb_st.get("mounted"):
@@ -310,6 +341,14 @@ def storage_snapshot(cfg) -> dict[str, Any]:
 
 
 def connections(cfg) -> dict[str, Any]:
+    loc = _locale()
+    key = _cfg_key(
+        loc, get_storage(cfg.raw), get_player_cfg(cfg.raw), (cfg.sdr or {}).get("serial")
+    )
+    return _CONN_CACHE.get(key, lambda: _connections(cfg, loc))
+
+
+def _connections(cfg, loc: str = "de") -> dict[str, Any]:
     storage = get_storage(cfg.raw)
     player = get_player_cfg(cfg.raw)
     services = {s["key"]: s for s in all_statuses()}
@@ -324,20 +363,21 @@ def connections(cfg) -> dict[str, Any]:
     except Exception:
         rx_active = False
     try:
-        from sdr_device import list_rtl_devices
-
-        devs = list_rtl_devices()
-        if devs:
-            sdr_ok = True
-            d0 = devs[0]
-            sdr_label = getattr(d0, "label", None) or getattr(d0, "serial", None) or "RTL-SDR"
-        elif rx_active:
-            # Stick ist vom Empfang belegt → Auflisten oft leer/fehlerhaft
+        if rx_active:
+            # Stick belegt – nicht auflisten (pyrtlsdr/USB kann sekundenlang blockieren)
             sdr_ok = True
             serial = str((cfg.sdr or {}).get("serial") or "").strip()
             sdr_label = f"RTL-SDR SN {serial}" if serial else "RTL-SDR (in Betrieb)"
         else:
-            sdr_label = "nicht gefunden"
+            from sdr_device import list_rtl_devices
+
+            devs = list_rtl_devices()
+            if devs:
+                sdr_ok = True
+                d0 = devs[0]
+                sdr_label = getattr(d0, "label", None) or getattr(d0, "serial", None) or "RTL-SDR"
+            else:
+                sdr_label = "nicht gefunden"
     except Exception:
         if rx_active:
             sdr_ok = True
@@ -352,7 +392,7 @@ def connections(cfg) -> dict[str, Any]:
     ftp_configured = bool(cred.get("host") and cred.get("user"))
 
     usb = storage.get("usb") or {}
-    usb_st = status_for_config(usb)
+    usb_st = status_for_config(usb, include_disks=False)
     usb_mp = str(usb_st.get("mount_point") or usb.get("mount_point") or "").strip()
     usb_detail = usb_mp or (
         usb_st.get("message") or ("OK" if usb_st.get("mounted") else "nicht gemountet")
@@ -396,9 +436,9 @@ def connections(cfg) -> dict[str, Any]:
     ntp_sync = False
     ntp_servers = ""
     try:
-        from time_ctl import time_status
+        from time_ctl import ntp_brief
 
-        ts = time_status()
+        ts = ntp_brief()
         ntp_enabled = bool(ts.get("ntp_enabled"))
         ntp_sync = bool(ts.get("ntp_synchronized"))
         ntp_servers = str(ts.get("ntp_servers") or "").strip()
@@ -413,14 +453,6 @@ def connections(cfg) -> dict[str, Any]:
         pass
 
     from i18n_lib import t as i18n_t
-
-    loc = "de"
-    try:
-        from flask import g
-
-        loc = getattr(g, "locale", "de") or "de"
-    except Exception:
-        pass
 
     if not ntp_enabled:
         ntp_detail = i18n_t("conn.ntp_off", loc)
@@ -458,36 +490,57 @@ def connections(cfg) -> dict[str, Any]:
 
 
 def recording_stats(cfg, *, heavy: bool) -> dict[str, Any]:
+    # Stabiler Schlüssel – TTL/stale steuern Frische (State-Datei ändert sich oft).
+    key = _cfg_key(heavy, str(cfg.recordings_dir), get_storage(cfg.raw) if heavy else None)
+    return _STATS_CACHE.get(
+        key, lambda: _recording_stats(cfg, heavy=heavy), seconds=45.0 if heavy else 20.0
+    )
+
+
+def _ts_from_stem(name: str) -> str:
+    """YYYYMMDDTHHMMSS aus Dateiname → ISO-UTC; leer wenn nicht parsebar."""
+    m = STEM_TS_RE.search(name)
+    if not m:
+        return ""
+    raw = m.group(1)
+    try:
+        dt = datetime.strptime(raw, "%Y%m%dT%H%M%S").replace(tzinfo=timezone.utc)
+        return dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+    except ValueError:
+        return ""
+
+
+def _recording_stats(cfg, *, heavy: bool) -> dict[str, Any]:
     rec_dir = cfg.recordings_dir
     today = _utc_today()
     today_compact = today.replace("-", "")
     total = 0
     today_n = 0
     last_name = ""
-    last_mtime = 0.0
+    last_key = ""
     if rec_dir.is_dir():
-        files = list(rec_dir.glob("*.mp3"))
-        total = len(files)
-        for p in files:
-            try:
-                mt = p.stat().st_mtime
-            except OSError:
-                continue
-            if mt > last_mtime:
-                last_mtime = mt
-                last_name = p.name
-            if today_compact in p.name:
-                today_n += 1
-            else:
-                m = STEM_DAY_RE.search(p.name)
-                if m and m.group(1) == today_compact:
+        try:
+            # Nur Namen – kein stat() je Datei (bei >3k Aufnahmen spürbar).
+            for e in os.scandir(rec_dir):
+                name = e.name
+                if not name.endswith(".mp3"):
+                    continue
+                total += 1
+                if today_compact in name:
                     today_n += 1
+                else:
+                    m = STEM_DAY_RE.search(name)
+                    if m and m.group(1) == today_compact:
+                        today_n += 1
+                mts = STEM_TS_RE.search(name)
+                key = mts.group(1) if mts else name
+                if key > last_key:
+                    last_key = key
+                    last_name = name
+        except OSError:
+            pass
 
-    last_utc = (
-        datetime.fromtimestamp(last_mtime, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-        if last_name
-        else ""
-    )
+    last_utc = _ts_from_stem(last_name) if last_name else ""
 
     queue: dict[str, Any] = {
         t: {"pending": 0, "error": 0, "open": 0, "completed": 0, "disabled": 0}
@@ -496,51 +549,71 @@ def recording_stats(cfg, *, heavy: bool) -> dict[str, Any]:
     last_errors: list[str] = []
     if heavy:
         try:
-            from ftp_upload import load_state
-            from json_index import iter_recording_metas
+            from ftp_upload import load_state_ro
 
-            st = load_state()
+            st = load_state_ro()
             storage = get_storage(cfg.raw)
             en_list = enabled_targets(storage)
             en = set(en_list)
             known: set[str] = set()
+            # Schnellpfad ohne migrate/ensure (tausende Einträge)
             for stem, entry in (st.get("recordings") or {}).items():
                 known.add(stem)
-                # aktivierte Ziele, die noch "disabled" sind → pending (sonst NAS=0/0/0)
-                e = ensure_entry_targets(migrate_recording_entry(entry), en_list)
+                targets = entry.get("targets") if isinstance(entry, dict) else None
+                if not isinstance(targets, dict):
+                    legacy_ftp = bool(
+                        isinstance(entry, dict)
+                        and (entry.get("uploaded_utc") or entry.get("day"))
+                    )
+                    for t in TARGETS:
+                        if t not in en:
+                            queue[t]["disabled"] += 1
+                        elif t == "ftp" and legacy_ftp:
+                            queue[t]["completed"] += 1
+                        else:
+                            queue[t]["pending"] += 1
+                    continue
                 for t in TARGETS:
-                    ts = (e.get("targets") or {}).get(t) or {}
-                    status = str(ts.get("status") or "pending")
                     if t not in en:
                         queue[t]["disabled"] += 1
                         continue
+                    cur = targets.get(t)
+                    ts = cur if isinstance(cur, dict) else {}
+                    status = str(ts.get("status") or "pending")
+                    # aktiviertes Ziel, im State noch "disabled" → zählt als offen
+                    if status == "disabled":
+                        status = "pending"
                     if status == "completed":
                         queue[t]["completed"] += 1
                     elif status == "error":
                         queue[t]["error"] += 1
-                        queue[t]["pending"] += 1  # Fehler = weiterhin offen / Retry
+                        queue[t]["pending"] += 1
                         err = str(ts.get("last_error") or "").strip()
                         if err and len(last_errors) < 5:
                             last_errors.append(f"{t}: {err[:120]}")
-                    elif status == "disabled":
-                        queue[t]["disabled"] += 1
                     else:
                         queue[t]["pending"] += 1
 
-            # Aufnahmen auf der SD ohne State-Eintrag zählen als offen
+            # Nur echte Aufnahmen ohne State: MP3 + Sidecar-JSON (kein reines Rest-MP3)
             if en and cfg.recordings_dir.is_dir():
-                for meta_path, meta in iter_recording_metas(cfg.recordings_dir):
-                    stem = meta_path.stem
-                    if stem in known:
-                        continue
-                    mp3 = cfg.recordings_dir / (meta.get("filename") or f"{stem}.mp3")
-                    if not mp3.is_file():
-                        continue
-                    for t in en:
-                        queue[t]["pending"] += 1
+                try:
+                    meta_stems: set[str] = set()
+                    mp3_stems: set[str] = set()
+                    for e in os.scandir(cfg.recordings_dir):
+                        name = e.name
+                        if name.endswith(".mp3"):
+                            mp3_stems.add(name[:-4])
+                        elif name.endswith(".json") and ".waveform." not in name:
+                            meta_stems.add(name[:-5])
+                    for stem in meta_stems:
+                        if stem in known or stem not in mp3_stems:
+                            continue
+                        for t in en:
+                            queue[t]["pending"] += 1
+                except OSError:
+                    pass
 
             for t in TARGETS:
-                # Offen = alles, was noch zugestellt werden muss
                 queue[t]["open"] = int(queue[t]["pending"])
         except Exception as exc:  # noqa: BLE001
             last_errors.append(f"Queue-Zählung: {exc}")
@@ -561,10 +634,21 @@ def build_dashboard(cfg, *, heavy: bool = True) -> dict[str, Any]:
     except ValueError:
         center = 0.0
 
-    store = storage_snapshot(cfg)
-    conn = connections(cfg)
-    stats = recording_stats(cfg, heavy=heavy)
-    svcs = all_statuses()
+    # Teure Teile parallel – cold start sonst Summe aus systemctl/NTP/SD-Scan
+    from concurrent.futures import ThreadPoolExecutor
+
+    with ThreadPoolExecutor(max_workers=5) as pool:
+        f_store = pool.submit(storage_snapshot, cfg)
+        f_conn = pool.submit(connections, cfg)
+        f_stats = pool.submit(recording_stats, cfg, heavy=heavy)
+        f_svcs = pool.submit(all_statuses)
+        f_sys = pool.submit(system_info)
+        store = f_store.result()
+        conn = f_conn.result()
+        stats = f_stats.result()
+        svcs = f_svcs.result()
+        system = f_sys.result()
+
     multi = next((s for s in svcs if s["key"] == "multi-rx"), {})
 
     channels = list(cfg.channels)
@@ -572,13 +656,7 @@ def build_dashboard(cfg, *, heavy: bool = True) -> dict[str, Any]:
     active_inputs = sum(1 for c in channels if c.kind == "input")
     from i18n_lib import t as i18n_t
 
-    loc = "de"
-    try:
-        from flask import g
-
-        loc = getattr(g, "locale", "de") or "de"
-    except Exception:
-        pass
+    loc = _locale()
 
     relay_parts: list[str] = []
     if active_inputs:
@@ -606,7 +684,7 @@ def build_dashboard(cfg, *, heavy: bool = True) -> dict[str, Any]:
         "sample_rate_ks": cfg.sample_rate_hz / 1e3 if cfg.channels else 0.0,
         "bandwidth_warnings": cfg.validate_bandwidth() if cfg.enabled_relays else [],
         "restart_needed": restart_needed(),
-        "system": system_info(),
+        "system": system,
         "storage": store,
         "connections": conn,
         "stats": stats,

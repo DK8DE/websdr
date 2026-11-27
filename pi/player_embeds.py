@@ -12,7 +12,7 @@ from typing import Any, Optional
 from runtime_home import HOME
 
 EMBED_NAME_RE = re.compile(r"^[A-Z0-9][A-Z0-9_-]*\.html$")
-ASSET_V = "40"
+ASSET_V = "41"
 
 EMBED_HTML = """\
 <!DOCTYPE html>
@@ -29,7 +29,7 @@ EMBED_HTML = """\
 <script src="consent.js?v=1"></script>
 <script src="lang.js?v=3"></script>
 <script src="theme.js?v=4"></script>
-<script src="branding.js?v=3"></script>
+<script src="branding.js?v=4"></script>
 </head>
 <body>
 <main id="players"><p class="loading" data-i18n="player.loading">Lade Relais …</p></main>
@@ -169,6 +169,12 @@ def write_embed_html(relay_id: str, *, title: str = "WebSDR") -> Optional[Path]:
     )
     out = site_dir() / name
     out.parent.mkdir(parents=True, exist_ok=True)
+    # Unverändert → mtime nicht anfassen (sonst Upload-Dirty-Check jedes Mal)
+    try:
+        if out.is_file() and out.read_text(encoding="utf-8") == html:
+            return out
+    except OSError:
+        pass
     tmp = out.with_suffix(".tmp")
     tmp.write_text(html, encoding="utf-8")
     tmp.replace(out)

@@ -85,7 +85,7 @@ def fm_demod(ch: RuntimeChannel, bb: np.ndarray) -> np.ndarray:
     ch.has_last = True
 
     d = seq[1:] * np.conj(seq[:-1])
-    audio = np.atan2(d.imag, d.real).astype(np.float32, copy=False)
+    audio = np.arctan2(d.imag, d.real).astype(np.float32, copy=False)
     audio -= float(np.mean(audio))
     return audio
 
@@ -119,8 +119,9 @@ def build_runtime_channels(cfg: AppConfig) -> list[RuntimeChannel]:
                 frequency_hz=r.frequency_hz,
                 outdir=cfg.recordings_dir,
                 sample_rate=audio_rate,
-                bitrate_kbps=int(cfg.audio.get("mp3_bitrate_kbps", 64)),
+                bitrate_kbps=int(cfg.audio.get("mp3_bitrate_kbps", 32)),
                 audio_scale=9.0e3,
+                discard_noise_only=bool(cfg.audio.get("discard_noise_only", True)),
             )
 
         filt = ChannelAudioFilter(audio_rate, r.filter)

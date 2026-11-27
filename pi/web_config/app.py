@@ -22,8 +22,10 @@ import threading
 import urllib.error
 import urllib.request
 from copy import deepcopy
+from datetime import datetime, timedelta, timezone
 from functools import wraps
 from pathlib import Path
+from typing import Any, Optional
 
 from flask import (
     Flask,
@@ -46,6 +48,7 @@ sys.path.insert(0, str(BIN_DIR))
 
 from app_log import (  # noqa: E402
     configure_logging,
+    export_logs,
     get_logger,
     log_disk_usage,
     read_log_tail,
@@ -95,9 +98,16 @@ from network_nm import (  # noqa: E402
     apply_settings as net_apply,
     confirm_network,
     device_detail,
+    ensure_wifi_autoconnect,
     list_devices,
     nm_available,
     pending_info,
+    wifi_connect,
+    wifi_disconnect,
+    wifi_forget,
+    wifi_saved_connections,
+    wifi_scan,
+    wifi_status,
 )
 from time_ctl import (  # noqa: E402
     set_ntp,
@@ -134,6 +144,7 @@ from storage_usb import (  # noqa: E402
 )
 from player_routes import player_bp  # noqa: E402
 from power_ctl import schedule_poweroff  # noqa: E402
+from ttl_cache import TtlCache  # noqa: E402
 from i18n_lib import (  # noqa: E402
     COOKIE_NAME as I18N_COOKIE,
     all_catalogs,
@@ -169,13 +180,63 @@ app.config["PLAYER_SITE_DIR"] = str(RUNTIME_HOME / "site")
 app.register_blueprint(player_bp)
 
 
+_UI_LANG_CACHE: dict[str, Any] = {"sig": None, "lang": "de"}
+
+
+def _cached_ui_default_lang() -> str:
+    """Standardsprache nur neu lesen, wenn sich config.json geändert hat."""
+    try:
+        st = CONFIG_PATH.stat()
+        sig = (st.st_mtime_ns, st.st_size)
+    except OSError:
+        sig = None
+    if sig is None or sig != _UI_LANG_CACHE["sig"]:
+        try:
+            _UI_LANG_CACHE["lang"] = ui_default_lang(_cfg().raw)
+        except Exception:
+            _UI_LANG_CACHE["lang"] = "de"
+        _UI_LANG_CACHE["sig"] = sig
+    return _UI_LANG_CACHE["lang"]
+
+
+def _i18n_catalogs_version() -> str:
+    from i18n_lib import I18N_DIR, SUPPORTED
+
+    parts = []
+    for code in SUPPORTED:
+        try:
+            parts.append(str((I18N_DIR / f"{code}.json").stat().st_mtime_ns))
+        except OSError:
+            parts.append("0")
+    return "-".join(parts)
+
+
+_I18N_JS_CACHE: dict[str, Any] = {"v": None, "body": b""}
+
+
+@app.route("/i18n/catalogs.js")
+def i18n_catalogs_js():
+    v = _i18n_catalogs_version()
+    if _I18N_JS_CACHE["v"] != v:
+        body = "window.WEBSDR_I18N_CATALOGS=" + json.dumps(
+            all_catalogs(), ensure_ascii=False, separators=(",", ":")
+        ) + ";\n"
+        _I18N_JS_CACHE["body"] = body.encode("utf-8")
+        _I18N_JS_CACHE["v"] = v
+    resp = Response(_I18N_JS_CACHE["body"], mimetype="application/javascript; charset=utf-8")
+    if request.args.get("v") == v:
+        resp.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+    else:
+        resp.headers["Cache-Control"] = "no-cache"
+    return resp
+
+
 @app.before_request
 def _i18n_before_request():
-    default = "de"
-    try:
-        default = ui_default_lang(_cfg().raw)
-    except Exception:
-        pass
+    if request.endpoint in ("static", "i18n_catalogs_js", "live_status"):
+        g.locale = "de"
+        return
+    default = _cached_ui_default_lang()
     lang = resolve_request_lang(
         arg=request.args.get("lang"),
         cookie=request.cookies.get(I18N_COOKIE),
@@ -194,7 +255,7 @@ def _i18n_context():
     return {
         "_": _,
         "locale": locale,
-        "i18n_catalogs": all_catalogs(),
+        "i18n_catalogs_v": _i18n_catalogs_version(),
     }
 
 
@@ -343,15 +404,33 @@ def change_password():
 @login_required
 def dashboard():
     cfg = _cfg()
-    status = build_dashboard(cfg, heavy=True)
+    # Light-SSR: Seite sofort; Queue/heavy nachladen per /api/dashboard?heavy=1
+    status = build_dashboard(cfg, heavy=False)
     relays = [_relay_view(e, cfg.defaults) for e in cfg.raw.get("relays", [])]
     live_channels = [
         {"id": c.id, "name": c.name, "frequency_hz": c.frequency_hz, "kind": c.kind}
         for c in cfg.channels
     ]
     return render_template(
-        "dashboard.html", status=status, relays=relays, live_channels=live_channels
+        "dashboard.html",
+        status=status,
+        relays=relays,
+        live_channels=live_channels,
+        net_pending=pending_info(),
     )
+
+
+@app.route("/network/confirm", methods=["POST"])
+@login_required
+def network_confirm():
+    """Netz-Änderung bestätigen (Statusseite oder Netzwerk-Tab)."""
+    ok, msg = confirm_network()
+    flash(msg, "ok" if ok else "err")
+    get_logger("WEB").info("Netz-Bestätigung: %s", msg)
+    nxt = (request.form.get("next") or "").strip()
+    if nxt in ("dashboard", "/", "status"):
+        return redirect(url_for("dashboard"))
+    return redirect(url_for("network_page"))
 
 
 @app.route("/api/dashboard")
@@ -403,7 +482,8 @@ def sdr_settings():
         else:
             sdr["center_freq_hz"] = None
         audio["sample_rate_hz"] = int(float(request.form.get("audio_sample_rate_hz") or 16000))
-        audio["mp3_bitrate_kbps"] = int(float(request.form.get("mp3_bitrate_kbps") or 64))
+        audio["mp3_bitrate_kbps"] = int(float(request.form.get("mp3_bitrate_kbps") or 32))
+        audio["discard_noise_only"] = "discard_noise_only" in request.form
         cfg.raw = raw
         save_config(cfg, CONFIG_PATH)
         get_logger("WEB").info(
@@ -421,7 +501,26 @@ def sdr_settings():
             mark_restart_needed("SDR-Einstellungen geändert")
         return redirect(url_for("sdr_settings"))
 
-    devices = list_rtl_devices()
+    # Bei laufendem Empfang Stick nicht abfragen (pyrtlsdr blockiert sonst ~1–2 s)
+    rx_busy = _service_active() == "active"
+    if rx_busy:
+        from sdr_device import SdrDeviceInfo
+
+        ser = str(cfg.sdr.get("serial") or "").strip()
+        idx = int(cfg.sdr.get("device_index") or 0)
+        devices = [
+            SdrDeviceInfo(
+                index=idx,
+                serial=ser or f"index-{idx}",
+                label=(
+                    f"RTL-SDR #{idx} · SN {ser} (in Betrieb)"
+                    if ser
+                    else f"RTL-SDR #{idx} (in Betrieb)"
+                ),
+            )
+        ]
+    else:
+        devices = list_rtl_devices()
     try:
         center = cfg.center_freq_hz()
     except ValueError:
@@ -443,10 +542,16 @@ def sdr_settings():
     sdr_view.setdefault("device_index", 0)
     sdr_view.setdefault("serial", "")
     sdr_view.setdefault("hardware_offset_hz", 0)
+    audio_view = dict(cfg.audio)
+    # Standard: Noise-Gate an (nur explizit false schaltet ab)
+    if audio_view.get("discard_noise_only") is None:
+        audio_view["discard_noise_only"] = True
+    else:
+        audio_view["discard_noise_only"] = bool(audio_view.get("discard_noise_only"))
     return render_template(
         "sdr.html",
         sdr=sdr_view,
-        audio=cfg.audio,
+        audio=audio_view,
         devices=devices,
         hw_lo_mhz=hw_lo_mhz,
         bandwidth_warnings=bw_warn,
@@ -697,6 +802,13 @@ def account():
             cfg.raw = raw
             save_config(cfg, CONFIG_PATH)
             try:
+                from player_branding import write_branding_json
+                from player_sources import get_player_cfg
+
+                write_branding_json(get_player_cfg(raw), raw)
+            except Exception:
+                pass
+            try:
                 from json_index import build_index
 
                 build_index(cfg)
@@ -705,7 +817,7 @@ def account():
             try:
                 from ftp_upload import queue_site_resync
 
-                queue_site_resync(full=False)
+                queue_site_resync(full=False, reason="Rufzeichen")
             except Exception:
                 pass
             _flash(
@@ -1089,11 +1201,53 @@ def services_page():
 @login_required
 def network_page():
     log = get_logger("WEB")
+
+    def _page(
+        *,
+        wifi_networks: list | None = None,
+        wifi_ssid: str = "",
+        open_device: str = "",
+        flash_scan: bool = False,
+    ):
+        try:
+            ensure_wifi_autoconnect()
+        except Exception:
+            pass
+        wifi = wifi_status()
+        devices = list_devices()
+        device = (open_device or "").strip()
+        detail = device_detail(device) if device else None
+        # Details für Lightbox an alle Geräte hängen
+        details_by_dev = {d["device"]: device_detail(d["device"]) for d in devices}
+        return render_template(
+            "network.html",
+            devices=devices,
+            details_by_dev=details_by_dev,
+            detail=detail,
+            open_device=device,
+            pending=pending_info(),
+            wifi=wifi,
+            wifi_networks=wifi_networks or [],
+            wifi_ssid=wifi_ssid,
+            wifi_saved=wifi_saved_connections(),
+        )
+
     if not nm_available():
         _flash("flash.nm_inactive", "err")
         return render_template(
-            "network.html", devices=[], detail=None, pending=None
+            "network.html",
+            devices=[],
+            details_by_dev={},
+            detail=None,
+            open_device="",
+            pending=None,
+            wifi={"hw": "missing", "radio": "unknown", "available": False, "devices": []},
+            wifi_networks=[],
+            wifi_ssid="",
+            wifi_saved=[],
         )
+
+    wifi_ssid = (request.args.get("ssid") or "").strip()
 
     if request.method == "POST":
         action = (request.form.get("action") or "").strip()
@@ -1101,6 +1255,9 @@ def network_page():
             ok, msg = confirm_network()
             flash(msg, "ok" if ok else "err")
             log.info("Netz-Bestätigung: %s", msg)
+            nxt = (request.form.get("next") or "").strip()
+            if nxt in ("dashboard", "/", "status"):
+                return redirect(url_for("dashboard"))
             return redirect(url_for("network_page"))
         if action == "apply":
             device = (request.form.get("device") or "").strip()
@@ -1116,17 +1273,49 @@ def network_page():
             flash(msg, "ok" if ok else "err")
             log.info("Netz-Apply %s %s: %s", device, method, msg)
             return redirect(url_for("network_page", device=device))
+        if action == "wifi_scan":
+            ok, msg, nets = wifi_scan((request.form.get("wifi_device") or "").strip())
+            flash(msg, "ok" if ok else "err")
+            log.info("WLAN-Scan: %s", msg)
+            return _page(wifi_networks=nets, wifi_ssid=wifi_ssid)
+        if action == "wifi_connect":
+            ssid = (request.form.get("wifi_ssid") or "").strip()
+            password = request.form.get("wifi_password") or ""
+            hidden = "wifi_hidden" in request.form
+            wdev = (request.form.get("wifi_device") or "").strip()
+            ok, msg = wifi_connect(ssid, password, device=wdev, hidden=hidden)
+            flash(msg, "ok" if ok else "err")
+            log.info("WLAN-Connect %s: %s", ssid, "ok" if ok else msg)
+            return redirect(url_for("network_page", ssid=ssid))
+        if action == "wifi_disconnect":
+            ok, msg = wifi_disconnect((request.form.get("wifi_device") or "").strip())
+            flash(msg, "ok" if ok else "err")
+            log.info("WLAN-Disconnect: %s", msg)
+            return redirect(url_for("network_page"))
+        if action == "wifi_forget":
+            key = (request.form.get("wifi_conn") or "").strip()
+            ok, msg = wifi_forget(key)
+            flash(msg, "ok" if ok else "err")
+            log.info("WLAN-Forget %s: %s", key, msg)
+            return redirect(url_for("network_page"))
 
-    devices = list_devices()
-    device = (request.args.get("device") or "").strip()
-    if not device and devices:
-        device = devices[0]["device"]
-    detail = device_detail(device) if device else None
-    return render_template(
-        "network.html",
-        devices=devices,
-        detail=detail,
-        pending=pending_info(),
+    do_scan = request.args.get("scan") in ("1", "true", "yes")
+    nets: list = []
+    wifi = wifi_status()
+    if do_scan and wifi.get("available"):
+        _ok, _msg, nets = wifi_scan(wifi.get("device") or "")
+    open_dev = (request.args.get("device") or "").strip()
+    return _page(wifi_networks=nets, wifi_ssid=wifi_ssid, open_device=open_dev)
+
+
+@app.route("/api/network/wifi/scan")
+@login_required
+def api_wifi_scan():
+    ok, msg, rows = wifi_scan((request.args.get("device") or "").strip())
+    return Response(
+        json.dumps({"ok": ok, "message": msg, "networks": rows}, ensure_ascii=False),
+        mimetype="application/json; charset=utf-8",
+        headers={"Cache-Control": "no-store"},
     )
 
 
@@ -1234,6 +1423,7 @@ def _apply_player_form(raw: dict, cfg, note, log) -> dict:
     """Webplayer-Formular speichern, Branding/Embeds anwenden. raw wird aktualisiert zurückgegeben."""
     from player_branding import (
         apply_branding_to_site,
+        apply_logo_deletes,
         apply_logo_uploads,
         colors_from_form,
         default_copyright,
@@ -1248,7 +1438,6 @@ def _apply_player_form(raw: dict, cfg, note, log) -> dict:
     pl["public_https_base"] = (
         request.form.get("public_https_base") or ""
     ).strip().rstrip("/")
-    pl["https_timeout_s"] = float(request.form.get("https_timeout_s") or 12)
     pl["default_lang"] = normalize_lang(request.form.get("player_default_lang") or "de")
     pl["title"] = (request.form.get("player_title") or "WebSDR").strip() or "WebSDR"
     copyright_in = (request.form.get("player_copyright") or "").strip()
@@ -1287,11 +1476,17 @@ def _apply_player_form(raw: dict, cfg, note, log) -> dict:
         pl["logo_v"] = int((raw.get("player") or {}).get("logo_v") or pl.get("logo_v") or 0)
     except (TypeError, ValueError):
         pl["logo_v"] = 0
-    pl, logo_notes = apply_logo_uploads(
+    pl, logo_notes = apply_logo_deletes(
         pl,
-        logo_dark=request.files.get("logo_dark"),
-        logo_light=request.files.get("logo_light"),
+        delete_dark="logo_dark_delete" in request.form,
+        delete_light="logo_light_delete" in request.form,
     )
+    pl, upload_notes = apply_logo_uploads(
+        pl,
+        logo_dark=None if "logo_dark_delete" in request.form else request.files.get("logo_dark"),
+        logo_light=None if "logo_light_delete" in request.form else request.files.get("logo_light"),
+    )
+    logo_notes.extend(upload_notes)
     raw["player"] = get_player_cfg(raw)
     if logo_notes:
         raw["player"]["logo_v"] = int(pl.get("logo_v") or raw["player"].get("logo_v") or 0)
@@ -1348,7 +1543,7 @@ def _apply_player_form(raw: dict, cfg, note, log) -> dict:
         build_index(cfg)
     except Exception as exc:  # noqa: BLE001
         note(f"Index/station.json: {exc}", "warn")
-    logos_changed = any("aktualisiert" in n for n in logo_notes)
+    logos_changed = any(("aktualisiert" in n) or ("gelöscht" in n) for n in logo_notes)
     try:
         from ftp_upload import queue_site_resync
 
@@ -1356,7 +1551,7 @@ def _apply_player_form(raw: dict, cfg, note, log) -> dict:
     except Exception:
         pass
     for n in logo_notes:
-        note(n, "ok" if "aktualisiert" in n else "warn")
+        note(n, "ok" if ("aktualisiert" in n or "gelöscht" in n) else "warn")
     if raw["player"].get("publish_embeds") and not raw["player"].get("public_https_base"):
         note(
             "HTTPS-Basis-URL fehlt – Embed-Code braucht die öffentliche Adresse.",
@@ -1847,7 +2042,7 @@ def logs_view():
         lg = raw.setdefault("logging", {})
         lg["level"] = (request.form.get("level") or "INFO").upper()
         lg["max_file_mb"] = float(request.form.get("max_file_mb") or 5)
-        lg["max_total_mb"] = float(request.form.get("max_total_mb") or 40)
+        lg["max_total_mb"] = float(request.form.get("max_total_mb") or 200)
         lg["retain_days"] = int(float(request.form.get("retain_days") or 90))
         # Ordner nicht frei tippen lassen – bleibt unter paths.logs / Default
         lg["dir"] = str(
@@ -1877,6 +2072,10 @@ def logs_view():
     n_lines = max(50, min(2000, n_lines))
     lines = read_log_tail(n_lines, level=level or None, component=component or None)
     usage = log_disk_usage()
+    # Export-Defaults: letzte 24 h (UTC), für datetime-local ohne Z
+    now = datetime.now(timezone.utc)
+    export_to = now.strftime("%Y-%m-%dT%H:%M")
+    export_from = (now - timedelta(hours=24)).strftime("%Y-%m-%dT%H:%M")
     return render_template(
         "logs.html",
         lines=lines,
@@ -1886,10 +2085,60 @@ def logs_view():
         logging_cfg={
             "level": lg.get("level", "INFO"),
             "max_file_mb": lg.get("max_file_mb", 5),
-            "max_total_mb": lg.get("max_total_mb", 40),
+            "max_total_mb": lg.get("max_total_mb", 200),
             "retain_days": lg.get("retain_days", 90),
         },
         usage=usage,
+        export_from=export_from,
+        export_to=export_to,
+    )
+
+
+def _parse_log_export_bound(raw: str, *, end: bool) -> Optional[datetime]:
+    """datetime-local / ISO → UTC. Nur Datum → ganzer Tag."""
+    raw = (raw or "").strip().replace("Z", "").replace(" ", "T")
+    if not raw:
+        return None
+    if "T" in raw:
+        trials = (
+            (raw[:19], "%Y-%m-%dT%H:%M:%S"),
+            (raw[:16], "%Y-%m-%dT%H:%M"),
+        )
+    else:
+        trials = ((raw[:10], "%Y-%m-%d"),)
+    for chunk, fmt in trials:
+        try:
+            dt = datetime.strptime(chunk, fmt).replace(tzinfo=timezone.utc)
+        except ValueError:
+            continue
+        if fmt == "%Y-%m-%d" and end:
+            dt = dt.replace(hour=23, minute=59, second=59)
+        return dt
+    return None
+
+
+@app.route("/logs/export")
+@login_required
+def logs_export():
+    """Log-Zeitraum als Textdatei herunterladen (UTC)."""
+    from_dt = _parse_log_export_bound(request.args.get("from") or "", end=False)
+    to_dt = _parse_log_export_bound(request.args.get("to") or "", end=True)
+    level = (request.args.get("level") or "").strip() or None
+    component = (request.args.get("component") or "").strip() or None
+    if from_dt is None or to_dt is None:
+        _flash("flash.logs_export_range", "err")
+        return redirect(url_for("logs_view"))
+    lines = export_logs(from_dt, to_dt, level=level, component=component)
+    body = "\n".join(lines) + ("\n" if lines else "")
+    stamp = f"{from_dt.strftime('%Y%m%dT%H%M')}-{to_dt.strftime('%Y%m%dT%H%M')}Z"
+    name = f"{SERVICE_PREFIX}-logs_{stamp}.txt"
+    return Response(
+        body,
+        mimetype="text/plain; charset=utf-8",
+        headers={
+            "Content-Disposition": f'attachment; filename="{name}"',
+            "Cache-Control": "no-store",
+        },
     )
 
 
@@ -1936,13 +2185,21 @@ _LIVE_STREAM_SLOTS = threading.BoundedSemaphore(
 )
 
 
+_LIVE_STATUS_CACHE = TtlCache(0.7)
+
+
+def _fetch_live_hub_status() -> bytes:
+    with urllib.request.urlopen(f"{LIVE_HUB}/status", timeout=1.5) as resp:
+        return resp.read()
+
+
 @app.route("/api/live/status")
 @login_required
 def live_status():
     """Squelch-/Pegelstatus vom Live-Hub (Fallback: Statusdatei)."""
     try:
-        with urllib.request.urlopen(f"{LIVE_HUB}/status", timeout=1.5) as resp:
-            return Response(resp.read(), mimetype="application/json")
+        body = _LIVE_STATUS_CACHE.get("hub", _fetch_live_hub_status)
+        return Response(body, mimetype="application/json", headers={"Cache-Control": "no-store"})
     except Exception:
         if LIVE_STATUS_FILE.is_file():
             try:
@@ -2013,12 +2270,28 @@ def live_stream(relay_id: str):
     )
 
 
+def _prewarm_caches() -> None:
+    """Statusdaten beim Start füllen, damit der erste Seitenaufruf nicht wartet."""
+    try:
+        cfg = _cfg()
+        build_dashboard(cfg, heavy=True)
+        build_dashboard(cfg, heavy=False)
+        from day_restore import build_archive_days_payload, day_restore_enabled
+
+        if day_restore_enabled(cfg.raw):
+            remote_days = int((cfg.raw.get("retention") or {}).get("remote_days") or 60)
+            build_archive_days_payload(cfg.raw, remote_days, cached=True)
+    except Exception as exc:  # noqa: BLE001
+        get_logger("WEB").warning("Cache-Vorwärmen fehlgeschlagen: %s", exc)
+
+
 def main():
     # sudoers-Hinweis: systemctl restart ohne Passwort (siehe sudoers-websdr)
     try:
         configure_logging("WEB", _cfg().raw)
     except Exception:
         configure_logging("WEB")
+    threading.Thread(target=_prewarm_caches, name="cache-prewarm", daemon=True).start()
     host = env_str("WEBSDR_WEB_HOST", "AUFZEICHNEN_WEB_HOST", default="0.0.0.0")
     port = int(env_str("WEBSDR_WEB_PORT", "AUFZEICHNEN_WEB_PORT", default="8088"))
     log = get_logger("WEB")

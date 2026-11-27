@@ -11,6 +11,7 @@ Online (HTTPS) nur, wenn weder USB noch NAS angehakt sind.
 from __future__ import annotations
 
 import json
+import os
 import re
 import threading
 import time
@@ -125,6 +126,13 @@ def get_player_cfg(raw: dict[str, Any]) -> dict[str, Any]:
         out["logo_v"] = 0
     out["day_restore_enabled"] = bool(src.get("day_restore_enabled"))
     out["day_restore_token"] = str(src.get("day_restore_token") or "")
+    try:
+        from player_branding import logo_files_present
+
+        out.update(logo_files_present())
+    except Exception:
+        out["logo_dark"] = False
+        out["logo_light"] = False
     return out
 
 
@@ -559,12 +567,22 @@ def sync_index_to_fs(index_dir: Path, root: Path) -> int:
         rel = src.relative_to(index_dir)
         dest = dest_root / rel
         try:
-            if dest.is_file() and dest.stat().st_size == src.stat().st_size:
-                # grober Skip; mtime optional
-                if int(dest.stat().st_mtime) >= int(src.stat().st_mtime):
+            s = src.stat()
+            try:
+                d = dest.stat()
+                # copy2 übernimmt die mtime → gleiche Größe + mtime = gleicher Stand
+                # (Toleranz für FAT/exFAT/CIFS-Zeitauflösung)
+                if d.st_size == s.st_size and abs(d.st_mtime - s.st_mtime) < 2.0:
                     continue
-            _atomic_copy(src, dest)
-            n += 1
+            except OSError:
+                pass
+            if _atomic_copy(src, dest, skip_same_size=False):
+                n += 1
+                # CIFS setzt beim Überschreiben per rename die mtime auf "jetzt"
+                try:
+                    os.utime(dest, ns=(s.st_atime_ns, s.st_mtime_ns))
+                except OSError:
+                    pass
         except OSError:
             continue
     return n

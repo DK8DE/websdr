@@ -127,8 +127,8 @@ class LiveHub:
         if not clients:
             return
 
-        # Live bleibt immer an (auch bei SQL zu) – ungatedes Audio inkl. Rauschen.
-        # force-Flag nur noch kompatibel; Aufnahme/Squelch steuert das nicht.
+        # force=True: ungatedes Audio inkl. Rauschen. force=False (Rauschsperre):
+        # bei SQL zu Stille gleicher Länge – der Stream bleibt im Takt (kein Neupuffern).
         pcm = (
             float_to_pcm16(audio_force, self.audio_scale)
             if audio_force.size
@@ -140,17 +140,21 @@ class LiveHub:
         )
         if not pcm:
             return
+        silence = b""
+        if not open_ and not all(f for _q, f in clients):
+            silence = bytes(len(pcm))
 
-        for q, _force in clients:
+        for q, force in clients:
+            data = pcm if (force or open_) else silence
             try:
-                q.put_nowait(pcm)
+                q.put_nowait(data)
             except Full:
                 try:
                     q.get_nowait()
                 except Empty:
                     pass
                 try:
-                    q.put_nowait(pcm)
+                    q.put_nowait(data)
                 except Full:
                     pass
 

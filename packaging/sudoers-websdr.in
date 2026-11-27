@@ -33,7 +33,12 @@ Cmnd_Alias WEBSDR_USB = \
 Cmnd_Alias WEBSDR_NM = \
   /usr/bin/nmcli connection modify *, \
   /usr/bin/nmcli connection up *, \
-  /usr/bin/nmcli connection down *
+  /usr/bin/nmcli connection down *, \
+  /usr/bin/nmcli connection delete *, \
+  /usr/bin/nmcli device wifi rescan *, \
+  /usr/bin/nmcli device wifi connect *, \
+  /usr/bin/nmcli device disconnect *, \
+  /usr/bin/nmcli radio wifi *
 
 Cmnd_Alias WEBSDR_TIME = \
   /bin/bash /home/__WEBSDR_USER__/websdr/bin/time_cfg.sh *

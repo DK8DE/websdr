@@ -265,6 +265,12 @@ html[data-theme="dark"] .power-btn:hover {
   gap: 0.5rem;
   justify-content: flex-end;
 }
+.net-dialog {
+  max-width: 36rem;
+}
+.net-dialog .grid2 {
+  margin-top: 0.75rem;
+}
 
 nav {
   display: flex;
@@ -467,6 +473,37 @@ tr.q-backlog td.q-pending strong {
 @media (max-width: 720px) {
   .status-pair-3 { grid-template-columns: 1fr 1fr; }
 }
+/* Raspberry-Pi-Kacheln: gleich breit, gleich hoch */
+.pi-tiles {
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-auto-rows: 1fr;
+  gap: 0.75rem;
+}
+.pi-tiles .status-item {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 0.35rem;
+  min-height: 4.6rem;
+}
+.pi-tiles .v {
+  margin-top: 0;
+  font-size: 1.1rem;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.pi-tiles .v-text { font-size: 0.95rem; }
+.pi-tiles .meter-row { margin: 0; grid-template-columns: 1fr 3rem; }
+.pi-tiles .meter-row .meter-val { text-align: right; font-weight: 700; }
+@media (max-width: 720px) {
+  .pi-tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 420px) {
+  .pi-tiles { grid-template-columns: 1fr; }
+}
 @media (max-width: 420px) {
   .status-pair,
   .status-pair-3 { grid-template-columns: 1fr; }
@@ -545,6 +582,14 @@ th {
 .status-off { color: var(--muted); }
 
 .muted { color: var(--muted); font-size: 0.9rem; }
+.logo-preview {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+  margin-top: 0.4rem;
+}
+.logo-preview[hidden] { display: none !important; }
 .login-box { max-width: 420px; margin: 4rem auto; }
 
 .status-grid {
@@ -671,4 +716,39 @@ html[data-theme="dark"] .level-wrap { background: #2a3848; }
   .theme-icon { width: 1.05rem; height: 1.05rem; }
   .brand img { height: 34px; }
   header.app h1 { font-size: 1.1rem; padding-left: 0.65rem; }
+}
+
+/* WLAN-Empfang: CSS-Balken statt nmcli-Unicode (▂▄▆█) */
+.wifi-signal {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  flex-wrap: wrap;
+  vertical-align: middle;
+}
+.wifi-bars {
+  display: inline-flex;
+  align-items: flex-end;
+  gap: 2px;
+  height: 14px;
+  line-height: 0;
+}
+.wifi-bars i {
+  display: block;
+  width: 3px;
+  border-radius: 1px;
+  background: var(--line);
+  margin: 0;
+  padding: 0;
+  font-style: normal;
+}
+.wifi-bars i:nth-child(1) { height: 25%; }
+.wifi-bars i:nth-child(2) { height: 50%; }
+.wifi-bars i:nth-child(3) { height: 75%; }
+.wifi-bars i:nth-child(4) { height: 100%; }
+.wifi-bars[data-level="1"] i:nth-child(-n+1),
+.wifi-bars[data-level="2"] i:nth-child(-n+2),
+.wifi-bars[data-level="3"] i:nth-child(-n+3),
+.wifi-bars[data-level="4"] i:nth-child(-n+4) {
+  background: var(--accent);
 }

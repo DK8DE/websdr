@@ -99,6 +99,7 @@ body {
 }
 .head-inner { max-width: 1200px; margin: 0 auto; display: flex; align-items: center; gap: 1.1rem; }
 .brand { display: block; line-height: 0; border-radius: 6px; overflow: hidden; flex: none; }
+.brand[hidden] { display: none !important; }
 .brand img { display: block; height: 45px; width: auto; }
 .brand .logo-light { display: none; }
 html[data-theme="light"] .brand .logo-light { display: block; }

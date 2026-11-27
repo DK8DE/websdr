@@ -20,6 +20,7 @@ from typing import Any, Optional
 from player_sources import fs_roots, preferred_fs_root
 from runtime_home import HOME
 from storage_targets import get_storage
+from ttl_cache import TtlCache
 
 DAY_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 RELAY_RE = re.compile(r"^[a-z0-9_][a-z0-9_-]{0,31}$")
@@ -96,15 +97,26 @@ def _archive_days_from_roots(raw: dict[str, Any]) -> dict[str, list[str]]:
     return {k: sorted(v) for k, v in days.items()}
 
 
-def build_archive_days_payload(raw: dict[str, Any], remote_days: int) -> dict[str, Any]:
+_ARCHIVE_DAYS_CACHE = TtlCache(90.0, stale=1800.0)
+
+
+def build_archive_days_payload(
+    raw: dict[str, Any], remote_days: int, *, cached: bool = False
+) -> dict[str, Any]:
     """
     Tage auf USB/NAS für rote Kalender-Tage.
 
     Alle Archiv-Tage melden; der Player zieht online verfügbare Tage ab
     (localDays). So werden auch Lücken im remote_days-Fenster rot
     (z. B. Tag noch auf Platte, aber nicht mehr/noch nicht auf FTP).
+
+    cached=True (Web-Player-Polling): Ordner-Scan auf USB/NAS höchstens alle 90 s.
     """
-    all_days = _archive_days_from_roots(raw)
+    if cached:
+        key = json.dumps([str(r) for _n, r in fs_roots(raw)])
+        all_days = _ARCHIVE_DAYS_CACHE.get(key, lambda: _archive_days_from_roots(raw))
+    else:
+        all_days = _archive_days_from_roots(raw)
     cutoff = (_utc_dt() - timedelta(days=max(0, int(remote_days)))).strftime("%Y-%m-%d")
     # Nur Tage mit mindestens einer MP3 zählen (leere Ordner ignorieren)
     archived: dict[str, list[str]] = {}

@@ -146,8 +146,11 @@ def archives_in_sync(raw: Optional[dict[str, Any]] = None) -> tuple[bool, dict[s
     return diff == 0, counts, diff
 
 
-def get_sync_progress() -> dict[str, Any]:
-    """Für die UI: Datei-Stand (funktioniert über Prozessgrenzen)."""
+def get_sync_progress(*, with_archive: bool = True) -> dict[str, Any]:
+    """Für die UI: Datei-Stand (funktioniert über Prozessgrenzen).
+
+    with_archive=False: ohne USB/NAS-Vergleich (teurer Walk über beide Archive).
+    """
     clear_stale_running()
     st = _load_state()
     prog = st.get("progress") if isinstance(st.get("progress"), dict) else {}
@@ -184,7 +187,7 @@ def get_sync_progress() -> dict[str, Any]:
         }
     out.setdefault("pending", bool(pend) or bool(out.get("running")))
     # Während Sync keine volle Archiv-Zählung (NAS/USB-Walk ist teuer)
-    if out.get("running") or pend:
+    if out.get("running") or pend or not with_archive:
         out["archives_synced"] = False
         out["archive_counts"] = {}
         out["archive_diff"] = -1

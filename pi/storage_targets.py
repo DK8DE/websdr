@@ -1,16 +1,18 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-Unabhängige Speicherziele: ftp / usb / nas.
+Unabhängige Speicherziele: usb / nas / ftp.
+
+Priorität der Zustellung: zuerst USB/HDD, dann NAS, zuletzt FTP.
 
 Config unter config.json → "storage":
   {
-    "ftp": {"enabled": true},
     "usb": {"enabled": false, "uuid": "", "mount_point": "/mnt/websdr-usb",
             "subdir": "websdr", "min_free_gb": 10, "target_free_gb": 20,
             "cleanup_enabled": true},
     "nas": {"enabled": false, "mount_point": "/mnt/websdr-nas",
             "subdir": "websdr"},
+    "ftp": {"enabled": true},
     "ignore_nas_if_ftp_ok": false
   }
 """
@@ -21,7 +23,8 @@ from copy import deepcopy
 from datetime import datetime, timezone
 from typing import Any, Optional
 
-TARGETS = ("ftp", "usb", "nas")
+# Reihenfolge = Speicher-Priorität (lokal zuerst)
+TARGETS = ("usb", "nas", "ftp")
 
 DEFAULT_STORAGE: dict[str, Any] = {
     "ftp": {"enabled": True},
@@ -194,3 +197,23 @@ def needs_delivery(entry: Optional[dict[str, Any]], name: str, enabled: list[str
     entry = migrate_recording_entry(entry)
     st = (entry["targets"].get(name) or {}).get("status")
     return st in ("pending", "error", "", None)
+
+
+def local_priors_ready_for_ftp(entry: Optional[dict[str, Any]], enabled: list[str]) -> bool:
+    """
+    FTP erst, wenn USB/NAS (falls aktiv) nicht mehr 'pending' sind.
+
+    completed/error/disabled → FTP darf; so bleibt lokales Speichern vorrangig,
+    ein defektes USB blockiert FTP aber nicht dauerhaft.
+    """
+    if entry is None:
+        # Noch kein State → erst lokale Ziele anlegen/abarbeiten
+        return not any(t in enabled for t in ("usb", "nas"))
+    entry = migrate_recording_entry(entry)
+    for t in ("usb", "nas"):
+        if t not in enabled:
+            continue
+        st = (entry["targets"].get(t) or {}).get("status")
+        if st in ("pending", "", None):
+            return False
+    return True

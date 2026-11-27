@@ -23,19 +23,24 @@ from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from typing import Any, Optional, Union
 
+from runtime_home import HOME, SERVICE_PREFIX  # noqa: E402
+
 # Defaults – überschreibbar über config.json → "logging"
 DEFAULT_LEVEL = "INFO"
-DEFAULT_DIR = "~/websdr/logs"
+DEFAULT_DIR = str(HOME / "logs")
 DEFAULT_MAX_FILE_MB = 5.0
-DEFAULT_MAX_TOTAL_MB = 40.0
+DEFAULT_MAX_TOTAL_MB = 200.0
 DEFAULT_RETAIN_DAYS = 90
+LOG_BASENAME = f"{SERVICE_PREFIX}.log"
 
 _lock = threading.Lock()
 _configured = False
-_log_dir: Path = Path.home() / "websdr" / "logs"
+_log_dir: Path = HOME / "logs"
 _retain_days = DEFAULT_RETAIN_DAYS
 _max_total_bytes = int(DEFAULT_MAX_TOTAL_MB * 1024 * 1024)
 _last_cleanup = 0.0
+
+_TS_RE = None  # lazy: datetime am Zeilenanfang
 
 
 class UtcFormatter(logging.Formatter):
@@ -176,7 +181,7 @@ def configure_logging(
         # Datei: Größe begrenzen; Anzahl Backups aus Gesamtkontingent
         max_bytes = max(256_000, int(max_file_mb * 1024 * 1024))
         backup_count = max(1, int(_max_total_bytes // max_bytes) - 1)
-        file_path = log_dir / "websdr.log"
+        file_path = log_dir / LOG_BASENAME
         fh = RotatingFileHandler(
             file_path,
             maxBytes=max_bytes,
@@ -211,6 +216,51 @@ def maybe_cleanup(min_interval_s: float = 3600.0) -> None:
     cleanup_logs()
 
 
+def _log_files(directory: Path) -> list[Path]:
+    """Rotierte Hauptdatei(en): aufzeichnen.log / websdr.log (+ .1…)."""
+    names = [LOG_BASENAME]
+    # Legacy-Namen mitlesen, falls Prefix gewechselt wurde
+    for alt in ("aufzeichnen.log", "websdr.log"):
+        if alt not in names:
+            names.append(alt)
+    parts: list[Path] = []
+    seen: set[Path] = set()
+    for base in names:
+        for i in range(9, 0, -1):
+            p = directory / f"{base}.{i}"
+            if p.is_file():
+                rp = p.resolve()
+                if rp not in seen:
+                    seen.add(rp)
+                    parts.append(p)
+        primary = directory / base
+        if primary.is_file():
+            rp = primary.resolve()
+            if rp not in seen:
+                seen.add(rp)
+                parts.append(primary)
+    return parts
+
+
+def _parse_line_ts(line: str) -> Optional[datetime]:
+    """UTC-Zeitstempel am Zeilenanfang (2026-11-26T21:48:06Z)."""
+    global _TS_RE
+    import re
+
+    if _TS_RE is None:
+        _TS_RE = re.compile(r"^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?)Z?\b")
+    m = _TS_RE.match(line)
+    if not m:
+        return None
+    raw = m.group(1)
+    for fmt in ("%Y-%m-%dT%H:%M:%S.%f", "%Y-%m-%dT%H:%M:%S"):
+        try:
+            return datetime.strptime(raw, fmt).replace(tzinfo=timezone.utc)
+        except ValueError:
+            continue
+    return None
+
+
 def read_log_tail(
     lines: int = 200,
     *,
@@ -218,20 +268,10 @@ def read_log_tail(
     component: Optional[str] = None,
     log_dir: Optional[Union[str, Path]] = None,
 ) -> list[str]:
-    """Letzte Zeilen aus websdr.log (+ ggf. .1), optional gefiltert."""
+    """Letzte Zeilen aus dem Haupt-Log (+ Rotation), optional gefiltert."""
     directory = Path(log_dir) if log_dir else _log_dir
-    primary = directory / "websdr.log"
-    parts: list[Path] = []
-    # ältere Rotation zuerst, dann aktuelle
-    for i in range(5, 0, -1):
-        p = directory / f"websdr.log.{i}"
-        if p.is_file():
-            parts.append(p)
-    if primary.is_file():
-        parts.append(primary)
-
     collected: list[str] = []
-    for p in parts:
+    for p in _log_files(directory):
         try:
             text = p.read_text(encoding="utf-8", errors="replace")
         except OSError:
@@ -248,6 +288,56 @@ def read_log_tail(
     if lines > 0:
         collected = collected[-lines:]
     return collected
+
+
+def export_logs(
+    from_utc: datetime,
+    to_utc: datetime,
+    *,
+    level: Optional[str] = None,
+    component: Optional[str] = None,
+    log_dir: Optional[Union[str, Path]] = None,
+    max_lines: int = 200_000,
+) -> list[str]:
+    """
+    Logzeilen im Zeitraum [from_utc, to_utc] (UTC, inklusiv).
+    Zeilen ohne Zeitstempel werden übersprungen.
+    """
+    if from_utc.tzinfo is None:
+        from_utc = from_utc.replace(tzinfo=timezone.utc)
+    if to_utc.tzinfo is None:
+        to_utc = to_utc.replace(tzinfo=timezone.utc)
+    if to_utc < from_utc:
+        from_utc, to_utc = to_utc, from_utc
+
+    directory = Path(log_dir) if log_dir else _log_dir
+    out: list[str] = []
+    lv = level.upper() if level else None
+    comp = component.upper() if component else None
+
+    for p in _log_files(directory):
+        try:
+            fh = open(p, encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        with fh:
+            for line in fh:
+                line = line.rstrip("\n\r")
+                if not line:
+                    continue
+                ts = _parse_line_ts(line)
+                if ts is None:
+                    continue
+                if ts < from_utc or ts > to_utc:
+                    continue
+                if lv and f"[{lv}]" not in line:
+                    continue
+                if comp and f"[{comp}]" not in line:
+                    continue
+                out.append(line)
+                if len(out) >= max_lines:
+                    return out
+    return out
 
 
 def log_disk_usage(log_dir: Optional[Path] = None) -> dict[str, float]:

@@ -4,8 +4,11 @@
 {% if pending %}
 <div class="flash warn">
   {{ _('network.pending', s=pending.deadline_s) }}
-  <form method="post" style="display:inline;margin-left:.5rem">
-    <button class="btn" type="submit" name="action" value="confirm">{{ _('network.confirm_now') }}</button>
+  {% if pending.device %}
+  · <code>{{ pending.device }}</code>
+  {% endif %}
+  <form method="post" action="{{ url_for('network_confirm') }}" style="display:inline;margin-left:.5rem">
+    <button class="btn" type="submit">{{ _('network.confirm_now') }}</button>
   </form>
 </div>
 {% endif %}
@@ -15,64 +18,307 @@
   <p class="muted">{{ _('network.interfaces_help') }}</p>
   <table>
     <thead>
-      <tr><th>{{ _('network.col_device') }}</th><th>{{ _('network.col_type') }}</th><th>{{ _('network.col_state') }}</th><th>{{ _('network.col_connection') }}</th><th></th></tr>
+      <tr>
+        <th>{{ _('network.col_device') }}</th>
+        <th>{{ _('network.col_type') }}</th>
+        <th>{{ _('network.col_state') }}</th>
+        <th>{{ _('network.col_ip') }}</th>
+        <th>{{ _('network.col_ip_mode') }}</th>
+        <th>{{ _('network.col_connection') }}</th>
+        <th></th>
+      </tr>
     </thead>
     <tbody>
       {% for d in devices %}
+      {% set det = (details_by_dev or {}).get(d.device) or {} %}
       <tr>
         <td><code>{{ d.device }}</code></td>
-        <td>{{ d.type }}</td>
+        <td>{{ d.type }}{% if d.is_wifi %} · WLAN{% endif %}</td>
         <td>{{ d.state }}</td>
+        <td>
+          {% if d.ipv4 %}
+          <code>{{ d.ipv4 }}{% if d.prefix %}/{{ d.prefix }}{% endif %}</code>
+          {% else %}—{% endif %}
+        </td>
+        <td>
+          {% if d.ip_mode == 'dhcp' %}
+          <span class="badge on">{{ _('network.dhcp') }}</span>
+          {% elif d.ip_mode == 'static' %}
+          <span class="badge off">{{ _('network.static') }}</span>
+          {% else %}—{% endif %}
+        </td>
         <td>{{ d.connection or '—' }}</td>
         <td>
-          <a class="btn small secondary" href="{{ url_for('network_page', device=d.device) }}">{{ _('common.edit') }}</a>
+          <button type="button" class="btn small secondary net-edit"
+            data-device="{{ d.device }}"
+            data-dhcp="{{ 1 if d.is_dhcp else 0 }}"
+            data-address="{{ det.address or d.ipv4 or '' }}"
+            data-prefix="{{ det.prefix or d.prefix or '24' }}"
+            data-gateway="{{ det.gateway or '' }}"
+            data-dns="{{ det.dns or '' }}"
+            data-connection="{{ d.connection or '' }}">
+            {{ _('common.edit') }}
+          </button>
         </td>
       </tr>
       {% else %}
-      <tr><td colspan="5" class="muted">{{ _('network.no_devices') }}</td></tr>
+      <tr><td colspan="7" class="muted">{{ _('network.no_devices') }}</td></tr>
       {% endfor %}
     </tbody>
   </table>
 </div>
 
-{% if detail %}
-<div class="card">
-  <h2>{{ detail.device }} · {% if detail.is_dhcp %}{{ _('network.dhcp') }}{% else %}{{ _('network.static') }}{% endif %}</h2>
-  <p class="muted">
-    {{ _('network.runtime') }} {{ detail.runtime_ip or '—' }}{% if detail.runtime_prefix %}/{{ detail.runtime_prefix }}{% endif %}
-    · {{ _('network.connection') }} {{ detail.connection or '—' }}
-  </p>
-  <form method="post">
-    <input type="hidden" name="device" value="{{ detail.device }}">
+<dialog class="power-dialog net-dialog" id="net-edit-dialog" aria-labelledby="net-edit-title">
+  <form method="post" class="power-dialog-inner" id="net-edit-form">
+    <input type="hidden" name="device" id="edit-device" value="">
+    <h2 id="net-edit-title">{{ _('network.edit_title') }}</h2>
+    <p class="muted" id="edit-meta"></p>
     <label class="row-check">
-      <input type="radio" name="method" value="auto" {% if detail.is_dhcp %}checked{% endif %}>
+      <input type="radio" name="method" id="edit-method-auto" value="auto" checked>
       {{ _('network.method_dhcp') }}
     </label>
     <label class="row-check">
-      <input type="radio" name="method" value="manual" {% if not detail.is_dhcp %}checked{% endif %}>
+      <input type="radio" name="method" id="edit-method-manual" value="manual">
       {{ _('network.method_static') }}
     </label>
     <div class="grid2">
       <div>
-        <label for="address">{{ _('network.ipv4') }}</label>
-        <input id="address" name="address" type="text" value="{{ detail.address }}" placeholder="192.168.1.10" autocomplete="off">
-        <label for="prefix">{{ _('network.prefix') }}</label>
-        <input id="prefix" name="prefix" type="number" min="1" max="32" value="{{ detail.prefix }}">
+        <label for="edit-address">{{ _('network.ipv4') }}</label>
+        <input id="edit-address" name="address" type="text" placeholder="192.168.1.10" autocomplete="off">
+        <label for="edit-prefix">{{ _('network.prefix') }}</label>
+        <input id="edit-prefix" name="prefix" type="number" min="1" max="32" value="24">
       </div>
       <div>
-        <label for="gateway">{{ _('network.gateway') }}</label>
-        <input id="gateway" name="gateway" type="text" value="{{ detail.gateway }}" placeholder="192.168.0.1" autocomplete="off">
-        <label for="dns">{{ _('network.dns') }}</label>
-        <input id="dns" name="dns" type="text" value="{{ detail.dns }}" placeholder="1.1.1.1 8.8.8.8" autocomplete="off">
+        <label for="edit-gateway">{{ _('network.gateway') }}</label>
+        <input id="edit-gateway" name="gateway" type="text" placeholder="192.168.0.1" autocomplete="off">
+        <label for="edit-dns">{{ _('network.dns') }}</label>
+        <input id="edit-dns" name="dns" type="text" placeholder="1.1.1.1 8.8.8.8" autocomplete="off">
       </div>
     </div>
-    <div class="actions">
+    <div class="power-dialog-actions" style="margin-top:1rem">
+      <button type="button" class="btn secondary" id="net-edit-cancel">{{ _('common.cancel') }}</button>
       <button class="btn" type="submit" name="action" value="apply"
         onclick="return confirm({{ _('network.apply_confirm')|tojson }});">
         {{ _('network.apply') }}
       </button>
     </div>
   </form>
+</dialog>
+
+<div class="card" id="wifi-card">
+  <h2>{{ _('network.wifi_h') }}</h2>
+  {% set w = wifi or {} %}
+  {% if w.hw in ('missing', 'unavailable') %}
+  <p class="flash warn">{{ _('network.wifi_no_hw') }}</p>
+  {% elif not w.devices %}
+  <p class="flash warn">{{ _('network.wifi_no_iface') }}</p>
+  {% else %}
+  <p class="muted">
+    {{ _('network.wifi_status') }}
+    <strong>{{ w.device or '—' }}</strong>
+    · {{ w.state or '—' }}
+    {% if w.connection %}· {{ w.connection }}{% endif %}
+    · Radio: {{ w.radio or '—' }}
+  </p>
+  <p class="muted">{{ _('network.wifi_autoconnect_hint') }}</p>
+  {% endif %}
+
+  <form method="post" class="actions" style="margin-bottom:0.75rem;gap:0.5rem;display:flex;flex-wrap:wrap">
+    <input type="hidden" name="wifi_device" value="{{ w.device or '' }}">
+    <button class="btn secondary" type="submit" name="action" value="wifi_scan"
+            {% if w.hw in ('missing', 'unavailable') %}disabled{% endif %}>
+      {{ _('network.wifi_scan') }}
+    </button>
+    {% if w.connection and 'connected' in (w.state or '') %}
+    <button class="btn secondary" type="submit" name="action" value="wifi_disconnect"
+            {% if w.hw in ('missing', 'unavailable') %}disabled{% endif %}>
+      {{ _('network.wifi_disconnect') }}
+    </button>
+    {% endif %}
+  </form>
+
+  {% if wifi_networks %}
+  <table id="wifi-list">
+    <thead>
+      <tr>
+        <th>{{ _('network.wifi_ssid') }}</th>
+        <th>{{ _('network.wifi_signal') }}</th>
+        <th>{{ _('network.wifi_security') }}</th>
+        <th></th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for n in wifi_networks %}
+      <tr class="wifi-row" data-ssid="{{ n.ssid }}">
+        <td>
+          {% if n.in_use %}<span class="badge on">{{ _('network.wifi_in_use') }}</span> {% endif %}
+          <code>{{ n.ssid }}</code>
+        </td>
+        <td>
+          <span class="wifi-signal" title="{{ n.signal }}%">
+            <span class="wifi-bars" aria-hidden="true" data-level="{% if n.signal >= 80 %}4{% elif n.signal >= 55 %}3{% elif n.signal >= 30 %}2{% elif n.signal > 0 %}1{% else %}0{% endif %}">
+              <i></i><i></i><i></i><i></i>
+            </span>
+            <span class="muted">{{ n.signal }}%</span>
+            <span class="badge {% if n.quality == 'excellent' or n.quality == 'good' %}on{% else %}off{% endif %}">{{ _('network.wifi_q_' ~ n.quality) }}</span>
+          </span>
+        </td>
+        <td>{{ n.security }}</td>
+        <td>
+          <button type="button" class="btn small secondary wifi-pick" data-ssid="{{ n.ssid }}">{{ _('network.wifi_pick') }}</button>
+        </td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% elif w.available %}
+  <p class="muted">{{ _('network.wifi_scan_hint') }}</p>
+  {% endif %}
+
+  <h3 style="font-size:1rem;margin-top:1.25rem">{{ _('network.wifi_connect_h') }}</h3>
+  <form method="post" autocomplete="off">
+    <input type="hidden" name="wifi_device" value="{{ w.device or '' }}">
+    <div class="grid2">
+      <div>
+        <label for="wifi_ssid">{{ _('network.wifi_ssid') }}</label>
+        <input id="wifi_ssid" name="wifi_ssid" type="text" maxlength="32"
+               value="{{ wifi_ssid or '' }}" placeholder="MeineWLAN" required
+               {% if w.hw in ('missing', 'unavailable') %}disabled{% endif %}>
+      </div>
+      <div>
+        <label for="wifi_password">{{ _('network.wifi_password') }}</label>
+        <input id="wifi_password" name="wifi_password" type="password" maxlength="63"
+               autocomplete="new-password"
+               {% if w.hw in ('missing', 'unavailable') %}disabled{% endif %}>
+        <label class="row-check" style="margin-top:0.35rem">
+          <input type="checkbox" id="wifi_password_show"
+                 {% if w.hw in ('missing', 'unavailable') %}disabled{% endif %}>
+          {{ _('network.wifi_password_show') }}
+        </label>
+      </div>
+    </div>
+    <label class="row-check">
+      <input type="checkbox" name="wifi_hidden" value="1"
+             {% if w.hw in ('missing', 'unavailable') %}disabled{% endif %}>
+      {{ _('network.wifi_hidden') }}
+    </label>
+    <div class="actions">
+      <button class="btn" type="submit" name="action" value="wifi_connect"
+              {% if w.hw in ('missing', 'unavailable') %}disabled{% endif %}>
+        {{ _('network.wifi_connect') }}
+      </button>
+    </div>
+  </form>
+
+  {% if wifi_saved %}
+  <h3 style="font-size:1rem;margin-top:1.5rem">{{ _('network.wifi_saved_h') }}</h3>
+  <p class="muted">{{ _('network.wifi_saved_help') }}</p>
+  <table>
+    <thead>
+      <tr>
+        <th>{{ _('network.wifi_ssid') }}</th>
+        <th>{{ _('network.wifi_autoconnect') }}</th>
+        <th></th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for s in wifi_saved %}
+      <tr>
+        <td>
+          {% if s.active %}<span class="badge on">{{ _('network.wifi_in_use') }}</span> {% endif %}
+          <code>{{ s.name }}</code>
+        </td>
+        <td>{% if s.autoconnect %}{{ _('common.on') }}{% else %}{{ _('common.off') }}{% endif %}</td>
+        <td>
+          <form method="post" style="display:inline" onsubmit="return confirm({{ _('network.wifi_forget_confirm')|tojson }});">
+            <input type="hidden" name="wifi_conn" value="{{ s.uuid }}">
+            <button class="btn small secondary" type="submit" name="action" value="wifi_forget">{{ _('network.wifi_forget') }}</button>
+          </form>
+        </td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% endif %}
 </div>
-{% endif %}
+{% endblock %}
+
+{% block scripts %}
+<script>
+(function () {
+  var ssidInput = document.getElementById("wifi_ssid");
+  var pw = document.getElementById("wifi_password");
+  var show = document.getElementById("wifi_password_show");
+  document.querySelectorAll(".wifi-pick").forEach(function (btn) {
+    btn.addEventListener("click", function () {
+      var ssid = btn.getAttribute("data-ssid") || "";
+      if (ssidInput) {
+        ssidInput.value = ssid;
+        ssidInput.focus();
+      }
+      if (pw) pw.focus();
+    });
+  });
+  if (pw && show) {
+    show.addEventListener("change", function () {
+      pw.type = show.checked ? "text" : "password";
+    });
+  }
+
+  var dlg = document.getElementById("net-edit-dialog");
+  var cancel = document.getElementById("net-edit-cancel");
+  var title = document.getElementById("net-edit-title");
+  var meta = document.getElementById("edit-meta");
+  var openLabel = {{ _('network.edit_title')|tojson }};
+
+  function fillEdit(btn) {
+    var device = btn.getAttribute("data-device") || "";
+    var dhcp = btn.getAttribute("data-dhcp") === "1";
+    document.getElementById("edit-device").value = device;
+    document.getElementById("edit-method-auto").checked = dhcp;
+    document.getElementById("edit-method-manual").checked = !dhcp;
+    document.getElementById("edit-address").value = btn.getAttribute("data-address") || "";
+    document.getElementById("edit-prefix").value = btn.getAttribute("data-prefix") || "24";
+    document.getElementById("edit-gateway").value = btn.getAttribute("data-gateway") || "";
+    document.getElementById("edit-dns").value = btn.getAttribute("data-dns") || "";
+    if (title) title.textContent = openLabel + " · " + device;
+    if (meta) {
+      var conn = btn.getAttribute("data-connection") || "";
+      meta.textContent = conn ? conn : device;
+    }
+  }
+
+  function openDlg(btn) {
+    fillEdit(btn);
+    if (!dlg) return;
+    if (typeof dlg.showModal === "function") dlg.showModal();
+    else dlg.setAttribute("open", "");
+  }
+
+  document.querySelectorAll(".net-edit").forEach(function (btn) {
+    btn.addEventListener("click", function () { openDlg(btn); });
+  });
+  if (cancel && dlg) {
+    cancel.addEventListener("click", function () {
+      if (typeof dlg.close === "function") dlg.close();
+      else dlg.removeAttribute("open");
+    });
+  }
+  if (dlg) {
+    dlg.addEventListener("click", function (e) {
+      if (e.target === dlg) {
+        if (typeof dlg.close === "function") dlg.close();
+        else dlg.removeAttribute("open");
+      }
+    });
+  }
+
+  // Nach Apply mit ?device= Dialog öffnen
+  var openDev = {{ (open_device or '')|tojson }};
+  if (openDev) {
+    var match = document.querySelector('.net-edit[data-device="' + openDev.replace(/"/g, '\\"') + '"]');
+    if (match) openDlg(match);
+  }
+})();
+</script>
 {% endblock %}

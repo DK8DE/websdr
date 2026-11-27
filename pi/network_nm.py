@@ -48,31 +48,343 @@ def nm_available() -> bool:
     return code == 0 and out == "active"
 
 
-def list_devices() -> list[dict[str, str]]:
+def _split_nmcli_terse(line: str) -> list[str]:
+    """nmcli -t: Felder mit ':' getrennt, ':' in Werten als '\\:'."""
+    parts: list[str] = []
+    buf: list[str] = []
+    esc = False
+    for ch in line:
+        if esc:
+            buf.append(ch)
+            esc = False
+        elif ch == "\\":
+            esc = True
+        elif ch == ":":
+            parts.append("".join(buf))
+            buf = []
+        else:
+            buf.append(ch)
+    parts.append("".join(buf))
+    return parts
+
+
+def _device_ipv4(device: str) -> tuple[str, str]:
+    """Laufzeit-IPv4 und Präfix für ein Gerät."""
+    code, out, _ = _run(["ip", "-br", "-4", "addr", "show", "dev", device])
+    if code != 0:
+        return "", ""
+    for tok in out.split():
+        if "/" in tok and IPV4_RE.match(tok.split("/")[0]):
+            ip, pref = tok.split("/", 1)
+            return ip, pref
+    return "", ""
+
+
+def list_devices() -> list[dict[str, Any]]:
     code, out, _ = _run(["nmcli", "-t", "-f", "DEVICE,TYPE,STATE,CONNECTION", "device", "status"])
-    rows = []
+    rows: list[dict[str, Any]] = []
     if code != 0:
         return rows
     for line in out.splitlines():
-        parts = line.split(":")
+        parts = _split_nmcli_terse(line)
         if len(parts) < 4:
             continue
-        dev, typ, state, conn = parts[0], parts[1], parts[2], ":".join(parts[3:])
-        if typ in ("loopback", "bridge") and dev == "lo":
+        dev, typ, state, conn = parts[0], parts[1], parts[2], parts[3]
+        if typ in ("loopback", "bridge") or dev == "lo":
             continue
-        if typ not in ("ethernet", "wifi", "wlan"):
-            # eth/wifi only
-            if typ != "ethernet" and "wireless" not in typ:
-                continue
+        if typ not in ("ethernet", "wifi") and "wireless" not in typ:
+            continue
+        conn = conn if conn not in ("", "--") else ""
+        ipv4, prefix = _device_ipv4(dev)
+        is_dhcp = True
+        ip_mode = "—"
+        if conn:
+            snap = connection_snapshot(conn)
+            method = (snap.get("ipv4.method") or "auto").lower()
+            is_dhcp = method in ("auto", "dhcp")
+            ip_mode = "dhcp" if is_dhcp else "static"
         rows.append(
             {
                 "device": dev,
                 "type": typ,
                 "state": state,
-                "connection": conn if conn not in ("", "--") else "",
+                "connection": conn,
+                "is_wifi": typ == "wifi" or "wireless" in typ,
+                "ipv4": ipv4,
+                "prefix": prefix,
+                "is_dhcp": is_dhcp,
+                "ip_mode": ip_mode,
             }
         )
     return rows
+
+
+def wifi_devices() -> list[dict[str, str]]:
+    return [d for d in list_devices() if d.get("is_wifi")]
+
+
+def wifi_status() -> dict[str, Any]:
+    """Hardware-/Radio-Status und aktives WLAN-Gerät."""
+    code, out, _ = _run(["nmcli", "-t", "-f", "WIFI-HW,WIFI", "radio"])
+    hw, radio = "unknown", "unknown"
+    if code == 0 and out:
+        # eine Zeile: WIFI-HW:WIFI  oder zwei Werte
+        parts = _split_nmcli_terse(out.splitlines()[0])
+        if len(parts) >= 2:
+            hw, radio = parts[0].strip().lower(), parts[1].strip().lower()
+        elif len(parts) == 1:
+            radio = parts[0].strip().lower()
+    # Fallback nmcli radio wifi
+    if radio in ("", "unknown"):
+        _c, o2, _ = _run(["nmcli", "radio", "wifi"])
+        if _c == 0:
+            radio = (o2 or "").strip().lower() or radio
+    devs = wifi_devices()
+    active = next((d for d in devs if "connected" in (d.get("state") or "")), None)
+    return {
+        "hw": hw,  # enabled | missing | …
+        "radio": radio,  # enabled | disabled
+        "available": hw not in ("missing", "unavailable") and bool(devs),
+        "devices": devs,
+        "device": (active or (devs[0] if devs else {})).get("device") or "",
+        "connection": (active or {}).get("connection") or "",
+        "state": (active or (devs[0] if devs else {})).get("state") or "",
+    }
+
+
+def wifi_radio_on() -> tuple[bool, str]:
+    code, _out, err = _run(["nmcli", "radio", "wifi", "on"], sudo=True)
+    if code != 0:
+        return False, err or "WLAN-Radio konnte nicht eingeschaltet werden"
+    return True, "WLAN-Radio eingeschaltet"
+
+
+def wifi_scan(device: str = "") -> tuple[bool, str, list[dict[str, Any]]]:
+    """
+    Netze suchen. Liefert (ok, msg, rows) mit ssid/signal/bars/security/in_use.
+    """
+    st = wifi_status()
+    if st["hw"] in ("missing", "unavailable"):
+        return False, "Kein WLAN-Adapter erkannt (WIFI-HW fehlt).", []
+    if st["radio"] == "disabled":
+        ok_r, msg_r = wifi_radio_on()
+        if not ok_r:
+            return False, msg_r, []
+        st = wifi_status()
+    if not st["devices"]:
+        return False, "Kein WLAN-Gerät (wlan0/…) vorhanden – Treiber/Stick prüfen.", []
+
+    ifname = (device or st.get("device") or "").strip()
+    rescan = ["nmcli", "device", "wifi", "rescan"]
+    if ifname:
+        rescan += ["ifname", ifname]
+    # Rescan oft root; Fehler nicht fatal (Cache reicht manchmal)
+    _run(rescan, sudo=True, timeout=30)
+
+    cmd = [
+        "nmcli",
+        "-t",
+        "-f",
+        "IN-USE,SSID,SIGNAL,BARS,SECURITY",
+        "device",
+        "wifi",
+        "list",
+    ]
+    if ifname:
+        cmd += ["ifname", ifname]
+    code, out, err = _run(cmd, timeout=45)
+    if code != 0:
+        return False, err or "WLAN-Scan fehlgeschlagen", []
+
+    rows: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for line in out.splitlines():
+        parts = _split_nmcli_terse(line)
+        if len(parts) < 5:
+            continue
+        in_use, ssid, signal_s, bars, security = (
+            parts[0].strip(),
+            parts[1].strip(),
+            parts[2].strip(),
+            parts[3].strip(),
+            parts[4].strip(),
+        )
+        if not ssid or ssid == "--":
+            continue
+        # Gleiche SSID: stärkstes Signal behalten
+        try:
+            signal = max(0, min(100, int(signal_s)))
+        except ValueError:
+            signal = 0
+        key = ssid.casefold()
+        row = {
+            "ssid": ssid,
+            "signal": signal,
+            "bars": bars or "",
+            "security": security if security not in ("", "--") else "offen",
+            "in_use": in_use == "*",
+            "quality": (
+                "excellent"
+                if signal >= 80
+                else "good"
+                if signal >= 55
+                else "fair"
+                if signal >= 30
+                else "weak"
+            ),
+        }
+        prev = next((r for r in rows if r["ssid"].casefold() == key), None)
+        if prev is None:
+            rows.append(row)
+            seen.add(key)
+        elif signal > int(prev["signal"]):
+            rows[rows.index(prev)] = row
+    rows.sort(key=lambda r: (-int(r["in_use"]), -int(r["signal"]), r["ssid"].lower()))
+    return True, f"{len(rows)} Netz(e)", rows
+
+
+def wifi_connect(
+    ssid: str,
+    password: str = "",
+    *,
+    device: str = "",
+    hidden: bool = False,
+) -> tuple[bool, str]:
+    """Mit SSID verbinden (legt NM-Verbindung an / aktualisiert)."""
+    ssid = (ssid or "").strip()
+    if not ssid:
+        return False, "SSID fehlt."
+    if len(ssid) > 32:
+        return False, "SSID zu lang (max. 32 Zeichen)."
+    st = wifi_status()
+    if st["hw"] in ("missing", "unavailable"):
+        return False, "Kein WLAN-Adapter erkannt."
+    if st["radio"] == "disabled":
+        ok, msg = wifi_radio_on()
+        if not ok:
+            return False, msg
+    ifname = (device or st.get("device") or "").strip()
+    if not ifname:
+        # nochmal Geräte lesen
+        devs = wifi_devices()
+        ifname = devs[0]["device"] if devs else ""
+    if not ifname:
+        return False, "Kein WLAN-Gerät zum Verbinden."
+
+    cmd = ["nmcli", "device", "wifi", "connect", ssid]
+    if password:
+        cmd += ["password", password]
+    if ifname:
+        cmd += ["ifname", ifname]
+    if hidden:
+        cmd += ["hidden", "yes"]
+    code, out, err = _run(cmd, sudo=True, timeout=90)
+    if code != 0:
+        return False, err or out or "WLAN-Verbindung fehlgeschlagen"
+
+    # Autoconnect: nach Reboot / Funkloch automatisch wieder verbinden
+    conn_name = ""
+    st2 = wifi_status()
+    conn_name = (st2.get("connection") or "").strip() or ssid
+    _run(
+        [
+            "nmcli",
+            "connection",
+            "modify",
+            conn_name,
+            "connection.autoconnect",
+            "yes",
+            "connection.interface-name",
+            ifname,
+        ],
+        sudo=True,
+    )
+    ensure_wifi_autoconnect()
+    return True, out or f"Verbunden mit „{ssid}“ (Autoconnect an)."
+
+
+def wifi_disconnect(device: str = "") -> tuple[bool, str]:
+    """WLAN-Gerät trennen (Zugangsdaten bleiben gespeichert)."""
+    st = wifi_status()
+    ifname = (device or st.get("device") or "").strip()
+    if not ifname:
+        return False, "Kein WLAN-Gerät."
+    code, out, err = _run(["nmcli", "device", "disconnect", ifname], sudo=True, timeout=45)
+    if code != 0:
+        return False, err or out or "Trennen fehlgeschlagen"
+    return True, f"{ifname} getrennt."
+
+
+def wifi_forget(name_or_uuid: str) -> tuple[bool, str]:
+    """Gespeicherte WLAN-Verbindung löschen (Vergessen)."""
+    key = (name_or_uuid or "").strip()
+    if not key:
+        return False, "Keine Verbindung angegeben."
+    # Aktive Verbindung zuerst trennen
+    st = wifi_status()
+    if (st.get("connection") or "") == key or key in (st.get("connection") or ""):
+        wifi_disconnect(st.get("device") or "")
+    code, out, err = _run(["nmcli", "connection", "delete", key], sudo=True, timeout=45)
+    if code != 0:
+        return False, err or out or "Vergessen fehlgeschlagen"
+    return True, f"„{key}“ vergessen."
+
+
+def wifi_saved_connections() -> list[dict[str, Any]]:
+    """Gespeicherte WLAN-Profile (für Vergessen-Liste)."""
+    code, out, _ = _run(
+        ["nmcli", "-t", "-f", "NAME,UUID,TYPE,AUTOCONNECT,DEVICE", "connection", "show"]
+    )
+    rows: list[dict[str, Any]] = []
+    if code != 0:
+        return rows
+    active = (wifi_status().get("connection") or "").strip()
+    for line in out.splitlines():
+        parts = _split_nmcli_terse(line)
+        if len(parts) < 4:
+            continue
+        name, uuid, typ, autoconnect = parts[0], parts[1], parts[2], parts[3]
+        device = parts[4] if len(parts) > 4 else ""
+        if typ not in ("802-11-wireless", "wifi", "wireless"):
+            continue
+        rows.append(
+            {
+                "name": name,
+                "uuid": uuid,
+                "autoconnect": autoconnect.lower() in ("yes", "true", "1"),
+                "device": device if device not in ("", "--") else "",
+                "active": name == active,
+            }
+        )
+    rows.sort(key=lambda r: (not r["active"], r["name"].lower()))
+    return rows
+
+
+def ensure_wifi_autoconnect() -> tuple[bool, str]:
+    """
+    Alle gespeicherten WLAN-Profile auf Autoconnect=yes setzen
+    und Radio einschalten – damit bekannte Netze von allein kommen.
+    """
+    if not nm_available():
+        return False, "NetworkManager nicht aktiv."
+    st = wifi_status()
+    if st["hw"] in ("missing", "unavailable"):
+        return False, "Kein WLAN-Adapter."
+    if st["radio"] == "disabled":
+        wifi_radio_on()
+    n = 0
+    for row in wifi_saved_connections():
+        if row.get("autoconnect"):
+            continue
+        code, _o, err = _run(
+            ["nmcli", "connection", "modify", row["uuid"], "connection.autoconnect", "yes"],
+            sudo=True,
+        )
+        if code == 0:
+            n += 1
+        elif err:
+            return False, err
+    return True, f"Autoconnect geprüft ({n} aktualisiert)." if n else "Autoconnect bereits aktiv."
 
 
 def _conn_get(name_or_uuid: str, fields: list[str]) -> dict[str, str]:

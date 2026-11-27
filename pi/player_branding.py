@@ -13,7 +13,7 @@ from typing import Any, Optional
 
 from runtime_home import HOME
 
-ALLOWED_LOGO_EXT = {".jpg", ".jpeg", ".png", ".webp"}
+ALLOWED_LOGO_EXT = {".jpg", ".jpeg", ".png"}
 MAX_LOGO_BYTES = 2_500_000
 HTACCESS_BEGIN = "# BEGIN websdr-frame-ancestors"
 HTACCESS_END = "# END websdr-frame-ancestors"
@@ -206,6 +206,15 @@ def normalize_ancestors(val: Any) -> str:
     return "\n".join(clean) if clean else "*"
 
 
+def logo_files_present() -> dict[str, bool]:
+    """Welche Logo-Dateien unter site/ wirklich liegen."""
+    site = site_dir()
+    return {
+        "logo_dark": (site / "logo-dark.jpg").is_file(),
+        "logo_light": (site / "logo-light.jpg").is_file(),
+    }
+
+
 def branding_from_player(player: dict[str, Any], raw: Optional[dict[str, Any]] = None) -> dict[str, Any]:
     title = str(player.get("title") or "WebSDR").strip() or "WebSDR"
     title = re.sub(r"[\x00-\x1f]", "", title)[:64]
@@ -213,6 +222,7 @@ def branding_from_player(player: dict[str, Any], raw: Optional[dict[str, Any]] =
     if not copyright_:
         copyright_ = default_copyright(raw)
     copyright_ = re.sub(r"[\x00-\x1f]", "", copyright_)[:120]
+    logos = logo_files_present()
     return {
         "title": title,
         "copyright": copyright_,
@@ -224,6 +234,8 @@ def branding_from_player(player: dict[str, Any], raw: Optional[dict[str, Any]] =
         "default_theme": normalize_theme(player.get("default_theme")),
         "default_lang": str(player.get("default_lang") or "de"),
         "logo_v": int(player.get("logo_v") or 0),
+        "logo_dark": logos["logo_dark"],
+        "logo_light": logos["logo_light"],
         "publish_site": bool(player.get("publish_site", True)),
         "publish_embeds": bool(player.get("publish_embeds", True)),
         "bg_transparent": bool(player.get("bg_transparent")),
@@ -290,7 +302,7 @@ def _save_logo_upload(file_storage, dest: Path) -> tuple[bool, str]:
     name = str(file_storage.filename or "")
     ext = Path(name).suffix.lower()
     if ext not in ALLOWED_LOGO_EXT:
-        return False, f"Logo-Format nicht erlaubt ({ext or '?'}) – JPG/PNG/WebP"
+        return False, f"Logo-Format nicht erlaubt ({ext or '?'}) – PNG/JPG"
     raw = file_storage.read(MAX_LOGO_BYTES + 1)
     if not raw:
         return False, "Leere Logo-Datei"
@@ -301,6 +313,37 @@ def _save_logo_upload(file_storage, dest: Path) -> tuple[bool, str]:
     tmp.write_bytes(raw)
     tmp.replace(dest)
     return True, f"{dest.name} aktualisiert"
+
+
+def apply_logo_deletes(
+    player: dict[str, Any],
+    *,
+    delete_dark: bool = False,
+    delete_light: bool = False,
+) -> tuple[dict[str, Any], list[str]]:
+    """Entfernt Logo-Dateien unter site/; FTP-Sync löscht sie danach remote."""
+    notes: list[str] = []
+    changed = False
+    site = site_dir()
+    for do, fname, label in (
+        (delete_dark, "logo-dark.jpg", "Logo Dunkelmodus"),
+        (delete_light, "logo-light.jpg", "Logo Hellmodus"),
+    ):
+        if not do:
+            continue
+        path = site / fname
+        try:
+            if path.is_file():
+                path.unlink()
+                changed = True
+                notes.append(f"{label} gelöscht")
+            else:
+                notes.append(f"{label}: keine Datei")
+        except OSError as exc:
+            notes.append(f"{label} löschen fehlgeschlagen: {exc}")
+    if changed:
+        player["logo_v"] = int(time.time())
+    return player, notes
 
 
 def apply_logo_uploads(

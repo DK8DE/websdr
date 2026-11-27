@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 from runtime_home import HOME, SERVICE_PREFIX  # noqa: E402
+from ttl_cache import TtlCache  # noqa: E402
 
 RUN_DIR = HOME / "run"
 RESTART_NEEDED_PATH = RUN_DIR / "restart_needed.json"
@@ -106,36 +107,51 @@ def _last_journal_error(unit: str) -> str:
     return lines[-1][-200:] if lines else ""
 
 
-def service_status(key: str) -> dict[str, Any]:
-    unit = unit_name(key)
-    if not unit:
-        return {"key": key, "ok": False, "error": "unbekannter Dienst"}
-    props = _show(
-        unit,
-        [
-            "Id",
-            "ActiveState",
-            "SubState",
-            "UnitFileState",
-            "ActiveEnterTimestamp",
-            "InactiveEnterTimestamp",
-            "Result",
-            "NRestarts",
-            "MainPID",
-            "FragmentPath",
-        ],
-    )
+_STATUS_PROPS = [
+    "Id",
+    "ActiveState",
+    "SubState",
+    "UnitFileState",
+    "ActiveEnterTimestamp",
+    "ActiveEnterTimestampMonotonic",
+    "InactiveEnterTimestamp",
+    "Result",
+    "NRestarts",
+    "MainPID",
+    "FragmentPath",
+]
+
+_STATUS_CACHE = TtlCache(4.0, stale=120.0)
+
+
+def _show_many(units: list[str], props: list[str]) -> dict[str, dict[str, str]]:
+    """Ein systemctl-Aufruf für mehrere Units (Blöcke durch Leerzeile getrennt)."""
+    code, out, _err = _run(["systemctl", "show", *units, "--no-pager", *[f"-p{p}" for p in props]])
+    result: dict[str, dict[str, str]] = {}
+    if code != 0:
+        return result
+    blocks = out.split("\n\n")
+    for i, block in enumerate(blocks):
+        data: dict[str, str] = {}
+        for line in block.splitlines():
+            if "=" in line:
+                k, v = line.split("=", 1)
+                data[k] = v
+        # Blöcke kommen in Aufruf-Reihenfolge; Id enthält ggf. ".service"
+        unit = units[i] if i < len(units) else data.get("Id") or ""
+        if unit:
+            result[unit] = data
+    return result
+
+
+def _status_from_props(key: str, unit: str, props: dict[str, str]) -> dict[str, Any]:
     active = props.get("ActiveState", "unknown")
     enabled = props.get("UnitFileState", "unknown")
     entered = props.get("ActiveEnterTimestamp") or ""
     runtime_s = None
     if active == "active" and entered and entered != "n/a":
-        # z.B. "Wed 2026-11-25 14:34:07 GMT"
         try:
-            # systemctl --property=ActiveEnterTimestampMonotonic is easier
-            mono = _show(unit, ["ActiveEnterTimestampMonotonic"])
-            mono_us = int(mono.get("ActiveEnterTimestampMonotonic") or "0")
-            # Compare to now via /proc/uptime roughly: use ExecMainStartTimestampMonotonic
+            mono_us = int(props.get("ActiveEnterTimestampMonotonic") or "0")
             boot = Path("/proc/uptime").read_text().split()[0]
             uptime_us = int(float(boot) * 1_000_000)
             if mono_us > 0 and uptime_us >= mono_us:
@@ -162,6 +178,14 @@ def service_status(key: str) -> dict[str, Any]:
     }
 
 
+def service_status(key: str) -> dict[str, Any]:
+    unit = unit_name(key)
+    if not unit:
+        return {"key": key, "ok": False, "error": "unbekannter Dienst"}
+    props = _show_many([unit], _STATUS_PROPS).get(unit) or {}
+    return _status_from_props(key, unit, props)
+
+
 def _fmt_runtime(seconds: Optional[int]) -> str:
     if seconds is None:
         return "—"
@@ -178,8 +202,15 @@ def _fmt_runtime(seconds: Optional[int]) -> str:
     return f"{d} d {h} h"
 
 
+def _all_statuses_uncached() -> list[dict[str, Any]]:
+    keys = list_keys()
+    units = [unit_name(k) or "" for k in keys]
+    by_unit = _show_many([u for u in units if u], _STATUS_PROPS)
+    return [_status_from_props(k, u, by_unit.get(u) or {}) for k, u in zip(keys, units)]
+
+
 def all_statuses() -> list[dict[str, Any]]:
-    return [service_status(k) for k in list_keys()]
+    return _STATUS_CACHE.get("all", _all_statuses_uncached)
 
 
 def control(key: str, action: str) -> tuple[bool, str]:
@@ -190,6 +221,7 @@ def control(key: str, action: str) -> tuple[bool, str]:
         return False, f"Aktion nicht erlaubt: {action}"
     # web stop/restart: erlaubt, aber Hinweis
     code, _out, err = _run(["systemctl", action, unit], sudo=True, timeout=90)
+    _STATUS_CACHE.clear()
     if code != 0:
         return False, err or f"systemctl {action} fehlgeschlagen ({code})"
     if key == "multi-rx" and action in ("start", "restart"):

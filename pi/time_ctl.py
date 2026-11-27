@@ -10,6 +10,8 @@ import subprocess
 from pathlib import Path
 from typing import Any, Optional
 
+from ttl_cache import ttl_cache
+
 SCRIPT = Path(__file__).resolve().parent / "time_cfg.sh"
 DROP_IN = Path("/etc/systemd/timesyncd.conf.d/websdr.conf")
 TIMESYNCD = Path("/etc/systemd/timesyncd.conf")
@@ -112,9 +114,51 @@ def read_ntp_servers() -> tuple[str, str]:
     return "", "empty"
 
 
+_AVAILABLE_ZONES: Optional[frozenset[str]] = None
+
+
+def _available_zones() -> frozenset[str]:
+    """timedatectl list-timezones ändert sich zur Laufzeit nicht – einmal lesen."""
+    global _AVAILABLE_ZONES
+    if _AVAILABLE_ZONES is None:
+        code, out, _ = _run(["timedatectl", "list-timezones"])
+        _AVAILABLE_ZONES = frozenset(out.splitlines()) if code == 0 else frozenset()
+    return _AVAILABLE_ZONES
+
+
+@ttl_cache(30.0, stale=600.0)
+def ntp_brief() -> dict[str, Any]:
+    """Nur NTP-An/Sync/Server – für Dashboard-Polling (ohne date/list-timezones)."""
+    show = _timedatectl_show()
+    servers, _src = read_ntp_servers()
+    return {
+        "timezone": show.get("Timezone") or "",
+        "ntp_enabled": show.get("NTP", "").lower() in ("yes", "true", "1"),
+        "ntp_synchronized": show.get("NTPSynchronized", "").lower() in ("yes", "true", "1"),
+        "ntp_servers": servers,
+    }
+
+
+@ttl_cache(60.0, stale=3600.0)
+def display_timezone() -> str:
+    """System-Zeitzone für Anzeigen; /etc/timezone ohne Subprozess bevorzugt."""
+    try:
+        tz = Path("/etc/timezone").read_text(encoding="utf-8").strip()
+        if tz:
+            return tz
+    except OSError:
+        pass
+    try:
+        link = os.readlink("/etc/localtime")
+        if "zoneinfo/" in link:
+            return link.split("zoneinfo/", 1)[1]
+    except OSError:
+        pass
+    return _timedatectl_show().get("Timezone") or ""
+
+
 def list_common_zones() -> list[str]:
-    code, out, _ = _run(["timedatectl", "list-timezones"])
-    available = set(out.splitlines()) if code == 0 else set()
+    available = _available_zones()
     zones = [z for z in COMMON_ZONES if not available or z in available]
     # aktuelle Zone immer anbieten
     cur = _timedatectl_show().get("Timezone") or ""
@@ -128,15 +172,15 @@ def time_status() -> dict[str, Any]:
     servers, src = read_ntp_servers()
     ntp_on = show.get("NTP", "").lower() in ("yes", "true", "1")
     ntp_sync = show.get("NTPSynchronized", "").lower() in ("yes", "true", "1")
-    # Lesbare Lokalzeit
-    code, local, _ = _run(["date", "+%Y-%m-%d %H:%M:%S %Z"])
-    code2, utc, _ = _run(["date", "-u", "+%Y-%m-%d %H:%M:%S UTC"])
+    from datetime import datetime, timezone as _tz
+
+    now_local = datetime.now().astimezone()
     return {
         "timezone": show.get("Timezone") or "",
         "ntp_enabled": ntp_on,
         "ntp_synchronized": ntp_sync,
-        "local_time": local if code == 0 else "",
-        "utc_time": utc if code2 == 0 else "",
+        "local_time": now_local.strftime("%Y-%m-%d %H:%M:%S %Z"),
+        "utc_time": datetime.now(_tz.utc).strftime("%Y-%m-%d %H:%M:%S UTC"),
         "ntp_servers": servers,
         "ntp_servers_source": src,
         "zones": list_common_zones(),
@@ -152,14 +196,21 @@ def set_timezone(zone: str) -> tuple[bool, str]:
     if not re.fullmatch(r"[A-Za-z0-9_+\-]+(?:/[A-Za-z0-9_+\-]+)*", zone):
         return False, "Ungültige Zeitzone"
     code, out, err = _run(["bash", str(SCRIPT), "timezone", zone], sudo=True)
+    _clear_caches()
     if code != 0:
         return False, err or out or "Zeitzone setzen fehlgeschlagen (sudoers?)"
     return True, out or f"Zeitzone: {zone}"
 
 
+def _clear_caches() -> None:
+    ntp_brief.cache_clear()  # type: ignore[attr-defined]
+    display_timezone.cache_clear()  # type: ignore[attr-defined]
+
+
 def set_ntp(enabled: bool) -> tuple[bool, str]:
     flag = "true" if enabled else "false"
     code, out, err = _run(["bash", str(SCRIPT), "ntp", flag], sudo=True)
+    _clear_caches()
     if code != 0:
         return False, err or out or "NTP umschalten fehlgeschlagen (sudoers?)"
     return True, out or f"NTP: {flag}"
@@ -170,6 +221,7 @@ def set_ntp_servers(servers: str) -> tuple[bool, str]:
     if servers and not re.fullmatch(r"[A-Za-z0-9._:\-]+(?:\s+[A-Za-z0-9._:\-]+)*", servers):
         return False, "Ungültige Server-Liste (nur Hostnamen/IPs)"
     code, out, err = _run(["bash", str(SCRIPT), "servers", servers], sudo=True)
+    _clear_caches()
     if code != 0:
         return False, err or out or "NTP-Server setzen fehlgeschlagen (sudoers?)"
     return True, out or ("NTP-Server aktualisiert" if servers else "NTP-Server zurückgesetzt")

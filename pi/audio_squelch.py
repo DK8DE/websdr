@@ -43,7 +43,8 @@ class SquelchConfig:
     # EMA des Pegels
     ema_alpha: float = 0.15
     # Entprellung: so lange muss Quieting stehen, bevor auf
-    open_debounce_s: float = 0.12
+    # (kurzlebige Rauschdips sollen keine Aufnahme starten)
+    open_debounce_s: float = 0.35
     # Mindestzeit offen
     min_open_s: float = 0.5
     # Manueller Schwellwert (0 = über idle/open_ratio)
@@ -187,11 +188,12 @@ class AudioSquelch:
         instant_noisy = instant > close_thr
 
         if self.state == SquelchState.CLOSED:
-            # Idle-Pegel langsam nachführen (Rauschboden driftet)
+            # Idle nur nahe am Rauschboden nachführen – sonst ziehen
+            # kurze Quieting-Dips den Idle nach unten → False-OPEN.
             if not self.calibrating and level > 0:
                 if self.idle_level <= 0:
                     self.idle_level = level
-                else:
+                elif level >= self.idle_level * self.config.close_ratio:
                     self.idle_level = 0.998 * self.idle_level + 0.002 * level
             if quieting and instant_quiet:
                 self._open_pending_s += duration

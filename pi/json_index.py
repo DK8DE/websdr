@@ -15,16 +15,44 @@ Die Webseite lädt gezielt Stunden-Dateien (aktuell / vorher / nachher).
 from __future__ import annotations
 
 import json
+import os
 import re
+import threading
 from collections import defaultdict
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Iterator, Optional
 
 from config_loader import AppConfig, expand_path, load_config
 
+try:
+    import fcntl
+except ImportError:  # Windows-Entwicklung
+    fcntl = None  # type: ignore[assignment]
+
 
 META_NAME_RE = re.compile(r"^(.+)\.json$")
+_INDEX_LOCK = threading.Lock()
+
+
+@contextmanager
+def _index_file_lock(index_dir: Path) -> Iterator[None]:
+    """Prozessübergreifende Sperre (Empfang + Upload)."""
+    index_dir.mkdir(parents=True, exist_ok=True)
+    lock_path = index_dir / ".index.lock"
+    fh = open(lock_path, "a+", encoding="utf-8")
+    try:
+        if fcntl is not None:
+            fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+        yield
+    finally:
+        if fcntl is not None:
+            try:
+                fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+            except OSError:
+                pass
+        fh.close()
 
 
 def remote_recording_dir(relay_id: str, day: str) -> str:
@@ -80,24 +108,67 @@ def _recording_entry(meta: dict, meta_path: Path) -> dict[str, Any]:
     }
 
 
-def iter_recording_metas(recordings_dir: Path):
-    """Alle Sidecar-JSONs (keine waveform.json)."""
-    for path in sorted(recordings_dir.glob("*.json")):
-        if path.name.endswith(".waveform.json"):
+# path -> (mtime_ns, size, meta | None); Upload ruft den Scan mehrmals pro Runde auf
+_META_CACHE: dict[str, tuple[int, int, Optional[dict]]] = {}
+
+
+def iter_recording_metas(recordings_dir: Path, skip_stems: Optional[set[str]] = None):
+    """Alle Sidecar-JSONs (keine waveform.json); skip_stems werden nicht gelesen."""
+    try:
+        names = sorted(
+            e.name
+            for e in os.scandir(recordings_dir)
+            if e.name.endswith(".json") and ".waveform." not in e.name
+        )
+    except OSError:
+        return
+    prefix = os.path.join(str(recordings_dir), "")
+    seen: set[str] = set()
+    for name in names:
+        stem = name[:-5]
+        if skip_stems and stem in skip_stems:
             continue
-        if ".waveform." in path.name:
-            continue
+        full = prefix + name
+        seen.add(full)
         try:
-            meta = json.loads(path.read_text(encoding="utf-8"))
-        except json.JSONDecodeError:
+            st = os.stat(full)
+        except OSError:
             continue
-        if "start_utc" not in meta and "filename" not in meta:
+        hit = _META_CACHE.get(full)
+        if hit is not None and hit[0] == st.st_mtime_ns and hit[1] == st.st_size:
+            meta = hit[2]
+        else:
+            try:
+                with open(full, encoding="utf-8") as fh:
+                    meta = json.load(fh)
+            except (OSError, ValueError):
+                continue
+            if not isinstance(meta, dict) or ("start_utc" not in meta and "filename" not in meta):
+                meta = None
+            _META_CACHE[full] = (st.st_mtime_ns, st.st_size, meta)
+        if meta is None:
             continue
-        yield path, meta
+        yield Path(full), dict(meta)
+    if not skip_stems and len(_META_CACHE) > len(seen) + 500:
+        for k in [k for k in _META_CACHE if k.startswith(prefix) and k not in seen]:
+            _META_CACHE.pop(k, None)
 
 
 def build_index(cfg: Optional[AppConfig] = None, index_dir: Optional[Path] = None) -> Path:
     """Gesamten Index aus recordings/ neu aufbauen."""
+    if cfg is None:
+        cfg = load_config()
+    if index_dir is None:
+        index_dir = expand_path(cfg.paths.get("index", "~/websdr/index"))
+    with _index_file_lock(index_dir):
+        with _INDEX_LOCK:
+            return _build_index_unlocked(cfg=cfg, index_dir=index_dir)
+
+
+def _build_index_unlocked(
+    cfg: Optional[AppConfig] = None, index_dir: Optional[Path] = None
+) -> Path:
+    """Full-Rebuild ohne Lock (Aufrufer hält _INDEX_LOCK)."""
     if cfg is None:
         cfg = load_config()
     recordings_dir = cfg.recordings_dir
@@ -168,20 +239,30 @@ def build_index(cfg: Optional[AppConfig] = None, index_dir: Optional[Path] = Non
         entry["waveform_url"] = f"{rec_dir}/{entry['waveform']}" if entry["waveform"] else ""
         tree[relay_id][day][hour].append(entry)
 
+    def _write_json_if_changed(path: Path, payload: dict, *, ignore_keys: tuple[str, ...] = ()) -> None:
+        """JSON nur schreiben wenn sich der Inhalt (ohne Zeitstempel) ändert."""
+        text = json.dumps(payload, indent=2, ensure_ascii=False) + "\n"
+        if path.is_file():
+            try:
+                old = json.loads(path.read_text(encoding="utf-8"))
+                if isinstance(old, dict):
+                    a = {k: v for k, v in old.items() if k not in ignore_keys}
+                    b = {k: v for k, v in payload.items() if k not in ignore_keys}
+                    if a == b:
+                        return
+            except (OSError, json.JSONDecodeError):
+                pass
+        path.write_text(text, encoding="utf-8")
+
     # relays.json
-    relays_path = index_dir / "relays.json"
-    relays_path.write_text(
-        json.dumps(
-            {
-                "version": 1,
-                "updated_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-                "relays": relays_cfg,
-            },
-            indent=2,
-            ensure_ascii=False,
-        )
-        + "\n",
-        encoding="utf-8",
+    _write_json_if_changed(
+        index_dir / "relays.json",
+        {
+            "version": 1,
+            "updated_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "relays": relays_cfg,
+        },
+        ignore_keys=("updated_utc",),
     )
 
     # station.json – Rufzeichen + Branding (FTP → data/station.json)
@@ -194,27 +275,24 @@ def build_index(cfg: Optional[AppConfig] = None, index_dir: Optional[Path] = Non
         default_lang = "de"
     heading = str(pl.get("title") or "WebSDR").strip() or "WebSDR"
     doc_title = f"{heading} · {callsign}" if callsign and callsign not in heading.upper() else heading
-    (index_dir / "station.json").write_text(
-        json.dumps(
-            {
-                "callsign": callsign,
-                "title": doc_title,
-                "heading": heading,
-                "copyright": str(pl.get("copyright") or ""),
-                "hide_header": bool(pl.get("hide_header")),
-                "hide_footer": bool(pl.get("hide_footer")),
-                "marks_enabled": bool(pl.get("marks_enabled", True)),
-                "calendar_open": bool(pl.get("calendar_open")),
-                "start_zoom_min": int(pl.get("start_zoom_min") or 60),
-                "default_theme": str(pl.get("default_theme") or "system"),
-                "logo_v": int(pl.get("logo_v") or 0),
-                "default_lang": default_lang,
-            },
-            indent=2,
-            ensure_ascii=False,
-        )
-        + "\n",
-        encoding="utf-8",
+    _write_json_if_changed(
+        index_dir / "station.json",
+        {
+            "callsign": callsign,
+            "title": doc_title,
+            "heading": heading,
+            "copyright": str(pl.get("copyright") or ""),
+            "hide_header": bool(pl.get("hide_header")),
+            "hide_footer": bool(pl.get("hide_footer")),
+            "marks_enabled": bool(pl.get("marks_enabled", True)),
+            "calendar_open": bool(pl.get("calendar_open")),
+            "start_zoom_min": int(pl.get("start_zoom_min") or 60),
+            "default_theme": str(pl.get("default_theme") or "system"),
+            "logo_v": int(pl.get("logo_v") or 0),
+            "logo_dark": bool(pl.get("logo_dark")),
+            "logo_light": bool(pl.get("logo_light")),
+            "default_lang": default_lang,
+        },
     )
 
     # Einzelplayer-Embeds (site/{ID}.html) mit Relais-Liste abgleichen
@@ -254,22 +332,6 @@ def build_index(cfg: Optional[AppConfig] = None, index_dir: Optional[Path] = Non
     for relay_id, days in tree.items():
         relay_dir = index_dir / relay_id
         relay_dir.mkdir(parents=True, exist_ok=True)
-        day_list = sorted(days.keys())
-        (relay_dir / "days.json").write_text(
-            json.dumps(
-                {
-                    "relay_id": relay_id,
-                    "days": day_list,
-                    # belegte UTC-Stunden je Tag: der Player findet damit die
-                    # nächste/vorherige Aufnahme über Lücken und Tage hinweg
-                    "hours": {d: [f"{h:02d}" for h in sorted(days[d])] for d in day_list},
-                },
-                indent=2,
-                ensure_ascii=False,
-            )
-            + "\n",
-            encoding="utf-8",
-        )
 
         for day, hours in days.items():
             day_dir = relay_dir / day
@@ -283,24 +345,19 @@ def build_index(cfg: Optional[AppConfig] = None, index_dir: Optional[Path] = Non
                         sum(float(e.get("duration_s") or 0) for e in entries_sorted), 3
                     ),
                 }
-                hour_path = day_dir / f"{hour:02d}.json"
-                # atomar: temp → rename
-                tmp = hour_path.with_suffix(".json.tmp")
                 payload = {
                     "relay_id": relay_id,
                     "date": day,
                     "hour": hour,
                     "recordings": entries_sorted,
                 }
-                tmp.write_text(
+                _write_text_if_changed(
+                    day_dir / f"{hour:02d}.json",
                     json.dumps(payload, indent=2, ensure_ascii=False) + "\n",
-                    encoding="utf-8",
                 )
-                tmp.replace(hour_path)
 
-            day_path = relay_dir / f"{day}.json"
-            tmp = day_path.with_suffix(".json.tmp")
-            tmp.write_text(
+            _write_text_if_changed(
+                relay_dir / f"{day}.json",
                 json.dumps(
                     {
                         "relay_id": relay_id,
@@ -311,29 +368,240 @@ def build_index(cfg: Optional[AppConfig] = None, index_dir: Optional[Path] = Non
                     ensure_ascii=False,
                 )
                 + "\n",
-                encoding="utf-8",
             )
-            tmp.replace(day_path)
+
+    # days.json aus allen Tagesdateien (SD + bereits nachgezogene Archiv-Fenster-Tage),
+    # damit build_index und enrich_index_from_archive_window denselben Inhalt erzeugen.
+    rewrite_days_json(
+        index_dir,
+        cutoff,
+        keep={relay_id: set(days.keys()) for relay_id, days in tree.items()},
+    )
 
     return index_dir
 
 
+_DAY_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+
+def rewrite_days_json(
+    index_dir: Path, cutoff: str, keep: Optional[dict[str, set[str]]] = None
+) -> set[str]:
+    """
+    {relay}/days.json aus vorhandenen Tagesdateien schreiben (nur bei Änderung).
+
+    Tage < cutoff zählen nur, wenn sie in keep[relay] stehen (SD-Aufnahmen).
+    Rückgabe: Relais, deren days.json neu geschrieben wurde.
+    """
+    keep = keep or {}
+    changed: set[str] = set()
+    if not index_dir.is_dir():
+        return changed
+    for relay_dir in index_dir.iterdir():
+        if not relay_dir.is_dir():
+            continue
+        relay = relay_dir.name
+        keep_days = keep.get(relay) or set()
+        day_set: set[str] = set()
+        hours: dict[str, list[str]] = {}
+        for p in relay_dir.iterdir():
+            if p.is_file() and p.name.endswith(".json") and _DAY_RE.match(p.name[:-5]):
+                day = p.name[:-5]
+                if day < cutoff and day not in keep_days:
+                    continue
+                day_set.add(day)
+                try:
+                    payload = json.loads(p.read_text(encoding="utf-8"))
+                    hs = payload.get("hours") or {}
+                    if isinstance(hs, dict) and hs:
+                        hours[day] = sorted(str(h) for h in hs.keys())
+                except (OSError, json.JSONDecodeError):
+                    pass
+            elif p.is_dir() and _DAY_RE.match(p.name) and (p.name >= cutoff or p.name in keep_days):
+                day_set.add(p.name)
+                hh = sorted(f.stem for f in p.glob("??.json") if f.is_file())
+                if hh and not hours.get(p.name):
+                    hours[p.name] = hh
+        if not day_set:
+            continue
+        day_list = sorted(day_set)
+        out = {
+            "relay_id": relay,
+            "days": day_list,
+            # belegte UTC-Stunden je Tag: der Player findet damit die
+            # nächste/vorherige Aufnahme über Lücken und Tage hinweg
+            "hours": {d: hours.get(d) or [] for d in day_list},
+        }
+        if _write_text_if_changed(
+            relay_dir / "days.json", json.dumps(out, indent=2, ensure_ascii=False) + "\n"
+        ):
+            changed.add(relay)
+    return changed
+
+
+def _write_text_if_changed(path: Path, text: str) -> bool:
+    """Atomar schreiben, aber nur bei geändertem Inhalt (mtime bleibt sonst stabil →
+    USB/NAS-Spiegel und FTP-Dirty-Check überspringen die Datei)."""
+    data = text.encode("utf-8")
+    try:
+        if path.stat().st_size == len(data) and path.read_bytes() == data:
+            return False
+    except OSError:
+        pass
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp.write_bytes(data)
+    tmp.replace(path)
+    return True
+
+
+def _load_json_dict(path: Path) -> dict[str, Any]:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _upsert_hour_recording(
+    index_dir: Path, relay_id: str, day: str, hour: int, entry: dict[str, Any]
+) -> None:
+    """Eine Aufnahme in Stunden-/Tages-/days.json einfügen oder ersetzen."""
+    hour_key = f"{hour:02d}"
+    relay_dir = index_dir / relay_id
+    day_dir = relay_dir / day
+    day_dir.mkdir(parents=True, exist_ok=True)
+
+    hour_path = day_dir / f"{hour_key}.json"
+    recordings: list[dict[str, Any]] = []
+    if hour_path.is_file():
+        prev = _load_json_dict(hour_path).get("recordings") or []
+        if isinstance(prev, list):
+            recordings = [e for e in prev if isinstance(e, dict) and e.get("id") != entry.get("id")]
+    recordings.append(entry)
+    recordings.sort(key=lambda e: str(e.get("start_utc") or ""))
+    _write_text_if_changed(
+        hour_path,
+        json.dumps(
+            {
+                "relay_id": relay_id,
+                "date": day,
+                "hour": hour,
+                "recordings": recordings,
+            },
+            indent=2,
+            ensure_ascii=False,
+        )
+        + "\n",
+    )
+
+    day_path = relay_dir / f"{day}.json"
+    hour_map: dict[str, Any] = {}
+    if day_path.is_file():
+        prev_hours = _load_json_dict(day_path).get("hours") or {}
+        if isinstance(prev_hours, dict):
+            hour_map = dict(prev_hours)
+    hour_map[hour_key] = {
+        "count": len(recordings),
+        "total_duration_s": round(
+            sum(float(e.get("duration_s") or 0) for e in recordings), 3
+        ),
+    }
+    _write_text_if_changed(
+        day_path,
+        json.dumps(
+            {
+                "relay_id": relay_id,
+                "date": day,
+                "hours": hour_map,
+            },
+            indent=2,
+            ensure_ascii=False,
+        )
+        + "\n",
+    )
+
+    days_path = relay_dir / "days.json"
+    days_doc = _load_json_dict(days_path) if days_path.is_file() else {}
+    day_list = [str(d) for d in (days_doc.get("days") or []) if d]
+    if day not in day_list:
+        day_list.append(day)
+        day_list.sort()
+    hours_by_day = dict(days_doc.get("hours") or {}) if isinstance(days_doc.get("hours"), dict) else {}
+    hh = [str(h) for h in (hours_by_day.get(day) or [])]
+    if hour_key not in hh:
+        hh.append(hour_key)
+        hh.sort()
+    hours_by_day[day] = hh
+    # Nur Stunden-Keys für Tage behalten, die in day_list stehen
+    hours_by_day = {d: hours_by_day.get(d) or [] for d in day_list}
+    _write_text_if_changed(
+        days_path,
+        json.dumps(
+            {
+                "relay_id": relay_id,
+                "days": day_list,
+                "hours": hours_by_day,
+            },
+            indent=2,
+            ensure_ascii=False,
+        )
+        + "\n",
+    )
+
+
 def update_index_after_recording(meta_path: Path, cfg: Optional[AppConfig] = None) -> None:
     """
-    Nach einer neuen Aufnahme: Index neu aufbauen.
+    Nach einer neuen Aufnahme: Index inkrementell aktualisieren.
 
-    Für den Start einfach und robust (wenige Dateien). Später kann das
-    inkrementell pro Stunde optimiert werden.
-
-    Die Relais-Liste kommt immer aus der gespeicherten config.json, nicht aus
-    der Kopie des laufenden Empfängers – sonst würden neu angelegte Relais bis
-    zum Neustart wieder aus relays.json verschwinden.
+    Nur die betroffene Stunde/Tag/days.json – kein Full-Scan von recordings/.
+    Fehlt der Index noch oder schlägt das Update fehl → Full-Rebuild.
     """
     try:
         fresh = load_config(cfg.path) if cfg is not None else load_config()
     except Exception:  # noqa: BLE001 – Config gerade halb geschrieben o.ä.
         fresh = cfg
-    build_index(cfg=fresh)
+    if fresh is None:
+        return
+
+    index_dir = expand_path(fresh.paths.get("index", "~/websdr/index"))
+    with _index_file_lock(index_dir):
+        with _INDEX_LOCK:
+            try:
+                if not (index_dir / "relays.json").is_file():
+                    _build_index_unlocked(cfg=fresh, index_dir=index_dir)
+                    return
+                meta = _load_json_dict(meta_path)
+                if not meta:
+                    raise ValueError(f"Meta unlesbar: {meta_path}")
+                start = _parse_start(meta)
+                if start is None:
+                    raise ValueError(f"Kein start_utc in {meta_path.name}")
+                relay_id = str(meta.get("relay_id") or "unknown")
+                if relay_id == "kalmit":
+                    relay_id = "db0xk"
+                    meta = dict(meta)
+                    meta["relay_id"] = "db0xk"
+                day = start.strftime("%Y-%m-%d")
+                hour = int(start.hour)
+                entry = _recording_entry(meta, meta_path)
+                entry["relay_id"] = relay_id
+                rec_dir = remote_recording_dir(relay_id, day)
+                entry["mp3_url"] = f"{rec_dir}/{entry['mp3']}"
+                entry["waveform_url"] = (
+                    f"{rec_dir}/{entry['waveform']}" if entry["waveform"] else ""
+                )
+                _upsert_hour_recording(index_dir, relay_id, day, hour, entry)
+            except Exception as exc:  # noqa: BLE001
+                # Robustheit: bei kaputtem Teilindex lieber einmal vollständig neu
+                try:
+                    from app_log import get_logger
+
+                    get_logger("INDEX").warning(
+                        "Inkrementeller Index fehlgeschlagen (%s) – Full-Rebuild", exc
+                    )
+                except Exception:
+                    pass
+                _build_index_unlocked(cfg=fresh, index_dir=index_dir)
 
 
 if __name__ == "__main__":
