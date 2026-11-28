@@ -46,6 +46,10 @@ apt-get install -y \
 apt-get install -y soapysdr-module-airspyhf 2>/dev/null || true
 apt-get install -y bladerf 2>/dev/null || true
 
+echo "[1b/8] Touchdisplay/USB-Audio: Pakete, SPI/I2C, Gruppen, udev …"
+# fehlertolerant (reine Debian-PCs ohne Pi-Repos); aktiviert auf dem Pi SPI/I2C in config.txt
+bash "$ROOT/packaging/setup-display-hw.sh" "$REAL_USER" || true
+
 echo "[2/8] RTL-SDR Kernel-Treiber deaktivieren …"
 install -m 644 "$ROOT/packaging/blacklist-rtl-dvb.conf" /etc/modprobe.d/blacklist-rtl-dvb.conf
 install -m 644 "$ROOT/packaging/99-websdr-rtl-sdr.rules" /etc/udev/rules.d/99-websdr-rtl-sdr.rules
@@ -59,6 +63,7 @@ done
 
 echo "[3/8] Gruppen & Mounts …"
 usermod -aG plugdev,video "$REAL_USER" || true
+# (audio/spi/i2c/gpio-Gruppen: siehe packaging/setup-display-hw.sh)
 mkdir -p /mnt/websdr-usb /mnt/websdr-nas
 chown "${REAL_USER}:${REAL_USER}" /mnt/websdr-usb /mnt/websdr-nas || true
 
@@ -145,9 +150,11 @@ subst() {
 }
 
 for unit in websdr-multi-rx.service websdr-upload.service websdr-web.service \
+            websdr-display.service \
             websdr-net-rollback.service websdr-net-rollback.timer; do
   src="$ROOT/packaging/systemd/$unit"
   [[ -f "$src" ]] || src="$ROOT/pi/$unit"
+  [[ -f "$src" ]] || continue
   subst "$src" > "/etc/systemd/system/$unit"
 done
 
@@ -164,6 +171,17 @@ chmod +x "$WEBSDR_HOME/bin/websdr_update_apply.sh" 2>/dev/null || true
 
 systemctl daemon-reload
 systemctl enable websdr-multi-rx.service websdr-upload.service websdr-web.service
+# Display-Unit installieren; Autostart nur wenn local_audio oder touchdisplay aktiv
+if [[ -f "$WEBSDR_HOME/config.json" ]] && python3 -c "
+import json,sys
+c=json.load(open(sys.argv[1]))
+sys.exit(0 if ((c.get('local_audio') or {}).get('enabled') or (c.get('touchdisplay') or {}).get('enabled')) else 1)
+" "$WEBSDR_HOME/config.json" 2>/dev/null; then
+  systemctl enable websdr-display.service 2>/dev/null || true
+  systemctl restart websdr-display.service || systemctl start websdr-display.service || true
+else
+  systemctl disable --now websdr-display.service 2>/dev/null || true
+fi
 systemctl restart websdr-web.service || systemctl start websdr-web.service
 systemctl restart websdr-upload.service || systemctl start websdr-upload.service
 systemctl restart websdr-multi-rx.service || systemctl start websdr-multi-rx.service || true
@@ -203,4 +221,9 @@ echo " Login:      Admin / Admin  (Passwort sofort ändern)"
 echo " Rufzeichen & Relais in der Web-UI eintragen (receivers/relays starten leer)."
 echo " Updates:    Tab „Update“ (GitHub ${GITHUB_REPO})."
 echo " HackRF/RTL: Gruppen plugdev + udev; bei HackRF Soapy über system-site-packages."
+echo " Touchdisplay/USB-Audio: Tab „Display“ in der Web-UI (SPI/I2C wurden vorbereitet)."
+if [[ -f /var/run/websdr-reboot-needed ]]; then
+  echo
+  echo " >>> NEUSTART NÖTIG (SPI/I2C neu aktiviert):  sudo reboot"
+fi
 echo "=========================================="

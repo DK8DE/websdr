@@ -17,6 +17,16 @@ Cmnd_Alias WEBSDR_CTL = \
   /bin/systemctl restart websdr-web, /bin/systemctl restart websdr-web.service, \
   /bin/systemctl enable websdr-web, /bin/systemctl enable websdr-web.service, \
   /bin/systemctl disable websdr-web, /bin/systemctl disable websdr-web.service, \
+  /bin/systemctl start websdr-display, /bin/systemctl start websdr-display.service, \
+  /bin/systemctl stop websdr-display, /bin/systemctl stop websdr-display.service, \
+  /bin/systemctl restart websdr-display, /bin/systemctl restart websdr-display.service, \
+  /bin/systemctl enable websdr-display, /bin/systemctl enable websdr-display.service, \
+  /bin/systemctl disable websdr-display, /bin/systemctl disable websdr-display.service, \
+  /bin/systemctl start aufzeichnen-display, /bin/systemctl start aufzeichnen-display.service, \
+  /bin/systemctl stop aufzeichnen-display, /bin/systemctl stop aufzeichnen-display.service, \
+  /bin/systemctl restart aufzeichnen-display, /bin/systemctl restart aufzeichnen-display.service, \
+  /bin/systemctl enable aufzeichnen-display, /bin/systemctl enable aufzeichnen-display.service, \
+  /bin/systemctl disable aufzeichnen-display, /bin/systemctl disable aufzeichnen-display.service, \
   /bin/systemctl start websdr-net-rollback.timer, \
   /bin/systemctl stop websdr-net-rollback.timer, \
   /bin/systemctl restart websdr-net-rollback.timer

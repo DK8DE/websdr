@@ -82,7 +82,15 @@
   }
 
   if (typeof window !== "undefined" && window.WEBSDR_BRANDING && window.WEBSDR_BRANDING.title !== undefined) {
+    // Lokaler Pi-Player: Flag erzwingen, nie branding.json nachladen
+    if (window.WEBSDR_LOCAL_PLAYER) {
+      window.WEBSDR_BRANDING.access_password_enabled = false;
+    }
     paint(window.WEBSDR_BRANDING);
+    return;
+  }
+  if (typeof window !== "undefined" && window.WEBSDR_LOCAL_PLAYER) {
+    paint(Object.assign({}, window.WEBSDR_BRANDING || {}, { access_password_enabled: false }));
     return;
   }
 

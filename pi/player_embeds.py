@@ -12,7 +12,7 @@ from typing import Any, Optional
 from runtime_home import HOME
 
 EMBED_NAME_RE = re.compile(r"^[A-Z0-9][A-Z0-9_-]*\.html$")
-ASSET_V = "42"
+ASSET_V = "44"
 
 EMBED_HTML = """\
 <!DOCTYPE html>
@@ -29,7 +29,7 @@ EMBED_HTML = """\
 <script src="consent.js?v=1"></script>
 <script src="lang.js?v=3"></script>
 <script src="theme.js?v=4"></script>
-<script src="branding.js?v=4"></script>
+<script src="branding.js?v=5"></script>
 </head>
 <body>
 <main id="players"><p class="loading" data-i18n="player.loading">Lade Relais …</p></main>

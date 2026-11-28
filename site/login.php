@@ -1,7 +1,8 @@
 <?php
 declare(strict_types=1);
 /**
- * Online-Player Login / Logout / Status (Session-Cookie).
+ * Online-Player Login / Logout / Status.
+ * Auth per HMAC-Token (kein Cookie nötig – funktioniert ohne Cookie-Zustimmung).
  */
 header('Content-Type: application/json; charset=utf-8');
 header('Cache-Control: no-store');
@@ -24,16 +25,6 @@ if (!is_file($config)) {
 }
 require $config;
 
-session_name('WEBSDR_PLAYER');
-session_set_cookie_params([
-    'lifetime' => 0,
-    'path' => '/',
-    'secure' => (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off'),
-    'httponly' => true,
-    'samesite' => 'Lax',
-]);
-session_start();
-
 $enabled = defined('WEBSDR_PLAYER_AUTH_ENABLED') && WEBSDR_PLAYER_AUTH_ENABLED
     && defined('WEBSDR_PLAYER_PASSWORD_HASH') && WEBSDR_PLAYER_PASSWORD_HASH !== '';
 
@@ -55,26 +46,61 @@ function websdr_verify_password(string $password, string $stored): bool {
     return hash_equals($want, $got);
 }
 
+/** Token = expiry.hmac(expiry, password_hash) – serverlos prüfbar. */
+function websdr_make_token(): string {
+    $exp = time() + 12 * 3600;
+    $sig = hash_hmac('sha256', (string)$exp, WEBSDR_PLAYER_PASSWORD_HASH);
+    return $exp . '.' . $sig;
+}
+
+function websdr_check_token(?string $t): bool {
+    if ($t === null || $t === '' || !defined('WEBSDR_PLAYER_PASSWORD_HASH') || WEBSDR_PLAYER_PASSWORD_HASH === '') {
+        return false;
+    }
+    $parts = explode('.', $t, 2);
+    if (count($parts) !== 2) {
+        return false;
+    }
+    $exp = (int)$parts[0];
+    $now = time();
+    if ($exp < $now || $exp > $now + 14 * 3600) {
+        return false;
+    }
+    $sig = hash_hmac('sha256', (string)$exp, WEBSDR_PLAYER_PASSWORD_HASH);
+    return hash_equals($sig, $parts[1]);
+}
+
+function websdr_request_token(): string {
+    $hdr = $_SERVER['HTTP_AUTHORIZATION'] ?? '';
+    if (stripos($hdr, 'Bearer ') === 0) {
+        return trim(substr($hdr, 7));
+    }
+    $raw = file_get_contents('php://input') ?: '';
+    $data = json_decode($raw, true);
+    if (is_array($data) && isset($data['token'])) {
+        return (string)$data['token'];
+    }
+    return (string)($_GET['auth'] ?? $_POST['auth'] ?? $_POST['token'] ?? '');
+}
+
 $action = strtolower(trim((string)($_GET['action'] ?? $_POST['action'] ?? '')));
 if ($action === '' && $_SERVER['REQUEST_METHOD'] === 'GET') {
     $action = 'status';
 }
 
 if ($action === 'status') {
+    $tok = websdr_request_token();
+    $authed = !$enabled || websdr_check_token($tok);
     ok([
         'enabled' => $enabled,
-        'authed' => !$enabled || !empty($_SESSION['websdr_player_ok']),
+        'authed' => $authed,
+        'cookie_free' => true,
     ]);
 }
 
 if ($action === 'logout') {
-    $_SESSION = [];
-    if (ini_get('session.use_cookies')) {
-        $p = session_get_cookie_params();
-        setcookie(session_name(), '', time() - 42000, $p['path'], $p['domain'] ?? '', $p['secure'], $p['httponly']);
-    }
-    session_destroy();
-    ok(['authed' => false, 'enabled' => $enabled]);
+    // Client löscht Token; serverlos nichts zu tun
+    ok(['authed' => false, 'enabled' => $enabled, 'token' => '']);
 }
 
 if ($action === 'login') {
@@ -82,7 +108,7 @@ if ($action === 'login') {
         fail(405, 'method');
     }
     if (!$enabled) {
-        ok(['authed' => true, 'enabled' => false]);
+        ok(['authed' => true, 'enabled' => false, 'token' => '']);
     }
     $raw = file_get_contents('php://input') ?: '';
     $data = json_decode($raw, true);
@@ -93,9 +119,8 @@ if ($action === 'login') {
     if ($password === '' || !websdr_verify_password($password, WEBSDR_PLAYER_PASSWORD_HASH)) {
         fail(403, 'bad_password');
     }
-    session_regenerate_id(true);
-    $_SESSION['websdr_player_ok'] = true;
-    ok(['authed' => true, 'enabled' => true]);
+    $token = websdr_make_token();
+    ok(['authed' => true, 'enabled' => true, 'token' => $token]);
 }
 
 fail(400, 'action');

@@ -1,8 +1,9 @@
 <?php
 declare(strict_types=1);
 /**
- * Geschützte Auslieferung von data/ und rec/ (Dateisystem, nicht HTTP→rec/).
- * Unterstützt HTTP Range für <audio>.
+ * Geschützte Auslieferung von data/ und rec/ (Dateisystem).
+ * Auth: HMAC-Token (?auth= / Bearer) – kein Cookie nötig.
+ * HTTP Range für <audio>.
  */
 header('X-Content-Type-Options: nosniff');
 
@@ -14,17 +15,32 @@ if (is_file($config)) {
 $enabled = defined('WEBSDR_PLAYER_AUTH_ENABLED') && WEBSDR_PLAYER_AUTH_ENABLED
     && defined('WEBSDR_PLAYER_PASSWORD_HASH') && WEBSDR_PLAYER_PASSWORD_HASH !== '';
 
+function websdr_check_token(?string $t): bool {
+    if ($t === null || $t === '' || !defined('WEBSDR_PLAYER_PASSWORD_HASH') || WEBSDR_PLAYER_PASSWORD_HASH === '') {
+        return false;
+    }
+    $parts = explode('.', $t, 2);
+    if (count($parts) !== 2) {
+        return false;
+    }
+    $exp = (int)$parts[0];
+    $now = time();
+    if ($exp < $now || $exp > $now + 14 * 3600) {
+        return false;
+    }
+    $sig = hash_hmac('sha256', (string)$exp, WEBSDR_PLAYER_PASSWORD_HASH);
+    return hash_equals($sig, $parts[1]);
+}
+
 if ($enabled) {
-    session_name('WEBSDR_PLAYER');
-    session_set_cookie_params([
-        'lifetime' => 0,
-        'path' => '/',
-        'secure' => (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off'),
-        'httponly' => true,
-        'samesite' => 'Lax',
-    ]);
-    session_start();
-    if (empty($_SESSION['websdr_player_ok'])) {
+    $tok = (string)($_GET['auth'] ?? '');
+    if ($tok === '') {
+        $hdr = $_SERVER['HTTP_AUTHORIZATION'] ?? '';
+        if (stripos($hdr, 'Bearer ') === 0) {
+            $tok = trim(substr($hdr, 7));
+        }
+    }
+    if (!websdr_check_token($tok)) {
         http_response_code(401);
         header('Content-Type: application/json; charset=utf-8');
         header('Cache-Control: no-store');
@@ -44,7 +60,6 @@ if (!preg_match('#^(data|rec)/[A-Za-z0-9._/-]+$#', $rel)) {
     http_response_code(400);
     exit;
 }
-// nur erlaubte Endungen
 if (!preg_match('/\.(json|mp3|wav|ogg)$/i', $rel)) {
     http_response_code(403);
     exit;
@@ -103,7 +118,7 @@ header('Accept-Ranges: bytes');
 header('Content-Type: ' . $mime);
 header('Content-Length: ' . $length);
 if ($ext === 'json') {
-    header('Cache-Control: no-cache');
+    header('Cache-Control: no-store');
 } else {
     header('Cache-Control: private, max-age=3600');
 }

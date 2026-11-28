@@ -135,7 +135,13 @@ def _station_meta() -> tuple[str, str, dict]:
         brand["access_password_enabled"] = False
         return call, str(pl.get("default_lang") or "de"), brand
     except Exception:
-        return "", "de", {"title": "WebSDR", "copyright": "", "hide_header": False, "logo_v": 0}
+        return "", "de", {
+            "title": "WebSDR",
+            "copyright": "",
+            "hide_header": False,
+            "logo_v": 0,
+            "access_password_enabled": False,
+        }
 
 
 def _inject_player_tz(html: str) -> str:
@@ -155,8 +161,10 @@ def _inject_player_tz(html: str) -> str:
         else ""
     )
     theme = str(brand.get("default_theme") or "system")
+    brand["access_password_enabled"] = False
     snip = (
-        f"<script>window.WEBSDR_TZ={json.dumps(tz)};"
+        f"<script>window.WEBSDR_LOCAL_PLAYER=true;"
+        f"window.WEBSDR_TZ={json.dumps(tz)};"
         f"window.WEBSDR_TIME_UTC=true;"
         f"window.WEBSDR_CALLSIGN={json.dumps(call)};"
         f"window.WEBSDR_DEFAULT_LANG={json.dumps(default_lang)};"

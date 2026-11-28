@@ -358,16 +358,16 @@ def _apply_soapy_gains(dev: Any, cfg: SdrOpenConfig) -> None:
             except Exception:
                 pass
 
-    # Overall / Fallback
+    # Overall / Fallback – nie zusätzlich bei LNA/VGA-Geräten (sonst RTL-Rest gain_db)
+    if uses_stage_gains(cfg.driver):
+        return
     try:
         if float(cfg.gain_db) > 0:
-            if "GAIN" in {n.upper() for n in names} or not uses_stage_gains(cfg.driver):
+            if "GAIN" in {n.upper() for n in names} or not names:
                 try:
                     dev.setGain(SOAPY_SDR_RX, 0, float(cfg.gain_db))
                 except Exception:
                     _set_named(("PGA", "GAIN", "overall", "OVERALL"), float(cfg.gain_db))
-            elif not names:
-                dev.setGain(SOAPY_SDR_RX, 0, float(cfg.gain_db))
     except Exception:
         pass
 
@@ -539,13 +539,20 @@ def open_sdr_from_config(
         sample_rate_hz=float(sample_rate_hz),
         center_freq_hz=float(center_receive_hz),
         hardware_offset_hz=float(sdr_section.get("hardware_offset_hz") or 0.0),
-        gain_db=float(sdr_section.get("gain_db", 40.2)),
+        gain_db=float(
+            sdr_section.get(
+                "gain_db",
+                0.0 if driver in STAGE_GAIN_DRIVERS else 40.2,
+            )
+        ),
         ppm=int(sdr_section.get("ppm") or 0),
         lna_gain=int(sdr_section.get("lna_gain", 24)),
         vga_gain=int(sdr_section.get("vga_gain", 20)),
         amp_enable=bool(sdr_section.get("amp_enable", False)),
         driver=driver,
     )
+    if driver in STAGE_GAIN_DRIVERS:
+        cfg.gain_db = 0.0
     if driver == "rtl-sdr":
         src: SdrSource = RtlSdrSource()
     else:

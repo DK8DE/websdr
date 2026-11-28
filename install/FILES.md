@@ -15,7 +15,11 @@ Diese Dateien müssen im Git und im Release-`tar.gz` liegen:
 | `pi/web_config/` | Config-UI |
 | `site/` | Player |
 | `install/install.sh` | Neuinstallation |
-| `packaging/` | systemd, sudoers, udev, modprobe, journald |
+| `packaging/` | systemd (inkl. `websdr-display.service`), sudoers, udev, modprobe, journald |
+| `packaging/setup-display-hw.sh` | Display-Hardware: apt-Pakete, SPI/I2C in `config.txt`, i2c-dev, Gruppen, udev (von Installer + Update) |
+| `pi/local_panel.py` | Optional: Touchdisplay + USB-Live-Audio |
+| `pi/touchdisplay/` | ST7796 / FT6336U / GUI |
+| `pi/local_audio/` | ALSA Live-Wiedergabe |
 | `.github/workflows/release.yml` | Release-CI |
 
 **Nicht** im Release (gitignore / Exclude): `EINRICHTUNG.md`, `pi/config.json`, `pi/sdr_config.env`, `auth.json`, `ftp.json`, `nas.json`, `recordings/`, `logs/`, `venv/`, `.git`.

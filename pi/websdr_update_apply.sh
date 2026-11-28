@@ -41,6 +41,7 @@ if [[ ! -d "$APP_HOME" ]]; then
 fi
 
 systemctl stop "${PREFIX}-multi-rx.service" "${PREFIX}-upload.service" || true
+systemctl stop "${PREFIX}-display.service" 2>/dev/null || true
 # Web kurz laufen lassen bis Replace fertig – dann restart
 
 rsync -a --delete --exclude '__pycache__' --exclude '*.pyc' "$STAGING/bin/" "$APP_HOME/bin/"
@@ -87,9 +88,33 @@ if command -v apt-get >/dev/null; then
     soapysdr-module-airspy airspy \
     soapysdr-module-lms7 limesuite-udev \
     soapysdr-module-bladerf \
-    rtl-sdr librtlsdr0 2>/dev/null || true
+    rtl-sdr librtlsdr0 \
+    2>/dev/null || true
   apt-get install -y soapysdr-module-airspyhf 2>/dev/null || true
   apt-get install -y bladerf 2>/dev/null || true
+fi
+
+# Touchdisplay/USB-Audio: Pakete, SPI/I2C (config.txt), Gruppen, udev – idempotent
+if [[ -f "$STAGING/packaging/setup-display-hw.sh" ]]; then
+  bash "$STAGING/packaging/setup-display-hw.sh" "$USER_NAME" || true
+fi
+
+# systemd-Unit Display + sudoers nachziehen
+if [[ -d "$STAGING/packaging" ]]; then
+  subst_unit() {
+    sed -e "s|__WEBSDR_USER__|${USER_NAME}|g" \
+        -e "s|/home/__WEBSDR_USER__/websdr|${APP_HOME}|g" \
+        "$1"
+  }
+  if [[ -f "$STAGING/packaging/systemd/websdr-display.service" ]]; then
+    subst_unit "$STAGING/packaging/systemd/websdr-display.service" \
+      > "/etc/systemd/system/${PREFIX}-display.service"
+  fi
+  if [[ -f "$STAGING/packaging/sudoers-websdr.in" ]]; then
+    subst_unit "$STAGING/packaging/sudoers-websdr.in" > /etc/sudoers.d/websdr
+    chmod 440 /etc/sudoers.d/websdr
+    visudo -cf /etc/sudoers.d/websdr >/dev/null 2>&1 || true
+  fi
 fi
 
 # HackRF/Soapy: venv muss System-Site sehen
@@ -110,6 +135,17 @@ systemctl daemon-reload
 # Upload/Empfang sofort; Web verzögert, damit die Apply-HTTP-Antwort noch ankommt
 # (sonst leere Browserseite, weil Waitress mitten in der Antwort stirbt).
 systemctl restart "${PREFIX}-upload.service" "${PREFIX}-multi-rx.service" || true
+# Display nur wenn aktiviert
+if [[ -f "$APP_HOME/config.json" ]] && python3 -c "
+import json,sys
+c=json.load(open(sys.argv[1]))
+sys.exit(0 if ((c.get('local_audio') or {}).get('enabled') or (c.get('touchdisplay') or {}).get('enabled')) else 1)
+" "$APP_HOME/config.json" 2>/dev/null; then
+  systemctl enable "${PREFIX}-display.service" 2>/dev/null || true
+  systemctl restart "${PREFIX}-display.service" || true
+else
+  systemctl disable --now "${PREFIX}-display.service" 2>/dev/null || true
+fi
 nohup bash -c "sleep 8; systemctl restart '${PREFIX}-web.service' || true" >/dev/null 2>&1 &
 
 rm -rf "$STAGING"

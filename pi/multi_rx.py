@@ -495,6 +495,7 @@ def run_receiver_pipeline(
                     level=float(st.level),
                     threshold=float(st.threshold),
                     idle_level=float(st.idle_level),
+                    recording=bool(ch.recorder and ch.recorder.active),
                 )
 
             if now >= next_report:

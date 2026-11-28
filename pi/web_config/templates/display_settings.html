@@ -1,0 +1,206 @@
+{% extends "base.html" %}
+{% block title %}{{ _('display.title') }}{% endblock %}
+{% block body %}
+<div class="card" id="display-status-card">
+  <h2>{{ _('display.status_h') }}</h2>
+  <p class="muted">{{ _('display.status_help') }}</p>
+  <div class="status-grid" id="display-status-grid">
+    <div class="status-item">
+      <div class="k">{{ _('display.svc') }}</div>
+      <div class="v"><span class="badge {% if panel_svc.active %}on{% else %}off{% endif %}" id="st-svc">{{ panel_svc.label }}</span></div>
+    </div>
+    <div class="status-item">
+      <div class="k">SPI</div>
+      <div class="v"><span class="badge {% if hw.spi %}on{% else %}off{% endif %}" id="st-spi">{{ _('common.yes') if hw.spi else _('common.no') }}</span></div>
+    </div>
+    <div class="status-item">
+      <div class="k">I2C 0x38</div>
+      <div class="v"><span class="badge {% if hw.i2c_addr_0x38 %}on{% else %}off{% endif %}" id="st-i2c">{{ _('common.yes') if hw.i2c_addr_0x38 else _('common.no') }}</span></div>
+    </div>
+    <div class="status-item">
+      <div class="k">{{ _('display.lcd') }}</div>
+      <div class="v"><span class="badge {% if disp_runtime.ok and not disp_runtime.standby %}on{% elif disp_runtime.standby %}off{% else %}off{% endif %}" id="st-lcd">{{ disp_state_label }}</span></div>
+    </div>
+    <div class="status-item">
+      <div class="k">{{ _('display.usb_audio') }}</div>
+      <div class="v"><span class="badge {% if audio_runtime.device_ok %}on{% else %}off{% endif %}" id="st-audio">{{ audio_device_label }}</span></div>
+    </div>
+    <div class="status-item">
+      <div class="k">{{ _('display.error') }}</div>
+      <div class="v"><code id="st-err">{{ panel_error or '—' }}</code></div>
+    </div>
+  </div>
+</div>
+
+<form method="post" id="display-form">
+  <input type="hidden" name="csrf" value="{{ csrf_token }}">
+  <input type="hidden" name="action" value="save">
+
+  <div class="card">
+    <h2>{{ _('display.audio_h') }}</h2>
+    <p class="muted">{{ _('display.audio_help') }}</p>
+    <label class="row-check">
+      <input type="checkbox" name="la_enabled" value="1" {% if local_audio.enabled %}checked{% endif %}>
+      {{ _('display.audio_enable') }}
+    </label>
+    <label for="la_device">{{ _('display.audio_device') }}</label>
+    <select id="la_device" name="la_device">
+      <option value="">{{ _('display.audio_device_auto') }}</option>
+      {% for d in audio_devices %}
+      <option value="{{ d.stable_id }}" {% if d.stable_id == local_audio.device %}selected{% endif %}>
+        {{ d.name }} ({{ d.stable_id }})
+      </option>
+      {% endfor %}
+      {% if local_audio.device and device_missing %}
+      <option value="{{ local_audio.device }}" selected>{{ local_audio.device }} — {{ _('display.audio_unplugged') }}</option>
+      {% endif %}
+    </select>
+    <label for="la_volume">{{ _('display.volume') }} (0–100)</label>
+    <input id="la_volume" name="la_volume" type="number" min="0" max="100" value="{{ local_audio.volume }}">
+    <label class="row-check">
+      <input type="checkbox" name="la_autostart" value="1" {% if local_audio.autostart_playback %}checked{% endif %}>
+      {{ _('display.autostart') }}
+    </label>
+    <label for="la_default_relay">{{ _('display.default_relay') }}</label>
+    <select id="la_default_relay" name="la_default_relay">
+      <option value="">{{ _('display.relay_first') }}</option>
+      {% for r in relays %}
+      <option value="{{ r.id }}" {% if r.id == local_audio.default_relay %}selected{% endif %}>{{ r.name }} ({{ r.id }})</option>
+      {% endfor %}
+    </select>
+    <label for="la_latency">{{ _('display.latency') }}</label>
+    <select id="la_latency" name="la_latency">
+      <option value="80" {% if local_audio.latency_ms == 80 %}selected{% endif %}>{{ _('display.lat_low') }} (80 ms)</option>
+      <option value="100" {% if local_audio.latency_ms == 100 %}selected{% endif %}>{{ _('display.lat_normal') }} (100 ms)</option>
+      <option value="140" {% if local_audio.latency_ms == 140 %}selected{% endif %}>{{ _('display.lat_normal') }} (140 ms)</option>
+      <option value="220" {% if local_audio.latency_ms == 220 %}selected{% endif %}>{{ _('display.lat_safe') }} (220 ms)</option>
+    </select>
+    <div class="actions" style="margin-top:.75rem">
+      <button type="button" class="btn secondary" id="btn-test-tone">{{ _('display.test_tone') }}</button>
+    </div>
+    <h3 style="margin-top:1.25rem">{{ _('display.live_ctl') }}</h3>
+    <div class="actions" style="flex-wrap:wrap;gap:.5rem">
+      <select id="live-relay">
+        {% for r in relays %}
+        <option value="{{ r.id }}">{{ r.name }}</option>
+        {% endfor %}
+      </select>
+      <button type="button" class="btn" id="btn-audio-play">{{ _('display.play') }}</button>
+      <button type="button" class="btn secondary" id="btn-audio-stop">{{ _('display.stop') }}</button>
+      <button type="button" class="btn secondary" id="btn-audio-mute">{{ _('display.mute') }}</button>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>{{ _('display.touch_h') }}</h2>
+    <p class="muted">{{ _('display.touch_help') }}</p>
+    <label class="row-check">
+      <input type="checkbox" name="td_enabled" value="1" {% if touchdisplay.enabled %}checked{% endif %}>
+      {{ _('display.touch_enable') }}
+    </label>
+    <label for="td_controller">{{ _('display.controller') }}</label>
+    <select id="td_controller" name="td_controller">
+      <option value="st7796" selected>ST7796</option>
+    </select>
+    <label for="td_touch_controller">{{ _('display.touch_controller') }}</label>
+    <select id="td_touch_controller" name="td_touch_controller">
+      <option value="ft6336u" selected>FT6336U</option>
+    </select>
+    <div class="row-2">
+      <div>
+        <label for="td_width">{{ _('display.width') }}</label>
+        <input id="td_width" name="td_width" type="number" value="{{ touchdisplay.width }}">
+      </div>
+      <div>
+        <label for="td_height">{{ _('display.height') }}</label>
+        <input id="td_height" name="td_height" type="number" value="{{ touchdisplay.height }}">
+      </div>
+    </div>
+    <label for="td_spi_speed">{{ _('display.spi_speed') }}</label>
+    <select id="td_spi_speed" name="td_spi_speed">
+      {% for hz in [10000000, 20000000, 32000000, 40000000] %}
+      <option value="{{ hz }}" {% if touchdisplay.spi_speed_hz == hz %}selected{% endif %}>{{ (hz / 1000000)|int }} MHz</option>
+      {% endfor %}
+    </select>
+    <label for="td_rotation">{{ _('display.rotation') }}</label>
+    <select id="td_rotation" name="td_rotation">
+      {% for r in [0, 90, 180, 270] %}
+      <option value="{{ r }}" {% if touchdisplay.rotation == r %}selected{% endif %}>{{ r }}°</option>
+      {% endfor %}
+    </select>
+    <label for="td_brightness">{{ _('display.brightness') }} (0–100)</label>
+    <input id="td_brightness" name="td_brightness" type="number" min="0" max="100" value="{{ touchdisplay.brightness }}">
+    <label class="row-check">
+      <input type="checkbox" name="td_led_active_low" value="1" {% if touchdisplay.led_active_low %}checked{% endif %}>
+      {{ _('display.led_active_low') }}
+    </label>
+    <label class="row-check">
+      <input type="checkbox" name="td_invert" value="1" {% if touchdisplay.invert %}checked{% endif %}>
+      {{ _('display.invert') }}
+    </label>
+    <label class="row-check">
+      <input type="checkbox" name="td_auto_off" value="1" {% if touchdisplay.auto_off_enabled %}checked{% endif %}>
+      {{ _('display.auto_off') }}
+    </label>
+    <label for="td_auto_off_s">{{ _('display.auto_off_s') }}</label>
+    <input id="td_auto_off_s" name="td_auto_off_s" type="number" min="30" max="3600" value="{{ touchdisplay.auto_off_seconds }}">
+    <label class="row-check">
+      <input type="checkbox" name="td_wake" value="1" {% if touchdisplay.wake_on_touch %}checked{% endif %}>
+      {{ _('display.wake_on_touch') }}
+    </label>
+    <label for="td_theme">{{ _('display.theme') }}</label>
+    <select id="td_theme" name="td_theme">
+      <option value="dark" {% if touchdisplay.theme == 'dark' %}selected{% endif %}>{{ _('display.theme_dark') }}</option>
+      <option value="light" {% if touchdisplay.theme == 'light' %}selected{% endif %}>{{ _('display.theme_light') }}</option>
+      <option value="neon-magenta" {% if touchdisplay.theme == 'neon-magenta' %}selected{% endif %}>{{ _('display.theme_neon_magenta') }}</option>
+      <option value="neon-cyan" {% if touchdisplay.theme == 'neon-cyan' %}selected{% endif %}>{{ _('display.theme_neon_cyan') }}</option>
+      <option value="aqua-light" {% if touchdisplay.theme == 'aqua-light' %}selected{% endif %}>{{ _('display.theme_aqua_light') }}</option>
+      <option value="lime-light" {% if touchdisplay.theme == 'lime-light' %}selected{% endif %}>{{ _('display.theme_lime_light') }}</option>
+      <option value="amber-dark" {% if touchdisplay.theme == 'amber-dark' %}selected{% endif %}>{{ _('display.theme_amber_dark') }}</option>
+      <option value="orange-light" {% if touchdisplay.theme == 'orange-light' %}selected{% endif %}>{{ _('display.theme_orange_light') }}</option>
+    </select>
+    <label for="td_start_view">{{ _('display.start_view') }}</label>
+    <select id="td_start_view" name="td_start_view">
+      <option value="relays" selected>{{ _('display.view_relays') }}</option>
+    </select>
+  </div>
+
+  <div class="actions">
+    <button class="btn" type="submit">{{ _('common.save') }}</button>
+  </div>
+</form>
+
+<script>
+(function () {
+  function csrf() {
+    var el = document.querySelector('input[name="csrf"]');
+    return el ? el.value : '';
+  }
+  function post(url, body) {
+    return fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf(), 'X-Requested-With': 'XMLHttpRequest' },
+      body: JSON.stringify(Object.assign({ csrf: csrf() }, body || {}))
+    }).then(function (r) { return r.json(); });
+  }
+  var tone = document.getElementById('btn-test-tone');
+  if (tone) tone.addEventListener('click', function () {
+    post('{{ url_for("api_display_test_tone") }}', {}).then(function (j) {
+      if (!j.ok) alert(j.error || 'Fehler');
+    });
+  });
+  function ctl(action) {
+    var rid = (document.getElementById('live-relay') || {}).value || '';
+    post('{{ url_for("api_display_audio_control") }}', { action: action, relay_id: rid }).then(function (j) {
+      if (!j.ok) alert(j.error || 'Fehler');
+    });
+  }
+  var p = document.getElementById('btn-audio-play');
+  if (p) p.addEventListener('click', function () { ctl('play'); });
+  var s = document.getElementById('btn-audio-stop');
+  if (s) s.addEventListener('click', function () { ctl('stop'); });
+  var m = document.getElementById('btn-audio-mute');
+  if (m) m.addEventListener('click', function () { ctl('mute'); });
+})();
+</script>
+{% endblock %}

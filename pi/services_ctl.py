@@ -27,6 +27,7 @@ SERVICES: dict[str, str] = {
     "multi-rx": f"{SERVICE_PREFIX}-multi-rx",
     "upload": f"{SERVICE_PREFIX}-upload",
     "web": f"{SERVICE_PREFIX}-web",
+    "display": f"{SERVICE_PREFIX}-display",
 }
 
 ACTIONS = frozenset({"start", "stop", "restart", "enable", "disable"})
@@ -36,6 +37,7 @@ SERVICE_LABELS = {
     "multi-rx": "Empfang (multi_rx)",
     "upload": "Upload",
     "web": "Config-Web",
+    "display": "Display / Lokal-Audio",
 }
 
 

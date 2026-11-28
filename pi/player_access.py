@@ -83,12 +83,14 @@ def write_player_auth_php(
     site.mkdir(parents=True, exist_ok=True)
     active = bool(enabled) and bool((password_hash or "").strip())
     path = site / "player-auth.php"
+    # Wichtig: einfache Quotes – in "…" würde PHP $… im Hash als Variable lesen
+    h = str(password_hash or "").replace("\\", "\\\\").replace("'", "\\'")
     path.write_text(
         "<?php\n"
         "// Auto-generiert – nicht öffentlich abrufen (HTTP gesperrt)\n"
         "declare(strict_types=1);\n"
         f"define('WEBSDR_PLAYER_AUTH_ENABLED', {'true' if active else 'false'});\n"
-        f"define('WEBSDR_PLAYER_PASSWORD_HASH', {json.dumps(str(password_hash or ''))});\n",
+        f"define('WEBSDR_PLAYER_PASSWORD_HASH', '{h}');\n",
         encoding="utf-8",
     )
     return path
@@ -144,9 +146,31 @@ def update_htaccess_auth_files(*, enabled: bool) -> Path:
     return path
 
 
+def _ensure_auth_php_scripts(site: Path) -> None:
+    """login.php / media.php aus dem Paket nach site/ kopieren (falls neuer)."""
+    import shutil
+
+    pkg = Path(__file__).resolve().parent.parent / "site"
+    for name in ("login.php", "media.php"):
+        src = pkg / name
+        dest = site / name
+        if not src.is_file():
+            continue
+        try:
+            same = dest.is_file() and src.resolve() == dest.resolve()
+        except OSError:
+            same = False
+        if same:
+            continue
+        try:
+            shutil.copy2(src, dest)
+        except OSError:
+            pass
+
+
 def apply_access_protection_to_site(player: dict[str, Any]) -> bool:
     """
-    player-auth.php + Deny-.htaccess unter rec/ und data/.
+    player-auth.php + Deny-.htaccess unter rec/ und data/ + login/media.php.
     Rückgabe: True wenn Schutz aktiv.
     """
     active = access_protection_active(player)
@@ -155,6 +179,7 @@ def apply_access_protection_to_site(player: dict[str, Any]) -> bool:
         password_hash=str(player.get("access_password_hash") or ""),
     )
     site = site_dir()
+    _ensure_auth_php_scripts(site)
     write_deny_htaccess(site / "rec", enabled=active)
     write_deny_htaccess(site / "data", enabled=active)
     try:

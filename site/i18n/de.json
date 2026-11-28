@@ -210,6 +210,7 @@
   "player.has_recordings": "Aufnahmen vorhanden",
   "player.mp3_fail": "MP3 konnte nicht geladen werden",
   "player.no_more": "Keine weitere Aufnahme",
+  "player.awaiting_next": "Warte auf nächste Aufnahme …",
   "player.click_timeline": "Zum Abspielen einmal in die Zeitleiste klicken",
   "player.sound_on": "Ton",
   "player.sound_off": "Stumm",

@@ -1,0 +1,3 @@
+# WebSDR Touchdisplay: Zugriff auf SPI/I2C für Gruppen spi/i2c (Fallback; Raspberry Pi OS bringt eigene Regeln)
+SUBSYSTEM=="spidev", GROUP="spi", MODE="0660"
+SUBSYSTEM=="i2c-dev", GROUP="i2c", MODE="0660"

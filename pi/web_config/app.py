@@ -19,6 +19,7 @@ import shutil
 import subprocess
 import sys
 import threading
+import time
 import urllib.error
 import urllib.request
 from copy import deepcopy
@@ -60,6 +61,12 @@ from auth_store import (  # noqa: E402
     verify_login,
 )
 from config_loader import DEFAULT_INPUT_SHIFT_HZ, load_config, save_config  # noqa: E402
+from touchdisplay.display_config import (  # noqa: E402
+    get_local_audio_cfg,
+    get_touchdisplay_cfg,
+    panel_wanted,
+)
+from local_audio.audio_devices import list_output_devices, resolve_device  # noqa: E402
 from ftp_creds import (  # noqa: E402
     load_cred,
     merge_from_form,
@@ -68,6 +75,7 @@ from ftp_creds import (  # noqa: E402
     test_connection,
 )
 from sdr_device import (  # noqa: E402
+    STAGE_GAIN_DRIVERS,
     hardware_freq_hz,
     list_rtl_devices,
     list_sdr_devices,
@@ -543,9 +551,9 @@ SDR_DRIVER_PRESETS: dict[str, dict] = {
         **_SDR_COMMON_AUTO,
         "ppm": 0,
         "gain_db": 0,
-        "lna_gain": 24,
-        "vga_gain": 20,
-        "amp_enable": False,
+        "lna_gain": 40,
+        "vga_gain": 28,
+        "amp_enable": True,
         "block_ms": 50,
     },
     "airspy": {
@@ -792,9 +800,28 @@ def sdr_settings():
         except ValueError:
             target["hardware_offset_hz"] = 0.0
         target["ppm"] = int(float(request.form.get("ppm") or 0))
-        target["gain_db"] = float(request.form.get("gain_db") or target.get("gain_db") or 40.2)
-        target["lna_gain"] = int(float(request.form.get("lna_gain") or target.get("lna_gain") or 24))
-        target["vga_gain"] = int(float(request.form.get("vga_gain") or target.get("vga_gain") or 20))
+        drv_now = normalize_driver(str(target.get("driver") or "rtl-sdr"))
+        preset = SDR_DRIVER_PRESETS.get(drv_now) or SDR_DRIVER_PRESETS["rtl-sdr"]
+        # HackRF/Airspy: gain_db bleibt 0 (Stufen LNA/VGA/AMP); RTL nutzt gain_db
+        try:
+            raw_gain = request.form.get("gain_db")
+            if raw_gain is not None and str(raw_gain).strip() != "":
+                target["gain_db"] = float(raw_gain)
+            elif target.get("gain_db") is not None:
+                target["gain_db"] = float(target.get("gain_db"))
+            else:
+                target["gain_db"] = float(preset.get("gain_db", 0))
+        except (TypeError, ValueError):
+            target["gain_db"] = float(preset.get("gain_db", 0))
+        if drv_now in STAGE_GAIN_DRIVERS:
+            # RTL-Restwerte (z. B. 40.2) nicht als Overall-Gain mitschleppen
+            target["gain_db"] = 0.0
+        target["lna_gain"] = int(
+            float(request.form.get("lna_gain") or target.get("lna_gain") or preset.get("lna_gain") or 24)
+        )
+        target["vga_gain"] = int(
+            float(request.form.get("vga_gain") or target.get("vga_gain") or preset.get("vga_gain") or 20)
+        )
         target["amp_enable"] = "amp_enable" in request.form
         rate = (request.form.get("sample_rate_hz") or "auto").strip().lower()
         target["sample_rate_hz"] = "auto" if rate == "auto" else int(float(rate))
@@ -1968,10 +1995,20 @@ def _apply_player_form(raw: dict, cfg, note, log) -> dict:
     except Exception as exc:  # noqa: BLE001
         note(f"Index/station.json: {exc}", "warn")
     logos_changed = any(("aktualisiert" in n) or ("gelöscht" in n) for n in logo_notes)
+    # Kennwortschutz / Auth-Dateien: voller Site-Sync, damit FTP login.php/media.php/auth bekommt
+    auth_touch = bool(
+        "player_access_enabled" in request.form
+        or "player_access_clear" in request.form
+        or (request.form.get("player_access_password") or "").strip()
+        or (raw.get("player") or {}).get("access_password_enabled")
+    )
     try:
         from ftp_upload import queue_site_resync
 
-        queue_site_resync(full=logos_changed, reason="Webplayer-Branding/Embeds")
+        queue_site_resync(
+            full=bool(logos_changed or auth_touch),
+            reason="Webplayer-Branding/Embeds/Auth",
+        )
     except Exception:
         pass
     for n in logo_notes:
@@ -2040,6 +2077,239 @@ def webplayer_settings():
         player_colors=_player_colors_ui(player_now),
         embed_relays=_embed_relay_rows(cfg, player_now),
     )
+
+
+def _panel_http(method: str, path: str, body: Optional[dict] = None, timeout: float = 3.0) -> dict:
+    """Steuer-API des local_panel (127.0.0.1:8091)."""
+    import urllib.error
+    import urllib.request
+
+    url = f"http://127.0.0.1:8091{path}"
+    data = None
+    headers = {"Accept": "application/json"}
+    if method.upper() == "POST":
+        data = json.dumps(body or {}).encode("utf-8")
+        headers["Content-Type"] = "application/json"
+    req = urllib.request.Request(url, data=data, headers=headers, method=method.upper())
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return json.loads(resp.read().decode("utf-8", errors="replace"))
+    except Exception as e:
+        reason = getattr(e, "reason", e)
+        refused = isinstance(reason, ConnectionRefusedError) or "Connection refused" in str(e)
+        if refused:
+            # Dienst läuft nicht (gestoppt/startet neu): keine rohe urlopen-Meldung ausgeben
+            return {
+                "ok": False,
+                "unreachable": True,
+                "error": i18n_t("display.panel_down", getattr(g, "locale", "de")),
+            }
+        return {"ok": False, "error": str(e)}
+
+
+def _panel_call(method: str, path: str, body: Optional[dict] = None) -> dict:
+    """Wie _panel_http, startet den Display-Dienst bei Bedarf und versucht es erneut."""
+    res = _panel_http(method, path, body)
+    if not res.get("unreachable"):
+        return res
+    raw = _cfg().raw
+    if not panel_wanted(raw):
+        return res
+    _sync_display_service(True)
+    for _ in range(12):  # bis ~6 s auf den Start warten
+        time.sleep(0.5)
+        r2 = _panel_http(method, path, body)
+        if not r2.get("unreachable"):
+            return r2
+    return res
+
+
+def _sync_display_service(wanted: bool) -> tuple[bool, str]:
+    if wanted:
+        service_control("display", "enable")
+        return service_control("display", "restart")
+    ok, msg = service_control("display", "stop")
+    service_control("display", "disable")
+    return ok, msg
+
+
+def _wait_panel_ready(timeout: float = 8.0) -> bool:
+    """Wartet nach Dienststart auf Port 8091; Startzeit des LCD ist kein Fehler."""
+    deadline = time.monotonic() + max(0.5, timeout)
+    while time.monotonic() < deadline:
+        status = _panel_http("GET", "/status", timeout=0.8)
+        if status.get("ok"):
+            return True
+        time.sleep(0.25)
+    return False
+
+
+def _apply_display_form(raw: dict, form) -> None:
+    la = get_local_audio_cfg(raw)
+    td = get_touchdisplay_cfg(raw)
+    la["enabled"] = form.get("la_enabled") in ("1", "on", "true", "yes")
+    la["device"] = str(form.get("la_device") or "").strip()
+    try:
+        la["volume"] = max(0, min(100, int(form.get("la_volume", la["volume"]))))
+    except (TypeError, ValueError):
+        pass
+    la["autostart_playback"] = form.get("la_autostart") in ("1", "on", "true", "yes")
+    la["default_relay"] = str(form.get("la_default_relay") or "").strip()
+    try:
+        la["latency_ms"] = int(form.get("la_latency", la["latency_ms"]))
+    except (TypeError, ValueError):
+        pass
+    td["enabled"] = form.get("td_enabled") in ("1", "on", "true", "yes")
+    td["controller"] = str(form.get("td_controller") or "st7796").strip() or "st7796"
+    td["touch_controller"] = str(form.get("td_touch_controller") or "ft6336u").strip() or "ft6336u"
+    for key, form_key in (
+        ("width", "td_width"),
+        ("height", "td_height"),
+        ("spi_speed_hz", "td_spi_speed"),
+        ("rotation", "td_rotation"),
+        ("brightness", "td_brightness"),
+        ("auto_off_seconds", "td_auto_off_s"),
+    ):
+        try:
+            td[key] = int(form.get(form_key, td[key]))
+        except (TypeError, ValueError):
+            pass
+    td["led_active_low"] = form.get("td_led_active_low") in ("1", "on", "true", "yes")
+    td["invert"] = form.get("td_invert") in ("1", "on", "true", "yes")
+    td["auto_off_enabled"] = form.get("td_auto_off") in ("1", "on", "true", "yes")
+    td["wake_on_touch"] = form.get("td_wake") in ("1", "on", "true", "yes")
+    theme = str(form.get("td_theme") or "dark").strip().lower()
+    td["theme"] = theme
+    td["start_view"] = "relays"
+    # Normalisieren über Defaults
+    raw["local_audio"] = get_local_audio_cfg({"local_audio": la})
+    raw["touchdisplay"] = get_touchdisplay_cfg({"touchdisplay": td})
+
+
+def _display_page_context(cfg) -> dict:
+    raw = cfg.raw
+    la = get_local_audio_cfg(raw)
+    td = get_touchdisplay_cfg(raw)
+    devices = [d.as_dict() for d in list_output_devices()]
+    resolved = resolve_device(str(la.get("device") or ""))
+    panel = _panel_http("GET", "/status")
+    hw = panel.get("hardware") if isinstance(panel.get("hardware"), dict) else {
+        "spi": Path("/dev/spidev0.0").exists() or Path("/dev/spidev0.1").exists(),
+        "i2c": Path("/dev/i2c-1").exists(),
+        "i2c_addr_0x38": False,
+    }
+    audio_rt = ((panel.get("local_audio") or {}).get("runtime") if isinstance(panel.get("local_audio"), dict) else {}) or {}
+    disp_rt = ((panel.get("touchdisplay") or {}).get("runtime") if isinstance(panel.get("touchdisplay"), dict) else {}) or {}
+    statuses = {s.get("key"): s for s in all_statuses() if isinstance(s, dict)}
+    svc = statuses.get("display") or {}
+    active_state = str(svc.get("active") or "").lower()
+    active = active_state in ("active", "activating")
+    label = "aktiv" if active else "inaktiv"
+    loc = getattr(g, "locale", "de")
+    if disp_rt.get("ok") and disp_rt.get("standby"):
+        disp_label = i18n_t("display.state_standby", loc)
+    elif disp_rt.get("ok"):
+        disp_label = i18n_t("display.state_active", loc)
+    else:
+        disp_label = i18n_t("display.state_off", loc)
+    audio_label = "—"
+    if resolved:
+        audio_label = resolved.name
+    elif la.get("device"):
+        audio_label = str(la.get("device"))
+    elif devices:
+        audio_label = devices[0]["name"]
+    err = ""
+    # Beim Start benötigt LCD + Touch typischerweise 2–4 s. "Connection refused"
+    # ist in diesem Übergang kein Displayfehler und soll nicht rot angezeigt werden.
+    if not panel.get("unreachable") and isinstance(panel.get("error"), str):
+        err = panel["error"]
+    err = err or str(audio_rt.get("error") or "") or str(disp_rt.get("error") or "")
+    relays = [{"id": r.id, "name": r.name} for r in cfg.relays]
+    return {
+        "local_audio": la,
+        "touchdisplay": td,
+        "audio_devices": devices,
+        "device_missing": bool(la.get("device")) and resolved is None,
+        "hw": hw,
+        "audio_runtime": audio_rt,
+        "disp_runtime": disp_rt,
+        "disp_state_label": disp_label,
+        "audio_device_label": audio_label,
+        "panel_error": err or None,
+        "panel_svc": {"active": active, "label": label},
+        "relays": relays,
+    }
+
+
+@app.route("/display", methods=["GET", "POST"])
+@login_required
+def display_settings():
+    log = get_logger("WEB")
+    if request.method == "POST":
+        if not check_csrf(session, request.form.get("csrf")):
+            _flash("flash.csrf", "err")
+            return redirect(url_for("display_settings"))
+        cfg = _cfg()
+        raw = deepcopy(cfg.raw)
+        _apply_display_form(raw, request.form)
+        cfg.raw = raw
+        save_config(cfg, CONFIG_PATH)
+        wanted = panel_wanted(raw)
+        ok, msg = _sync_display_service(wanted)
+        if wanted:
+            # Restart lädt die neue Config bereits. Auf die API warten, damit der
+            # anschließende Redirect nicht kurzzeitig "Dienst nicht erreichbar" zeigt.
+            ready = _wait_panel_ready()
+            flash(i18n_t("display.saved", getattr(g, "locale", "de")), "ok")
+            if ok and ready:
+                flash(i18n_t("display.svc_started", getattr(g, "locale", "de")), "ok")
+            elif ok:
+                # systemd läuft/startet noch; kein Konfigurationsfehler
+                flash(i18n_t("display.svc_starting", getattr(g, "locale", "de")), "ok")
+            else:
+                flash(msg, "warn")
+        else:
+            flash(i18n_t("display.saved", getattr(g, "locale", "de")), "ok")
+            flash(i18n_t("display.svc_stopped", getattr(g, "locale", "de")), "ok")
+        log.info("Display/Audio gespeichert (wanted=%s)", wanted)
+        return redirect(url_for("display_settings"))
+
+    cfg = _cfg()
+    ctx = _display_page_context(cfg)
+    return render_template("display_settings.html", **ctx)
+
+
+@app.route("/api/display/status")
+@login_required
+def api_display_status():
+    return jsonify(_panel_http("GET", "/status"))
+
+
+@app.route("/api/display/test-tone", methods=["POST"])
+@login_required
+def api_display_test_tone():
+    body = request.get_json(silent=True) or {}
+    token = body.get("csrf") or request.headers.get("X-CSRF-Token") or request.form.get("csrf")
+    if not check_csrf(session, token):
+        return jsonify({"ok": False, "error": "csrf"}), 403
+    # Dienst ggf. nur für Testton anstoßen wenn Audio enabled
+    cfg = _cfg()
+    la = get_local_audio_cfg(cfg.raw)
+    if not la.get("enabled") and not get_touchdisplay_cfg(cfg.raw).get("enabled"):
+        # Temporär: Testton braucht laufenden Panel-Prozess mit Gerät
+        return jsonify({"ok": False, "error": "Audio/Display nicht aktiviert"}), 400
+    return jsonify(_panel_call("POST", "/test-tone", {"seconds": float(body.get("seconds", 1.5))}))
+
+
+@app.route("/api/display/audio-control", methods=["POST"])
+@login_required
+def api_display_audio_control():
+    body = request.get_json(silent=True) or {}
+    token = body.get("csrf") or request.headers.get("X-CSRF-Token") or request.form.get("csrf")
+    if not check_csrf(session, token):
+        return jsonify({"ok": False, "error": "csrf"}), 403
+    return jsonify(_panel_call("POST", "/control", body))
 
 
 @app.route("/storage", methods=["GET", "POST"])

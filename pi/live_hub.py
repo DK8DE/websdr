@@ -89,6 +89,7 @@ class LiveHub:
                 "name": name,
                 "frequency_hz": frequency_hz,
                 "open": False,
+                "recording": False,
                 "level": 0.0,
                 "threshold": 0.0,
                 "idle_level": 0.0,
@@ -110,13 +111,15 @@ class LiveHub:
         level: float,
         threshold: float,
         idle_level: float,
+        recording: bool = False,
     ) -> None:
-        """Audio + Squelch-Status für einen Kanal veröffentlichen."""
+        """Audio + Squelch-/Aufnahme-Status für einen Kanal veröffentlichen."""
         with self._lock:
             st = self._status.get(relay_id)
             if st is None:
                 return
             st["open"] = bool(open_)
+            st["recording"] = bool(recording)
             st["level"] = float(level)
             st["threshold"] = float(threshold)
             st["idle_level"] = float(idle_level)

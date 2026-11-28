@@ -210,6 +210,7 @@
   "player.has_recordings": "Recordings available",
   "player.mp3_fail": "Could not load MP3",
   "player.no_more": "No further recording",
+  "player.awaiting_next": "Waiting for next recording …",
   "player.click_timeline": "Click the timeline once to play",
   "player.sound_on": "Audio",
   "player.sound_off": "Muted",

@@ -19,20 +19,57 @@ function t(k, p) {
   return (window.WebsdrI18n && WebsdrI18n.t) ? WebsdrI18n.t(k, p) : k;
 }
 
+/** Lokaler Pi-Player (/player/) – nie Online-Kennwort / media.php. */
+function isLocalPlayer() {
+  return !!(typeof window !== "undefined" && window.WEBSDR_LOCAL_PLAYER);
+}
+
 function accessProtected() {
+  if (isLocalPlayer()) return false;
   return !!(brandOpt().access_password_enabled);
 }
 
-/** data/… und rec/… bei Schutz über media.php?f=… */
+/** Auth-Token nur im Speicher (kein Cookie, keine Consent-Pflicht). */
+var _playerAuthToken = "";
+try {
+  if (!isLocalPlayer()) {
+    _playerAuthToken = sessionStorage.getItem("websdr.player_auth") || "";
+  }
+} catch (_) {
+  _playerAuthToken = "";
+}
+
+function setPlayerAuthToken(tok) {
+  _playerAuthToken = tok || "";
+  try {
+    if (_playerAuthToken) sessionStorage.setItem("websdr.player_auth", _playerAuthToken);
+    else sessionStorage.removeItem("websdr.player_auth");
+  } catch (_) { /* ignore – Token bleibt im RAM */ }
+}
+
+/** data/… und rec/… bei Schutz über media.php?f=…&auth=… */
 function mediaUrl(path) {
   if (!path || !accessProtected()) return path;
   const p = String(path).replace(/^\.\//, "").replace(/^\/+/, "");
-  if (p.indexOf("media.php") === 0) return p;
-  return "media.php?f=" + encodeURIComponent(p);
+  if (p.indexOf("media.php") === 0) {
+    if (_playerAuthToken && p.indexOf("auth=") < 0) {
+      return p + (p.indexOf("?") >= 0 ? "&" : "?") + "auth=" + encodeURIComponent(_playerAuthToken);
+    }
+    return p;
+  }
+  let u = "media.php?f=" + encodeURIComponent(p);
+  if (_playerAuthToken) u += "&auth=" + encodeURIComponent(_playerAuthToken);
+  return u;
 }
 
 function fetchOpts(extra) {
-  return Object.assign({ credentials: "same-origin" }, extra || {});
+  const o = Object.assign({ credentials: "same-origin" }, extra || {});
+  if (accessProtected() && _playerAuthToken) {
+    o.headers = Object.assign({}, o.headers || {}, {
+      Authorization: "Bearer " + _playerAuthToken,
+    });
+  }
+  return o;
 }
 
 // Anzeige-Zeitzone (Dateien/Metas bleiben UTC). Lokal: window.WEBSDR_TZ vom Pi.
@@ -161,7 +198,16 @@ function fetchJson(url, { bust = false } = {}) {
 async function authStatus() {
   if (!accessProtected()) return { ok: true, enabled: false, authed: true };
   try {
-    const r = await fetch("login.php?action=status", fetchOpts({ cache: "no-store" }));
+    const body = _playerAuthToken ? JSON.stringify({ token: _playerAuthToken }) : undefined;
+    const r = await fetch(
+      "login.php?action=status" + (_playerAuthToken ? "&auth=" + encodeURIComponent(_playerAuthToken) : ""),
+      fetchOpts({
+        method: body ? "POST" : "GET",
+        headers: body ? { "Content-Type": "application/json" } : undefined,
+        body,
+        cache: "no-store",
+      })
+    );
     const j = await r.json();
     return j && j.ok ? j : { ok: false, enabled: true, authed: false };
   } catch (_) {
@@ -179,6 +225,7 @@ function ensureLogoutButton() {
   btn.setAttribute("data-player-logout", "1");
   btn.textContent = t("player.logout");
   btn.addEventListener("click", async () => {
+    setPlayerAuthToken("");
     try {
       await fetch("login.php?action=logout", fetchOpts({ method: "POST", cache: "no-store" }));
     } catch (_) { /* ignore */ }
@@ -224,6 +271,7 @@ function showLoginOverlay() {
           input.select();
           return;
         }
+        if (j.token) setPlayerAuthToken(j.token);
         overlay.remove();
         resolve(true);
       } catch (_) {
@@ -270,6 +318,7 @@ class RelayPlayer {
 
     this.current = null;          // gerade gespielte/ausgewählte Aufnahme
     this.playing = false;         // Wunsch des Benutzers (Play gedrückt)
+    this.awaitingNext = false;    // Play an, aber keine weitere Aufnahme – warte auf neue
     this.group = null;            // gekoppelte Ausgabe/Eingabe (PlayerGroup)
     this.clock = null;            // stilles Weiterlaufen, solange nur der Partner eine Aufnahme hat
     this.scrubbing = false;       // Zeitleiste wird gerade bewegt
@@ -387,8 +436,19 @@ class RelayPlayer {
     const from = hourOf(this.t - this.span / 2) - HOUR;
     const to = hourOf(this.t + this.span / 2) + HOUR;
     for (let hs = from; hs <= to; hs += HOUR) want.add(hs);
+    // Am Live-Ende: aktuelle Stunde immer mitprüfen (neue Aufnahme nach Stopp-Punkt)
+    if (this.playing && this.awaitingNext) {
+      want.add(hourOf(this.t));
+      want.add(hourOf(this.t) + HOUR);
+    }
     await Promise.all([...want].map(hs => this.getHour(hs, true)));
     this.dirty = true;
+    // Play bleibt an: sobald eine neuere Aufnahme da ist, sofort starten
+    if (this.playing && this.awaitingNext) {
+      if (!this.group || this.group.active === this) {
+        await this.continueAt(this.t);
+      }
+    }
   }
 
   async loadIndex() {
@@ -687,6 +747,7 @@ class RelayPlayer {
       clearTimeout(p.gapHoldTimer);
       p.gapHoldTimer = null;
       p.playing = false;
+      p.awaitingNext = false;
       p.scrubbing = false;
       p.drag = null;
       p.clock = null;
@@ -700,6 +761,7 @@ class RelayPlayer {
 
   pause() {
     this.playing = false;
+    this.awaitingNext = false;
     clearTimeout(this.gapHoldTimer);
     this.gapHoldTimer = null;
     this.clock = null;
@@ -711,6 +773,7 @@ class RelayPlayer {
   async play() {
     this.silenceOthers();
     this.playing = true;
+    this.awaitingNext = false;
     this.updateUi();
     await this.continueAt(this.t);
   }
@@ -740,12 +803,19 @@ class RelayPlayer {
     if (!this.playing) return;
     const n = nexts.filter(Boolean).sort((a, b) => a.start - b.start)[0];
     if (!n) {
-      this.playing = false;
+      // Kein Stop: Play-Wunsch behalten und auf neue Aufnahme warten (refreshLive)
+      this.awaitingNext = true;
+      this.current = null;
+      this.clock = null;
+      this.audio.pause();
+      try { this.audio.removeAttribute("src"); this.audio.load(); } catch (_) {}
+      delete this.audio.dataset.id;
       this.t = t;
-      this.setInfo(t("player.no_more"));
+      this.setInfo(t("player.awaiting_next"));
       this.updateUi();
       return;
     }
+    this.awaitingNext = false;
     return this.continueAt(n.start);
   }
 
@@ -776,6 +846,7 @@ class RelayPlayer {
   startRec(rec, offsetS) {
     const a = this.audio;
     this.clock = null;
+    this.awaitingNext = false;
     this.current = rec;
     this.internalAudio = true;
     if (a.dataset.id !== rec.id) {

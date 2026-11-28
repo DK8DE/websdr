@@ -8,6 +8,7 @@ function t(k, p) {
 }
 
 function accessProtected() {
+  if (typeof window !== "undefined" && window.WEBSDR_LOCAL_PLAYER) return false;
   const b = (typeof window !== "undefined" && window.WEBSDR_BRANDING) || {};
   return !!b.access_password_enabled;
 }
@@ -15,8 +16,15 @@ function accessProtected() {
 function mediaUrl(path) {
   if (!path || !accessProtected()) return path;
   const p = String(path).replace(/^\.\//, "").replace(/^\/+/, "");
-  if (p.indexOf("media.php") === 0) return p;
-  return "media.php?f=" + encodeURIComponent(p);
+  let tok = "";
+  try { tok = sessionStorage.getItem("websdr.player_auth") || ""; } catch (_) {}
+  if (p.indexOf("media.php") === 0) {
+    if (tok && p.indexOf("auth=") < 0) return p + (p.indexOf("?") >= 0 ? "&" : "?") + "auth=" + encodeURIComponent(tok);
+    return p;
+  }
+  let u = "media.php?f=" + encodeURIComponent(p);
+  if (tok) u += "&auth=" + encodeURIComponent(tok);
+  return u;
 }
 
 const TZ = (typeof window !== "undefined" && window.WEBSDR_TZ) || "Europe/Berlin";

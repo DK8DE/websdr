@@ -91,6 +91,42 @@
     "access_password_hash": ""
   },
 
+  "local_audio": {
+    "enabled": false,
+    "device": "",
+    "volume": 50,
+    "autostart_playback": false,
+    "default_relay": "",
+    "latency_ms": 100
+  },
+
+  "touchdisplay": {
+    "enabled": false,
+    "controller": "st7796",
+    "touch_controller": "ft6336u",
+    "width": 480,
+    "height": 320,
+    "spi_speed_hz": 40000000,
+    "rotation": 90,
+    "brightness": 80,
+    "led_active_low": false,
+    "invert": true,
+    "auto_off_enabled": true,
+    "auto_off_seconds": 300,
+    "wake_on_touch": true,
+    "theme": "dark",
+    "start_view": "relays",
+    "dc_pin": 25,
+    "rst_pin": 24,
+    "led_pin": 18,
+    "touch_int_pin": 17,
+    "touch_rst_pin": 27,
+    "i2c_bus": 1,
+    "i2c_addr": 56,
+    "spi_bus": 0,
+    "spi_cs": 0
+  },
+
   "defaults": {
     "squelch": {
       "open_ratio": 0.92,

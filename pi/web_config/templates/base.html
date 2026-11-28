@@ -56,6 +56,7 @@
         <a href="{{ url_for('relays') }}" class="{% if request.endpoint in ('relays','relay_edit','relay_new') %}active{% endif %}">{{ _('nav.relays') }}</a>
         <a href="{{ url_for('ftp_settings') }}" class="{% if request.endpoint == 'ftp_settings' %}active{% endif %}">{{ _('nav.storage') }}</a>
         <a href="{{ url_for('webplayer_settings') }}" class="{% if request.endpoint == 'webplayer_settings' %}active{% endif %}">{{ _('nav.webplayer') }}</a>
+        <a href="{{ url_for('display_settings') }}" class="{% if request.endpoint == 'display_settings' %}active{% endif %}">{{ _('nav.display') }}</a>
         <a href="{{ url_for('services_page') }}" class="{% if request.endpoint == 'services_page' %}active{% endif %}">{{ _('nav.services') }}</a>
         <a href="{{ url_for('network_page') }}" class="{% if request.endpoint == 'network_page' %}active{% endif %}">{{ _('nav.network') }}</a>
         <a href="{{ url_for('time_page') }}" class="{% if request.endpoint == 'time_page' %}active{% endif %}">{{ _('nav.time') }}</a>
