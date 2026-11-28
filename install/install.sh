@@ -103,7 +103,17 @@ if [[ -f "$WEBSDR_HOME/venv/pyvenv.cfg" ]]; then
   chown "${REAL_USER}:${REAL_USER}" "$WEBSDR_HOME/venv/pyvenv.cfg"
 fi
 sudo -u "$REAL_USER" "$WEBSDR_HOME/venv/bin/pip" install --upgrade pip
-sudo -u "$REAL_USER" "$WEBSDR_HOME/venv/bin/pip" install -r "$WEBSDR_HOME/requirements.txt"
+# Empfang braucht u. a. numpy+scipy (Filter/FFT); ohne scipy startet multi_rx nicht
+if ! sudo -u "$REAL_USER" "$WEBSDR_HOME/venv/bin/pip" install -r "$WEBSDR_HOME/requirements.txt"; then
+  echo "Fehler: pip install -r requirements.txt fehlgeschlagen."
+  exit 1
+fi
+if ! sudo -u "$REAL_USER" "$WEBSDR_HOME/venv/bin/python" -c \
+  "import flask, numpy, scipy, waitress; from rtlsdr import RtlSdr"; then
+  echo "Fehler: Pflicht-Module fehlen im venv (flask/numpy/scipy/waitress/pyrtlsdr)."
+  exit 1
+fi
+echo "Python-Abhängigkeiten OK (flask, numpy, scipy, waitress, pyrtlsdr)."
 
 # Web-Secret + GitHub-Repo für Update-Check
 ENV_FILE="/etc/websdr.env"
@@ -161,7 +171,9 @@ systemctl restart websdr-multi-rx.service || systemctl start websdr-multi-rx.ser
 echo "[8/8] Kurzcheck …"
 IP="$(hostname -I 2>/dev/null | awk '{print $1}')"
 IP="${IP:-<IP-des-Pi>}"
-sudo -u "$REAL_USER" "$WEBSDR_HOME/venv/bin/python" -c "import flask, numpy; print('Python-Module OK')" || true
+# Pflicht-Imports nochmals (Empfang/UI)
+sudo -u "$REAL_USER" "$WEBSDR_HOME/venv/bin/python" -c \
+  "import flask, numpy, scipy, waitress; print('Python-Module OK (flask/numpy/scipy/waitress)')"
 # SDR-Erkennung (HackRF braucht Soapy aus System-Site; RTL nur wenn Stick steckt)
 sudo -u "$REAL_USER" "$WEBSDR_HOME/venv/bin/python" - "$WEBSDR_HOME/bin" <<'PY' || true
 import sys
@@ -188,7 +200,7 @@ echo "=========================================="
 echo " Installation fertig."
 echo " Config-UI:  http://${IP}:8088/   (HTTP, nicht HTTPS)"
 echo " Login:      Admin / Admin  (Passwort sofort ändern)"
-echo " Rufzeichen & Relais in der Web-UI eintragen."
+echo " Rufzeichen & Relais in der Web-UI eintragen (receivers/relays starten leer)."
 echo " Updates:    Tab „Update“ (GitHub ${GITHUB_REPO})."
 echo " HackRF/RTL: Gruppen plugdev + udev; bei HackRF Soapy über system-site-packages."
 echo "=========================================="

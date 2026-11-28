@@ -51,7 +51,15 @@ fi
 if [[ -f "$STAGING/requirements.txt" ]]; then
   install -m 644 "$STAGING/requirements.txt" "$APP_HOME/requirements.txt"
   if [[ -x "$APP_HOME/venv/bin/pip" ]]; then
-    sudo -u "$USER_NAME" "$APP_HOME/venv/bin/pip" install -r "$APP_HOME/requirements.txt" || true
+    if ! sudo -u "$USER_NAME" "$APP_HOME/venv/bin/pip" install -r "$APP_HOME/requirements.txt"; then
+      echo "WARNUNG: pip install -r requirements.txt fehlgeschlagen" >&2
+    fi
+    # Pflicht-Module für Empfang (scipy u. a.) – sonst startet multi_rx mit ImportError
+    if ! sudo -u "$USER_NAME" "$APP_HOME/venv/bin/python" -c \
+      "import flask, numpy, scipy, waitress"; then
+      echo "WARNUNG: Pflicht-Module unvollständig – versuche scipy nachzuziehen" >&2
+      sudo -u "$USER_NAME" "$APP_HOME/venv/bin/pip" install 'scipy>=1.7' 'numpy>=1.21' || true
+    fi
   fi
 fi
 
