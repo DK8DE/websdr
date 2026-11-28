@@ -119,6 +119,33 @@
     </label>
     <p class="muted">{{ _('storage.player_day_restore_help') }}</p>
     <p class="muted">{{ _('storage.player_day_restore_https') }}</p>
+
+    <h3 style="margin-top:1.2rem">{{ _('storage.player_access_h') }}</h3>
+    <p class="muted">{{ _('storage.player_access_help') }}</p>
+    <label class="row-check">
+      <input type="checkbox" name="player_access_enabled" value="1" {% if player.access_password_enabled %}checked{% endif %}>
+      {{ _('storage.player_access_enable') }}
+    </label>
+    {% if player.access_password_set %}
+    <p class="muted">{{ _('storage.player_access_set') }}</p>
+    {% endif %}
+    <div class="grid2">
+      <div>
+        <label for="player_access_password">{{ _('storage.player_access_password') }}</label>
+        <input id="player_access_password" name="player_access_password" type="password"
+               autocomplete="new-password" maxlength="128" placeholder="••••••••">
+      </div>
+      <div>
+        <label for="player_access_password2">{{ _('storage.player_access_password2') }}</label>
+        <input id="player_access_password2" name="player_access_password2" type="password"
+               autocomplete="new-password" maxlength="128" placeholder="••••••••">
+      </div>
+    </div>
+    <label class="row-check">
+      <input type="checkbox" name="player_access_clear" value="1">
+      {{ _('storage.player_access_clear') }}
+    </label>
+    <p class="muted">{{ _('storage.player_access_apache') }}</p>
     <label class="row-check">
       <input type="checkbox" name="player_bg_transparent" value="1" {% if player.bg_transparent %}checked{% endif %}>
       {{ _('storage.player_bg_transparent') }}

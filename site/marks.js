@@ -7,6 +7,18 @@ function t(k, p) {
   return (window.WebsdrI18n && WebsdrI18n.t) ? WebsdrI18n.t(k, p) : k;
 }
 
+function accessProtected() {
+  const b = (typeof window !== "undefined" && window.WEBSDR_BRANDING) || {};
+  return !!b.access_password_enabled;
+}
+
+function mediaUrl(path) {
+  if (!path || !accessProtected()) return path;
+  const p = String(path).replace(/^\.\//, "").replace(/^\/+/, "");
+  if (p.indexOf("media.php") === 0) return p;
+  return "media.php?f=" + encodeURIComponent(p);
+}
+
 const TZ = (typeof window !== "undefined" && window.WEBSDR_TZ) || "Europe/Berlin";
 (function applyMarksTitle() {
   function paint(call) {
@@ -21,8 +33,14 @@ const TZ = (typeof window !== "undefined" && window.WEBSDR_TZ) || "Europe/Berlin
     paint(window.WEBSDR_CALLSIGN);
     return;
   }
-  fetch("data/station.json", { cache: "no-store" })
-    .then((r) => (r.ok ? r.json() : null))
+  fetch(mediaUrl("data/station.json"), { cache: "no-store", credentials: "same-origin" })
+    .then((r) => {
+      if (r.status === 401) {
+        location.href = "index.html";
+        return null;
+      }
+      return r.ok ? r.json() : null;
+    })
     .then((d) => { if (d) paint(d.callsign || ""); })
     .catch(() => {});
 })();
@@ -278,7 +296,7 @@ els.body.addEventListener("click", e => {
     }
     stopPreview();
     previewId = id;
-    preview.src = m.mp3;
+    preview.src = mediaUrl(m.mp3);
     btn.classList.add("playing");
     btn.title = t("marks.stop");
     preview.play().catch(() => {
@@ -290,7 +308,7 @@ els.body.addEventListener("click", e => {
 
   if (btn.classList.contains("btn-one-dl")) {
     const a = document.createElement("a");
-    a.href = m.mp3;
+    a.href = mediaUrl(m.mp3);
     a.download = m.file || `${m.id}.mp3`;
     document.body.appendChild(a);
     a.click();
@@ -337,7 +355,7 @@ els.btnZip.addEventListener("click", async () => {
     setStatus(t("marks.zip_progress", { i: i + 1, n: ids.length }));
     els.zipLabel.textContent = t("marks.zip_progress", { i: i + 1, n: ids.length });
     try {
-      const res = await fetch(m.mp3, { cache: "force-cache" });
+      const res = await fetch(mediaUrl(m.mp3), { cache: "force-cache", credentials: "same-origin" });
       if (!res.ok) throw new Error(String(res.status));
       const buf = new Uint8Array(await res.arrayBuffer());
       const name = `${m.relay_id || "relay"}/${m.file || `${m.id}.mp3`}`;

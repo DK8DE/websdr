@@ -251,6 +251,76 @@ html.consent-open body { padding-bottom: 7.5rem; }
 #players { max-width: 1200px; margin: 0 auto; }
 .loading { color: var(--muted); }
 
+/* Online-Player Login */
+.player-login {
+  position: fixed;
+  inset: 0;
+  z-index: 9999;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1rem;
+  background: rgba(10, 14, 20, 0.72);
+}
+.player-login-card {
+  width: min(22rem, 100%);
+  background: var(--card);
+  color: var(--text);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 1.2rem 1.25rem 1.25rem;
+  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.35);
+}
+.player-login-card h2 {
+  margin: 0 0 0.45rem;
+  font-size: 1.15rem;
+}
+.player-login-body {
+  margin: 0 0 0.9rem;
+  color: var(--muted);
+  font-size: 0.92rem;
+  line-height: 1.4;
+}
+.player-login-label {
+  display: block;
+  font-size: 0.85rem;
+  margin-bottom: 0.25rem;
+}
+.player-login-card input[type="password"] {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 0.5rem 0.6rem;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--bg);
+  color: var(--text);
+  margin-bottom: 0.65rem;
+}
+.player-login-err {
+  color: #e07078;
+  font-size: 0.88rem;
+  margin: 0 0 0.55rem;
+}
+.player-login-go {
+  width: 100%;
+  border: 1px solid var(--play-border);
+  background: var(--play-bg);
+  color: #fff;
+  border-radius: 8px;
+  padding: 0.55rem 0.8rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+.player-logout {
+  border: 1px solid var(--line);
+  background: var(--ctl);
+  color: var(--text);
+  border-radius: 6px;
+  padding: 0.25rem 0.55rem;
+  font-size: 0.8rem;
+  cursor: pointer;
+}
+
 /* ---------- Player-Karte ---------- */
 
 .player {

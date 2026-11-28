@@ -48,8 +48,11 @@ Cmnd_Alias WEBSDR_HOSTNAME = \
 
 Cmnd_Alias WEBSDR_POWER = \
   /bin/systemctl poweroff, \
+  /bin/systemctl reboot, \
   /sbin/shutdown -h now, /usr/sbin/shutdown -h now, \
-  /sbin/poweroff, /usr/sbin/poweroff
+  /sbin/shutdown -r now, /usr/sbin/shutdown -r now, \
+  /sbin/poweroff, /usr/sbin/poweroff, \
+  /sbin/reboot, /usr/sbin/reboot
 
 Cmnd_Alias WEBSDR_UPDATE = \
   /bin/bash /home/__WEBSDR_USER__/websdr/bin/websdr_update_apply.sh

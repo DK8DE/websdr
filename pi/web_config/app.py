@@ -147,7 +147,7 @@ from storage_usb import (  # noqa: E402
     unmount_usb,
 )
 from player_routes import player_bp  # noqa: E402
-from power_ctl import schedule_poweroff  # noqa: E402
+from power_ctl import schedule_poweroff, schedule_reboot  # noqa: E402
 from ttl_cache import TtlCache  # noqa: E402
 from i18n_lib import (  # noqa: E402
     COOKIE_NAME as I18N_COOKIE,
@@ -1264,8 +1264,13 @@ def poweroff():
     if not check_csrf(session, request.form.get("csrf")):
         _flash("flash.csrf", "err")
         return redirect(url_for("dashboard"))
-    ok, msg = schedule_poweroff(delay_s=1.2)
-    get_logger("WEB").warning("Poweroff angefordert von %s: %s", session.get("user"), msg)
+    action = (request.form.get("power_action") or "poweroff").strip().lower()
+    if action == "reboot":
+        ok, msg = schedule_reboot(delay_s=1.2)
+        get_logger("WEB").warning("Reboot angefordert von %s: %s", session.get("user"), msg)
+    else:
+        ok, msg = schedule_poweroff(delay_s=1.2)
+        get_logger("WEB").warning("Poweroff angefordert von %s: %s", session.get("user"), msg)
     flash(msg, "ok" if ok else "err")
     return redirect(url_for("dashboard"))
 
@@ -1853,6 +1858,40 @@ def _apply_player_form(raw: dict, cfg, note, log) -> dict:
         pl["day_restore_token"] = str(
             (raw.get("player") or {}).get("day_restore_token") or pl.get("day_restore_token") or ""
         )
+    # Online-Player-Kennwort (Hash lokal; PHP auf dem Webspace)
+    from player_access import hash_player_password
+
+    prev_hash = str(
+        (raw.get("player") or {}).get("access_password_hash") or pl.get("access_password_hash") or ""
+    )
+    if "player_access_clear" in request.form:
+        pl["access_password_hash"] = ""
+        pl["access_password_enabled"] = False
+        note("Online-Player-Kennwort gelöscht – direkter Zugriff wieder offen.", "warn")
+    else:
+        pw = request.form.get("player_access_password") or ""
+        pw2 = request.form.get("player_access_password2") or ""
+        want_protect = "player_access_enabled" in request.form
+        if pw or pw2:
+            if pw != pw2:
+                note("Online-Player-Kennwort: Eingaben stimmen nicht überein.", "err")
+                pl["access_password_hash"] = prev_hash
+                pl["access_password_enabled"] = bool(prev_hash) and want_protect
+            elif len(pw) < 4:
+                note("Online-Player-Kennwort: mindestens 4 Zeichen.", "err")
+                pl["access_password_hash"] = prev_hash
+                pl["access_password_enabled"] = bool(prev_hash) and want_protect
+            else:
+                pl["access_password_hash"] = hash_player_password(pw)
+                pl["access_password_enabled"] = True
+                note("Online-Player-Kennwort gesetzt. PHP/.htaccess auf dem Webspace nötig.", "ok")
+        else:
+            pl["access_password_hash"] = prev_hash
+            if want_protect and not prev_hash:
+                note("Kennwortschutz an, aber kein Kennwort gesetzt – bitte vergeben.", "err")
+                pl["access_password_enabled"] = False
+            else:
+                pl["access_password_enabled"] = bool(want_protect and prev_hash)
     if "player_colors_reset" in request.form:
         pl["colors"] = {"dark": {}, "light": {}}
     else:

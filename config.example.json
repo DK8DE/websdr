@@ -86,7 +86,9 @@
     "enabled": true,
     "public_https_base": "",
     "https_timeout_s": 12,
-    "default_lang": "de"
+    "default_lang": "de",
+    "access_password_enabled": false,
+    "access_password_hash": ""
   },
 
   "defaults": {

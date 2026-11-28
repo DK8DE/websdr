@@ -244,6 +244,9 @@ def branding_from_player(player: dict[str, Any], raw: Optional[dict[str, Any]] =
         "day_restore_token": str(player.get("day_restore_token") or "")
         if bool(player.get("day_restore_enabled"))
         else "",
+        # Nur Flag für den Client – Hash nie in branding.json
+        "access_password_enabled": bool(player.get("access_password_enabled"))
+        and bool(str(player.get("access_password_hash") or "").strip()),
     }
 
 
@@ -371,7 +374,7 @@ def apply_logo_uploads(
 
 
 def apply_branding_to_site(player: dict[str, Any], raw: Optional[dict[str, Any]] = None) -> Path:
-    """Branding-JSON + theme-colors.css + frame-ancestors in .htaccess."""
+    """Branding-JSON + theme-colors.css + frame-ancestors + Player-Auth-Schutz."""
     path = write_branding_json(player, raw)
     try:
         write_theme_colors_css(player)
@@ -380,5 +383,11 @@ def apply_branding_to_site(player: dict[str, Any], raw: Optional[dict[str, Any]]
     try:
         update_htaccess_frame_ancestors(str(player.get("embed_ancestors") or "*"))
     except OSError:
+        pass
+    try:
+        from player_access import apply_access_protection_to_site
+
+        apply_access_protection_to_site(player)
+    except Exception:
         pass
     return path

@@ -1,22 +1,135 @@
 # WebSDR
 
-Relais-Aufzeichnung mit RTL-SDR und optional HackRF auf dem Raspberry Pi: Multi-Kanal-NFM, parallel mehrere Empfänger für verschiedene Bereiche, MP3, JSON-Index, USB/NAS/FTP, lokale Config-UI und öffentlicher Player.
+Relais-Aufzeichnung mit RTL-SDR, HackRF und weiteren SoapySDR-Geräten: Multi-Kanal-NFM, parallel mehrere Empfänger, MP3, JSON-Index, USB/NAS/FTP, lokale Config-UI und öffentlicher Player.
 
-## Schnellstart (Pi / Debian)
+Läuft **im Prinzip auf jedem Linux-PC mit Debian/Ubuntu** (apt), nicht nur auf dem Raspberry Pi. Empfohlen und getestet: **Raspberry Pi ab Modell 3B** mit Raspberry Pi OS.
+
+---
+
+## Voraussetzungen (Raspberry Pi)
+
+| | |
+|---|---|
+| Hardware | Raspberry Pi **3B oder neuer** (4 / 5 empfohlen), microSD (mind. 8 GB, besser 16 GB+), Netzteil, SDR-Stick (z. B. RTL-SDR) |
+| Betriebssystem | **Raspberry Pi OS (Legacy) Lite** (64-bit oder 32-bit), ohne Desktop |
+| Netzwerk | LAN und/oder WLAN, damit der Pi erreichbar ist |
+| PC zum Einrichten | Windows/macOS/Linux zum Schreiben der SD-Karte |
+
+Auf einem normalen Debian-/Ubuntu-PC entfallen die Schritte mit Image und Rufus – dort reicht ein aktuelles System mit `apt`, dann ab Abschnitt [Software installieren](#4-software-installieren).
+
+---
+
+## 1. Betriebssystem herunterladen
+
+1. Öffne die offizielle Download-Seite:  
+   [https://www.raspberrypi.com/software/operating-systems/](https://www.raspberrypi.com/software/operating-systems/)
+2. Wähle **Raspberry Pi OS (Legacy) Lite** (ohne Desktop – schlank und stabil für Dauerbetrieb).
+3. Lade das Image herunter (`.img.xz` / `.zip`).
+
+---
+
+## 2. Image auf die microSD schreiben
+
+1. Lade **Rufus** (Windows): [https://rufus.ie/de/](https://rufus.ie/de/)  
+   (Alternativen: Raspberry Pi Imager, balenaEtcher.)
+2. Stecke die microSD in den PC.
+3. Starte Rufus:
+   - **Gerät:** deine microSD wählen
+   - **Boot-Auswahl / Image:** die heruntergeladene Raspberry-Pi-OS-Datei auswählen
+4. Start → Image schreiben (alle Daten auf der Karte gehen verloren).
+5. Karte auswerfen und in den Raspberry Pi stecken.
+
+---
+
+## 3. Raspberry Pi einrichten (Netzwerk & Zugang)
+
+1. Pi einschalten (Netzteil + ggf. Ethernet).
+2. Beim **ersten Start** ggf. Benutzer anlegen (wie vom Image vorgegeben).
+3. Mit Monitor/Tastatur **oder** per SSH auf den Pi gehen.
+4. Netzwerk einrichten mit:
 
 ```bash
-wget https://github.com/DK8DE/websdr/releases/latest/download/websdr-VERSION.tar.gz
-tar xzf websdr-VERSION.tar.gz
-cd websdr-VERSION
+sudo raspi-config
+```
+
+Unter **System Options** bzw. **Network Options**:
+
+- **LAN (Ethernet):** oft reicht Stecken des Kabels; ggf. Hostname setzen.
+- **WLAN:** SSID und Passwort eintragen.
+
+IP-Adresse merken bzw. anzeigen:
+
+```bash
+hostname -I
+```
+
+Beispiel: `192.168.0.41` – diese Adresse brauchst du später im Browser.
+
+Optional: feste IP im Router (DHCP-Reservierung) oder in `raspi-config` / NetworkManager setzen, damit die Adresse stabil bleibt.
+
+---
+
+## 4. Software installieren
+
+Auf dem Pi (SSH oder Terminal), **aktuelle Release-Version** laden, entpacken und Installer starten:
+
+```bash
+# Neueste Versionsnummer von GitHub holen
+VER=$(curl -sL https://api.github.com/repos/DK8DE/websdr/releases/latest | grep -o '"tag_name": *"v[^"]*"' | head -1 | sed 's/.*"v//;s/"//')
+echo "Installiere WebSDR ${VER} …"
+
+# Paket herunterladen
+wget "https://github.com/DK8DE/websdr/releases/latest/download/websdr-${VER}.tar.gz"
+
+# Entpacken
+tar xzf "websdr-${VER}.tar.gz"
+cd "websdr-${VER}"
+
+# Installer ausführbar machen und starten
+chmod +x install/install.sh
 sudo ./install/install.sh
 ```
 
-Danach im Browser: `http://<IP-des-Pi>:8088/`  
-Login zunächst **Admin** / **Admin** – Passwort sofort ändern.  
-Rufzeichen und Relais unter **Konto** bzw. **Relais** eintragen.
+Manuell (Version auf der [Releases-Seite](https://github.com/DK8DE/websdr/releases) nachschauen):
 
-Der Installer setzt u. a. apt-Pakete, RTL-Blacklist, udev, Gruppen, journald-Limit, venv, systemd-Dienste, sudoers und legt bei Bedarf `ftp.json`/`nas.json` aus den Examples an.  
-Update-Repo: `WEBSDR_GITHUB_REPO` in `/etc/websdr.env` (Default `DK8DE/websdr`).
+```bash
+wget https://github.com/DK8DE/websdr/releases/latest/download/websdr-1.2.7.tar.gz
+tar xzf websdr-1.2.7.tar.gz
+cd websdr-1.2.7
+chmod +x install/install.sh
+sudo ./install/install.sh
+```
+
+Der Installer richtet u. a. ein:
+
+- apt-Pakete (Python, RTL-SDR, HackRF/SoapySDR, …)
+- udev-Regeln und RTL-Kernel-Blacklist
+- Benutzergruppen, Mount-Punkte, journald-Limit
+- Python-venv unter `~/websdr/`
+- systemd-Dienste und sudoers
+- bei Bedarf `ftp.json` / `nas.json` aus den Beispielen
+
+Am Ende erscheint die URL der Config-UI, z. B. `http://192.168.0.41:8088/`.
+
+---
+
+## 5. Webseite aufrufen und einrichten
+
+1. Im Browser öffnen: **`http://<IP-des-Pi>:8088/`**  
+   (HTTP, nicht HTTPS.)
+2. Login zunächst: **Admin** / **Admin** – **Passwort sofort ändern** (Konto).
+3. Nacheinander konfigurieren:
+
+| Tab | Was tun |
+|-----|---------|
+| **SDR** | Angeschlossene Empfänger wählen, Frequenz/Modulation/Gain setzen, speichern |
+| **Speicher** | USB-Stick und/oder NAS/FTP für Aufnahmen und Index einrichten |
+| **Relais** | Relais/Kanäle anlegen (Name, Frequenz, …), die aufgezeichnet werden sollen |
+| **Konto** | Rufzeichen, Passwort, ggf. Sprache |
+
+Danach Dienste laufen lassen; Status und Player über die UI prüfen.
+
+---
 
 ## Update
 
@@ -31,7 +144,10 @@ Optional Konsole:
 ~/websdr/venv/bin/python ~/websdr/bin/websdr_update.py --apply
 ```
 
+Update-Repo: `WEBSDR_GITHUB_REPO` in `/etc/websdr.env` (Default `DK8DE/websdr`).  
 Release erzeugen: Tag `vX.Y.Z` pushen → GitHub Actions baut das Paket.
+
+---
 
 ## Entwickler
 
@@ -55,6 +171,15 @@ Release erzeugen: Tag `vX.Y.Z` pushen → GitHub Actions baut das Paket.
 ./install/pack-release.sh
 ```
 
-## Lizenz / Hinweise
+---
+
+## Lizenz
+
+Copyright © DK8DE und Mitwirkende.
+
+Dieses Projekt steht unter der **Apache License 2.0**:  
+[https://www.apache.org/licenses/LICENSE-2.0](https://www.apache.org/licenses/LICENSE-2.0)
+
+Vollständiger Lizenztext: Datei [`LICENSE`](LICENSE).
 
 Amateurfunk-Projekt. Keine Passwörter, FTP-Zugänge oder private IPs ins Repository.

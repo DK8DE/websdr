@@ -44,8 +44,9 @@
           <h2 id="power-dialog-title">{{ _('power.dialog_title') }}</h2>
           <p>{{ _('power.dialog_body') }}</p>
           <div class="power-dialog-actions">
-            <button type="button" class="btn secondary" id="power-cancel" value="cancel">{{ _('power.no') }}</button>
-            <button type="submit" class="btn danger" id="power-confirm">{{ _('power.yes') }}</button>
+            <button type="button" class="btn secondary" id="power-cancel" value="cancel">{{ _('power.cancel') }}</button>
+            <button type="submit" class="btn secondary" name="power_action" value="reboot">{{ _('power.reboot') }}</button>
+            <button type="submit" class="btn danger" name="power_action" value="poweroff">{{ _('power.shutdown') }}</button>
           </div>
         </form>
       </dialog>

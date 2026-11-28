@@ -131,6 +131,8 @@ def _station_meta() -> tuple[str, str, dict]:
         pl = get_player_cfg(raw)
         brand = branding_from_player(pl, raw)
         brand["callsign"] = call
+        # Lokaler /player/ nutzt Config-Login, nicht Online-Kennwort / media.php
+        brand["access_password_enabled"] = False
         return call, str(pl.get("default_lang") or "de"), brand
     except Exception:
         return "", "de", {"title": "WebSDR", "copyright": "", "hide_header": False, "logo_v": 0}

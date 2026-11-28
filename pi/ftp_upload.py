@@ -956,6 +956,19 @@ def sync_public_index(rem: Remote, index_dir: Path, st: dict, cfg: AppConfig) ->
         del known[rel]
         known_sig.pop(rel, None)
         n += 1
+    # Deny-.htaccess für data/ und rec/ nachziehen (auch wenn Site-Sync gerade idle)
+    try:
+        from player_access import access_protection_active
+        from player_sources import get_player_cfg
+
+        pl = get_player_cfg(cfg.raw or {})
+        if access_protection_active(pl):
+            for rel in ("data/.htaccess", "rec/.htaccess"):
+                local = SITE_DIR / rel
+                if local.is_file():
+                    rem.put(local, rel, atomic=True)
+    except Exception as exc:  # noqa: BLE001
+        log(f"Deny-.htaccess: {exc}")
     return n
 
 
@@ -1680,6 +1693,12 @@ def run_once(cfg: AppConfig, cred: dict) -> None:
             from player_sources import get_player_cfg
 
             pl = get_player_cfg(cfg.raw or {})
+            try:
+                from player_access import apply_access_protection_to_site
+
+                apply_access_protection_to_site(pl)
+            except Exception as exc:  # noqa: BLE001
+                log(f"Player-Auth/.htaccess: {exc}")
             if pl.get("publish_site") or pl.get("publish_embeds"):
                 n_site = sync_tree(
                     rem,

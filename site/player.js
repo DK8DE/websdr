@@ -7,6 +7,9 @@
  *   data/<relay>/<YYYY-MM-DD>/<HH>.json – Aufnahmen einer UTC-Stunde
  *   rec/<relay>/<YYYY-MM-DD>/…          – MP3 und Waveform (erst bei Bedarf geladen)
  *
+ * Mit Online-Kennwort (branding.access_password_enabled): alles über media.php,
+ * Session-Cookie von login.php; rec/ und data/ sind per .htaccess gesperrt.
+ *
  * Jeder Player ist vollständig unabhängig: eigener Kalender, eigene Zeitleiste,
  * eigenes Audio-Element, eigener Zwischenspeicher.
  */
@@ -14,6 +17,22 @@
 
 function t(k, p) {
   return (window.WebsdrI18n && WebsdrI18n.t) ? WebsdrI18n.t(k, p) : k;
+}
+
+function accessProtected() {
+  return !!(brandOpt().access_password_enabled);
+}
+
+/** data/… und rec/… bei Schutz über media.php?f=… */
+function mediaUrl(path) {
+  if (!path || !accessProtected()) return path;
+  const p = String(path).replace(/^\.\//, "").replace(/^\/+/, "");
+  if (p.indexOf("media.php") === 0) return p;
+  return "media.php?f=" + encodeURIComponent(p);
+}
+
+function fetchOpts(extra) {
+  return Object.assign({ credentials: "same-origin" }, extra || {});
 }
 
 // Anzeige-Zeitzone (Dateien/Metas bleiben UTC). Lokal: window.WEBSDR_TZ vom Pi.
@@ -126,10 +145,110 @@ function themeColors() {
 
 function fetchJson(url, { bust = false } = {}) {
   // Index-Dateien: no-store + optional Cache-Bust, sonst bleiben neue Aufnahmen unsichtbar
-  const u = bust ? `${url}${url.includes("?") ? "&" : "?"}_=${Date.now()}` : url;
-  return fetch(u, { cache: bust ? "no-store" : "no-cache" })
-    .then(r => (r.ok ? r.json() : null))
+  let u = mediaUrl(url);
+  if (bust) u = `${u}${u.includes("?") ? "&" : "?"}_=${Date.now()}`;
+  return fetch(u, fetchOpts({ cache: bust ? "no-store" : "no-cache" }))
+    .then(r => {
+      if (r.status === 401) {
+        window.__websdrNeedLogin = true;
+        return null;
+      }
+      return r.ok ? r.json() : null;
+    })
     .catch(() => null);
+}
+
+async function authStatus() {
+  if (!accessProtected()) return { ok: true, enabled: false, authed: true };
+  try {
+    const r = await fetch("login.php?action=status", fetchOpts({ cache: "no-store" }));
+    const j = await r.json();
+    return j && j.ok ? j : { ok: false, enabled: true, authed: false };
+  } catch (_) {
+    return { ok: false, enabled: true, authed: false };
+  }
+}
+
+function ensureLogoutButton() {
+  if (!accessProtected()) return;
+  const actions = document.querySelector("header.site-head .head-actions");
+  if (!actions || actions.querySelector("[data-player-logout]")) return;
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.className = "player-logout";
+  btn.setAttribute("data-player-logout", "1");
+  btn.textContent = t("player.logout");
+  btn.addEventListener("click", async () => {
+    try {
+      await fetch("login.php?action=logout", fetchOpts({ method: "POST", cache: "no-store" }));
+    } catch (_) { /* ignore */ }
+    location.reload();
+  });
+  actions.appendChild(btn);
+}
+
+function showLoginOverlay() {
+  return new Promise(resolve => {
+    let overlay = document.getElementById("player-login");
+    if (overlay) overlay.remove();
+    overlay = document.createElement("div");
+    overlay.id = "player-login";
+    overlay.className = "player-login";
+    overlay.innerHTML =
+      `<div class="player-login-card" role="dialog" aria-labelledby="player-login-title">` +
+      `<h2 id="player-login-title">${t("player.login_title")}</h2>` +
+      `<p class="player-login-body">${t("player.login_body")}</p>` +
+      `<label class="player-login-label" for="player-login-pw">${t("player.login_password")}</label>` +
+      `<input id="player-login-pw" type="password" autocomplete="current-password" maxlength="128">` +
+      `<p class="player-login-err" hidden></p>` +
+      `<button type="button" class="player-login-go">${t("player.login_submit")}</button>` +
+      `</div>`;
+    document.body.appendChild(overlay);
+    const input = overlay.querySelector("#player-login-pw");
+    const err = overlay.querySelector(".player-login-err");
+    const go = overlay.querySelector(".player-login-go");
+    async function tryLogin() {
+      err.hidden = true;
+      try {
+        const r = await fetch("login.php?action=login", fetchOpts({
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ password: input.value || "" }),
+          cache: "no-store",
+        }));
+        const j = await r.json().catch(() => ({}));
+        if (!r.ok || !j.ok) {
+          err.textContent = t("player.login_error");
+          err.hidden = false;
+          input.focus();
+          input.select();
+          return;
+        }
+        overlay.remove();
+        resolve(true);
+      } catch (_) {
+        err.textContent = t("player.login_error");
+        err.hidden = false;
+      }
+    }
+    go.addEventListener("click", tryLogin);
+    input.addEventListener("keydown", e => {
+      if (e.key === "Enter") tryLogin();
+    });
+    input.focus();
+  });
+}
+
+async function ensurePlayerAccess() {
+  if (!accessProtected()) return true;
+  const st = await authStatus();
+  if (st.authed) {
+    ensureLogoutButton();
+    return true;
+  }
+  await showLoginOverlay();
+  ensureLogoutButton();
+  return true;
 }
 
 // ------------------------------------------------------------------ Player
@@ -390,12 +509,12 @@ class RelayPlayer {
     }
     if (!(await this.confirmRestoreDay(day))) return;
     try {
-      const res = await fetch("restore.php", {
+      const res = await fetch("restore.php", fetchOpts({
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ relay: this.id, day, token }),
         cache: "no-store",
-      });
+      }));
       const data = await res.json().catch(() => ({}));
       if (res.status === 429 || data.error === "limit") {
         this.setInfo(t("player.restore_limit"));
@@ -444,13 +563,15 @@ class RelayPlayer {
     let dur = (+e.duration_s || 0) * 1000;
     if (!dur && e.end_utc) dur = parseTime(e.end_utc) - start;
     const base = `rec/${this.id}/${day}`;
+    const mp3Path = e.mp3_url || `${base}/${e.mp3}`;
+    const wfPath = e.waveform_url || (e.waveform ? `${base}/${e.waveform}` : "");
     return {
       id: e.id,
       start,
       end: start + Math.max(dur, 1),
       dur: dur / 1000,
-      mp3: e.mp3_url || `${base}/${e.mp3}`,
-      wf: e.waveform_url || (e.waveform ? `${base}/${e.waveform}` : ""),
+      mp3: mediaUrl(mp3Path),
+      wf: wfPath ? mediaUrl(wfPath) : "",
       file: e.mp3,
     };
   }
@@ -509,7 +630,8 @@ class RelayPlayer {
     if (!rec.wf) { this.wfCache.set(rec.id, "error"); return null; }
     this.wfCache.set(rec.id, "loading");
     // ?v=: Waveform-Dateien werden lange gecacht; bei neuem Format Version erhöhen
-    fetch(`${rec.wf}?v=${WAVEFORM_VERSION}`).then(r => (r.ok ? r.json() : null)).then(j => {
+    fetch(rec.wf + (rec.wf.includes("?") ? "&" : "?") + "v=" + WAVEFORM_VERSION, fetchOpts())
+      .then(r => (r.ok ? r.json() : null)).then(j => {
       if (!j || !Array.isArray(j.min)) throw new Error();
       // Effektivwert je Abschnitt; ältere Dateien ohne rms: aus Min/Max abschätzen
       const rms = Array.isArray(j.rms) && j.rms.length === j.min.length
@@ -1256,8 +1378,18 @@ class RelayPlayer {
 async function main() {
   const box = document.getElementById("players");
   const tpl = document.getElementById("player-tpl");
+  await ensurePlayerAccess();
+  if (window.__websdrNeedLogin) {
+    window.__websdrNeedLogin = false;
+    await showLoginOverlay();
+  }
   const idx = await fetchJson("data/relays.json");
   if (!idx || !Array.isArray(idx.relays)) {
+    if (window.__websdrNeedLogin) {
+      window.__websdrNeedLogin = false;
+      await showLoginOverlay();
+      return main();
+    }
     box.innerHTML = `<p class="loading">${t("player.no_data")}</p>`;
     return;
   }

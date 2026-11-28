@@ -74,6 +74,8 @@ DEFAULT_PLAYER: dict[str, Any] = {
     "logo_v": 0,
     "day_restore_enabled": False,
     "day_restore_token": "",
+    "access_password_enabled": False,
+    "access_password_hash": "",
 }
 
 HOUR_RE = re.compile(r"^\d{2}$")
@@ -126,6 +128,11 @@ def get_player_cfg(raw: dict[str, Any]) -> dict[str, Any]:
         out["logo_v"] = 0
     out["day_restore_enabled"] = bool(src.get("day_restore_enabled"))
     out["day_restore_token"] = str(src.get("day_restore_token") or "")
+    out["access_password_hash"] = str(src.get("access_password_hash") or "")
+    out["access_password_enabled"] = bool(src.get("access_password_enabled")) and bool(
+        out["access_password_hash"].strip()
+    )
+    out["access_password_set"] = bool(out["access_password_hash"].strip())
     try:
         from player_branding import logo_files_present
 
