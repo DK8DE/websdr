@@ -31,7 +31,7 @@ Optional Konsole:
 ~/websdr/venv/bin/python ~/websdr/bin/websdr_update.py --apply
 ```
 
-Release erzeugen: `VERSION` erhöhen, pushen, Tag `vX.Y.Z` pushen → GitHub Actions baut das Paket.
+Release erzeugen: Tag `vX.Y.Z` pushen → GitHub Actions baut das Paket.
 
 ## Entwickler
 
@@ -41,8 +41,17 @@ Release erzeugen: `VERSION` erhöhen, pushen, Tag `vX.Y.Z` pushen → GitHub Act
 - OS-Dateien: `packaging/`
 - Pflichtliste: `install/FILES.md`
 
+```powershell
+# GitHub-Release (Windows): VERSION bump + Tag + Push → Actions baut
+.\install\release.ps1              # Patch 1.1.2 → 1.1.3
+.\install\release.ps1 -Bump minor
+.\install\release.ps1 -Version 1.2.0
+.\install\release.ps1 -TagOnly     # nur Tag für aktuelle VERSION
+.\install\release.ps1 -DryRun
+```
+
 ```bash
-# Release lokal packen
+# Release lokal packen (ohne GitHub)
 ./install/pack-release.sh
 ```
 
