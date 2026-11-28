@@ -30,15 +30,14 @@
       </div>
     </div>
   </div>
-  <form method="post" class="actions" style="margin-top:1rem">
+  <form method="post" class="actions" style="margin-top:1rem" id="update-form">
     <input type="hidden" name="csrf" value="{{ csrf_token }}">
     <button class="btn secondary" type="submit" name="action" value="check">{{ _('update.check_btn') }}</button>
     {% if update_check.newer and update_check.asset_url %}
-    <button class="btn" type="submit" name="action" value="apply"
-            onclick="return confirm({{ _('dash.confirm_update_apply')|tojson }});">
+    <button class="btn" type="button" id="update-apply-btn">
       {{ _('dash.update_now') }}
     </button>
-    <input type="hidden" name="asset_url" value="{{ update_check.asset_url }}">
+    <input type="hidden" name="asset_url" id="update-asset-url" value="{{ update_check.asset_url }}">
     {% endif %}
   </form>
 </div>
@@ -56,4 +55,47 @@
   <p class="muted"><code>{{ update_check.asset_name }}</code></p>
 </div>
 {% endif %}
+{% endblock %}
+
+{% block scripts %}
+<script>
+(function () {
+  function t(k, p) { return (window.WebsdrI18n && WebsdrI18n.t) ? WebsdrI18n.t(k, p) : k; }
+  var btn = document.getElementById("update-apply-btn");
+  if (!btn) return;
+  var csrf = {{ csrf_token|tojson }};
+  var asset = {{ (update_check.asset_url if update_check else none)|tojson }};
+  btn.addEventListener("click", async function () {
+    if (!confirm(t("dash.confirm_update_apply"))) return;
+    btn.disabled = true;
+    btn.textContent = t("dash.installing");
+    var applyFetch = fetch({{ url_for("api_update_apply")|tojson }}, {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ csrf: csrf, asset_url: asset }),
+    });
+    if (window.WebsdrReconnect && WebsdrReconnect.runUpdateApply) {
+      var res = await WebsdrReconnect.runUpdateApply(applyFetch, {
+        healthUrl: {{ url_for("api_health")|tojson }},
+        minWaitMs: 9000,
+      });
+      if (!res.ok) alert(res.message || t("dash.update_failed"));
+      btn.disabled = false;
+      btn.textContent = t("dash.update_now");
+      return;
+    }
+    try {
+      var r = await applyFetch;
+      var d = await r.json();
+      alert(d.message || (d.ok ? t("common.ok") : t("common.error")));
+      if (d.ok) location.reload();
+    } catch (e) {
+      alert(t("dash.update_failed"));
+    }
+    btn.disabled = false;
+    btn.textContent = t("dash.update_now");
+  });
+})();
+</script>
 {% endblock %}

@@ -99,7 +99,10 @@ chown -R "${USER_NAME}:${USER_NAME}" "$APP_HOME"
 chmod +x "$APP_HOME/bin/"*.sh 2>/dev/null || true
 
 systemctl daemon-reload
-systemctl restart "${PREFIX}-web.service" "${PREFIX}-upload.service" "${PREFIX}-multi-rx.service" || true
+# Upload/Empfang sofort; Web verzögert, damit die Apply-HTTP-Antwort noch ankommt
+# (sonst leere Browserseite, weil Waitress mitten in der Antwort stirbt).
+systemctl restart "${PREFIX}-upload.service" "${PREFIX}-multi-rx.service" || true
+nohup bash -c "sleep 8; systemctl restart '${PREFIX}-web.service' || true" >/dev/null 2>&1 &
 
 rm -rf "$STAGING"
-echo "Update angewendet (${APP_HOME}, ${PREFIX})."
+echo "Update angewendet (${APP_HOME}, ${PREFIX}). Web-Neustart in ~8s."

@@ -254,13 +254,24 @@
     if (!confirm(t('dash.confirm_update_apply'))) return;
     updApply.disabled = true;
     updApply.textContent = t('dash.installing');
-    try {
-      const r = await fetch({{ url_for('api_update_apply')|tojson }}, {
-        method: 'POST',
-        credentials: 'same-origin',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ csrf: csrfToken, asset_url: updAsset }),
+    const applyFetch = fetch({{ url_for('api_update_apply')|tojson }}, {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ csrf: csrfToken, asset_url: updAsset }),
+    });
+    if (window.WebsdrReconnect && WebsdrReconnect.runUpdateApply) {
+      const res = await WebsdrReconnect.runUpdateApply(applyFetch, {
+        healthUrl: {{ url_for('api_health')|tojson }},
+        minWaitMs: 9000,
       });
+      if (!res.ok) alert(res.message || t('dash.update_failed'));
+      updApply.disabled = false;
+      updApply.textContent = t('dash.update_now');
+      return;
+    }
+    try {
+      const r = await applyFetch;
       const d = await r.json();
       alert(d.message || (d.ok ? t('common.ok') : t('common.error')));
       if (d.ok) location.reload();

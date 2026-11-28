@@ -196,6 +196,16 @@ def apply_update(*, asset_url: Optional[str] = None) -> tuple[bool, str]:
     except Exception as exc:  # noqa: BLE001
         return False, f"Download/Staging fehlgeschlagen: {exc}"
 
+    # Neues Apply-Skript aus Staging vor sudo übernehmen (z. B. verzögerter Web-Restart),
+    # sonst läuft noch die alte Version von der Festplatte.
+    staged_apply = STAGING / "bin" / "websdr_update_apply.sh"
+    if staged_apply.is_file():
+        try:
+            APPLY_SH.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(staged_apply, APPLY_SH)
+            APPLY_SH.chmod(0o755)
+        except OSError:
+            pass
     if not APPLY_SH.is_file():
         return False, f"Apply-Skript fehlt: {APPLY_SH}"
     try:

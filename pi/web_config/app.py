@@ -2557,6 +2557,7 @@ def update_page():
             session["update_dismissed"] = True
             return redirect(url_for("dashboard"))
         if action == "apply":
+            # Form-Apply nur als Fallback; UI nutzt /api/update/apply + Reconnect-Overlay
             from websdr_update import apply_update
 
             info = session.get("update_check") or {}
@@ -2564,7 +2565,7 @@ def update_page():
             ok, msg = apply_update(asset_url=url or None)
             if ok:
                 session.pop("update_dismissed", None)
-                _store_update_check(_run_update_check(timeout=8.0))
+                session.pop("update_check", None)
                 _flash("flash.update_ok", "ok")
             else:
                 _flash("flash.update_fail", "err", msg=msg)
@@ -2599,6 +2600,12 @@ def api_update_dismiss():
     return jsonify({"ok": True})
 
 
+@app.route("/api/health")
+def api_health():
+    """Leichtgewichtiger Ping für Reconnect-Polling nach Update/Neustart (ohne Login)."""
+    return jsonify({"ok": True}), 200, {"Cache-Control": "no-store"}
+
+
 @app.route("/api/update/apply", methods=["POST"])
 @login_required
 def api_update_apply():
@@ -2611,7 +2618,8 @@ def api_update_apply():
     ok, msg = apply_update(asset_url=url or None)
     if ok:
         session.pop("update_dismissed", None)
-        _store_update_check(_run_update_check(timeout=8.0))
+        # Kein GitHub-Check hier: Web-Neustart folgt verzögert; Antwort muss schnell raus.
+        session.pop("update_check", None)
     return jsonify({"ok": ok, "message": msg})
 
 
