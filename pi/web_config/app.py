@@ -521,22 +521,179 @@ def api_dashboard():
     )
 
 
+# Entwicklungs-Pi-Presets (Gerätewahl setzt diese Werte)
+_SDR_COMMON_AUTO = {
+    "hardware_offset_hz": 0.0,
+    "sample_rate_hz": "auto",
+    "center_freq_mode": "auto",
+    "center_freq_hz": None,
+    "channel_bw_hz": 12500,
+}
+SDR_DRIVER_PRESETS: dict[str, dict] = {
+    "rtl-sdr": {
+        **_SDR_COMMON_AUTO,
+        "ppm": 26,
+        "gain_db": 40.2,
+        "lna_gain": 24,
+        "vga_gain": 20,
+        "amp_enable": False,
+        "block_ms": 100,
+    },
+    "hackrf": {
+        **_SDR_COMMON_AUTO,
+        "ppm": 0,
+        "gain_db": 0,
+        "lna_gain": 24,
+        "vga_gain": 20,
+        "amp_enable": False,
+        "block_ms": 50,
+    },
+    "airspy": {
+        **_SDR_COMMON_AUTO,
+        "ppm": 0,
+        "gain_db": 0,
+        "lna_gain": 12,
+        "vga_gain": 10,
+        "amp_enable": False,
+        "block_ms": 50,
+    },
+    "airspyhf": {
+        **_SDR_COMMON_AUTO,
+        "ppm": 0,
+        "gain_db": 0,
+        "lna_gain": 6,
+        "vga_gain": 6,
+        "amp_enable": False,
+        "block_ms": 100,
+    },
+    "lime": {
+        **_SDR_COMMON_AUTO,
+        "ppm": 0,
+        "gain_db": 40.0,
+        "lna_gain": 24,
+        "vga_gain": 20,
+        "amp_enable": False,
+        "block_ms": 50,
+    },
+    "bladerf": {
+        **_SDR_COMMON_AUTO,
+        "ppm": 0,
+        "gain_db": 40.0,
+        "lna_gain": 24,
+        "vga_gain": 20,
+        "amp_enable": False,
+        "block_ms": 50,
+    },
+}
+
+
+def _apply_driver_presets(entry: dict, driver: str) -> None:
+    drv = normalize_driver(driver)
+    # Unbekannte Soapy-Treiber → Lime-ähnliche Overall-Gain-Presets
+    fallback = SDR_DRIVER_PRESETS["lime"] if drv != "rtl-sdr" else SDR_DRIVER_PRESETS["rtl-sdr"]
+    preset = deepcopy(SDR_DRIVER_PRESETS.get(drv) or fallback)
+    entry["driver"] = drv
+    entry.update(preset)
+
+
+def _parse_device_pick(pick: str) -> tuple[str, int, str] | None:
+    """device_pick = driver|index|serial → (driver, index, serial) oder None."""
+    pick = (pick or "").strip()
+    if pick.count("|") < 2:
+        return None
+    drv, idx_s, ser = pick.split("|", 2)
+    try:
+        idx = int(idx_s)
+    except ValueError:
+        return None
+    return normalize_driver(drv), idx, ser.strip()
+
+
+def _rx_device_key(driver: str, device_index: int) -> tuple[str, int]:
+    return (normalize_driver(driver), int(device_index))
+
+
+def _occupied_device_keys(receivers: list[dict], exclude_id: str | None = None) -> set[tuple[str, int]]:
+    used: set[tuple[str, int]] = set()
+    for r in receivers:
+        if exclude_id and str(r.get("id")) == exclude_id:
+            continue
+        used.add(_rx_device_key(str(r.get("driver") or "rtl-sdr"), int(r.get("device_index") or 0)))
+    return used
+
+
+def _next_rx_id(receivers: list[dict]) -> str:
+    used = {str(r.get("id")) for r in receivers}
+    n = 1
+    while f"rx{n}" in used:
+        n += 1
+    return f"rx{n}"
+
+
 def _receivers_raw(raw: dict) -> list[dict]:
-    rows = raw.get("receivers")
-    if isinstance(rows, list) and rows:
-        return [r for r in rows if isinstance(r, dict)]
+    """Explizit leere receivers[] belassen; fehlt der Schlüssel → Legacy-sdr."""
+    if "receivers" in raw and isinstance(raw.get("receivers"), list):
+        return [r for r in raw["receivers"] if isinstance(r, dict)]
     sdr = deepcopy(raw.get("sdr") or {})
     sdr.setdefault("id", "main")
     sdr.setdefault("enabled", True)
+    sdr.setdefault("driver", "rtl-sdr")
+    sdr.setdefault("device_index", 0)
     raw["receivers"] = [sdr]
     return raw["receivers"]
 
 
 def _sync_legacy_sdr(raw: dict) -> None:
     """Erstes receivers[]-Element nach sdr spiegeln (Kompatibilität)."""
-    rows = _receivers_raw(raw)
+    if "receivers" in raw and isinstance(raw.get("receivers"), list):
+        rows = [r for r in raw["receivers"] if isinstance(r, dict)]
+    else:
+        rows = _receivers_raw(raw)
     if rows:
         raw["sdr"] = deepcopy(rows[0])
+        return
+    raw["receivers"] = []
+    raw["sdr"] = {
+        "id": "none",
+        "enabled": False,
+        "driver": "rtl-sdr",
+        "device_index": 0,
+        "serial": "",
+        "ppm": 0,
+        "gain_db": 40.2,
+        "sample_rate_hz": "auto",
+        "center_freq_mode": "auto",
+        "center_freq_hz": None,
+        "block_ms": 100,
+        "hardware_offset_hz": 0.0,
+        "channel_bw_hz": 12500,
+    }
+
+
+def _list_connected_devices(*, rx_busy: bool, receivers: list[dict]):
+    """Angeschlossene SDR-Geräte; bei laufendem Empfang nur Stub der konfigurierten."""
+    if rx_busy:
+        from sdr_device import SdrDeviceInfo
+
+        devices = []
+        for rx in receivers:
+            ser = str(rx.get("serial") or "").strip()
+            idx = int(rx.get("device_index") or 0)
+            drv = normalize_driver(str(rx.get("driver") or "rtl-sdr"))
+            label = f"{drv} #{idx}" + (f" · SN {ser}" if ser else "") + " (in Betrieb)"
+            devices.append(
+                SdrDeviceInfo(
+                    index=idx,
+                    serial=ser or "?",
+                    label=label,
+                    driver=drv,
+                )
+            )
+        return devices
+    try:
+        return list_sdr_devices()
+    except Exception:
+        return list_rtl_devices()
 
 
 @app.route("/sdr", methods=["GET", "POST"])
@@ -546,34 +703,29 @@ def sdr_settings():
     if request.method == "POST":
         raw = deepcopy(cfg.raw)
         audio = raw.setdefault("audio", {})
-        action = (request.form.get("action") or "save_receiver").strip()
+        # Mehrere action-Felder (Hidden + Button): letztes gewinnt (geklickter Button)
+        _actions = [a.strip() for a in request.form.getlist("action") if str(a).strip()]
+        action = _actions[-1] if _actions else "save_receiver"
         receivers = _receivers_raw(raw)
 
         if action == "add_receiver":
-            used = {str(r.get("id")) for r in receivers}
-            n = 2
-            while f"rx{n}" in used:
-                n += 1
-            receivers.append(
-                {
-                    "id": f"rx{n}",
-                    "enabled": True,
-                    "driver": "hackrf",
-                    "device_index": 0,
-                    "serial": "",
-                    "ppm": 0,
-                    "gain_db": 0,
-                    "lna_gain": 24,
-                    "vga_gain": 20,
-                    "amp_enable": False,
-                    "hardware_offset_hz": 0.0,
-                    "sample_rate_hz": 2_000_000,
-                    "center_freq_mode": "auto",
-                    "center_freq_hz": None,
-                    "block_ms": 50,
-                    "channel_bw_hz": 12500,
-                }
-            )
+            parsed = _parse_device_pick(request.form.get("device_pick") or "")
+            if parsed is None:
+                _flash("flash.sdr_rx_pick_needed", "err")
+                return redirect(url_for("sdr_settings"))
+            drv, idx, ser = parsed
+            occupied = _occupied_device_keys(receivers)
+            if _rx_device_key(drv, idx) in occupied:
+                _flash("flash.sdr_rx_device_busy", "err")
+                return redirect(url_for("sdr_settings"))
+            entry: dict = {
+                "id": _next_rx_id(receivers),
+                "enabled": True,
+                "device_index": idx,
+                "serial": ser,
+            }
+            _apply_driver_presets(entry, drv)
+            receivers.append(entry)
             raw["receivers"] = receivers
             _sync_legacy_sdr(raw)
             cfg.raw = raw
@@ -584,8 +736,8 @@ def sdr_settings():
 
         if action == "delete_receiver":
             rid = (request.form.get("rx_id") or "").strip()
-            if len(receivers) <= 1:
-                _flash("flash.sdr_rx_last", "err")
+            if not any(str(r.get("id")) == rid for r in receivers):
+                _flash("flash.sdr_rx_missing", "err")
             else:
                 raw["receivers"] = [r for r in receivers if str(r.get("id")) != rid]
                 _sync_legacy_sdr(raw)
@@ -616,16 +768,25 @@ def sdr_settings():
             _flash("flash.sdr_rx_missing", "err")
             return redirect(url_for("sdr_settings"))
         target["enabled"] = "enabled" in request.form
-        target["driver"] = normalize_driver(request.form.get("driver") or "rtl-sdr")
         pick = (request.form.get("device_pick") or "").strip()
-        # Format: driver|index|serial
-        if pick.count("|") >= 2:
-            _drv, idx_s, ser = pick.split("|", 2)
-            try:
-                target["device_index"] = int(idx_s)
-            except ValueError:
-                target["device_index"] = 0
-            target["serial"] = ser.strip()
+        parsed = _parse_device_pick(pick)
+        old_key = _rx_device_key(str(target.get("driver") or "rtl-sdr"), int(target.get("device_index") or 0))
+        if parsed is not None:
+            drv, idx, ser = parsed
+            occupied = _occupied_device_keys(receivers, exclude_id=rid)
+            if _rx_device_key(drv, idx) in occupied:
+                _flash("flash.sdr_rx_device_busy", "err")
+                return redirect(url_for("sdr_settings"))
+            new_key = _rx_device_key(drv, idx)
+            if new_key != old_key:
+                _apply_driver_presets(target, drv)
+            else:
+                target["driver"] = drv
+            target["device_index"] = idx
+            target["serial"] = ser
+        else:
+            # Fallback: Treiber aus Hidden-Feld (sollte selten nötig sein)
+            target["driver"] = normalize_driver(request.form.get("driver") or target.get("driver") or "rtl-sdr")
         try:
             target["hardware_offset_hz"] = float(request.form.get("hardware_offset_khz") or 0) * 1e3
         except ValueError:
@@ -649,9 +810,10 @@ def sdr_settings():
         cfg.raw = raw
         save_config(cfg, CONFIG_PATH)
         get_logger("WEB").info(
-            "SDR Empfänger %s gespeichert: driver=%s serial=%s",
+            "SDR Empfänger %s gespeichert: driver=%s index=%s serial=%s",
             rid,
             target.get("driver"),
+            target.get("device_index"),
             target.get("serial"),
         )
         _flash("flash.sdr_saved", "ok")
@@ -659,27 +821,11 @@ def sdr_settings():
         return redirect(url_for("sdr_settings"))
 
     rx_busy = _service_active() == "active"
-    if rx_busy:
-        from sdr_device import SdrDeviceInfo
-
-        devices = []
-        for rx in cfg.receivers:
-            ser = str(rx.get("serial") or "").strip()
-            idx = int(rx.get("device_index") or 0)
-            drv = normalize_driver(str(rx.get("driver") or "rtl-sdr"))
-            devices.append(
-                SdrDeviceInfo(
-                    index=idx,
-                    serial=ser or f"index-{idx}",
-                    label=f"{drv} #{idx}" + (f" · SN {ser}" if ser else "") + " (in Betrieb)",
-                    driver=drv,
-                )
-            )
-    else:
-        try:
-            devices = list_sdr_devices()
-        except Exception:
-            devices = list_rtl_devices()
+    devices = _list_connected_devices(rx_busy=rx_busy, receivers=cfg.receivers)
+    occupied = _occupied_device_keys(
+        [{"id": r.get("id"), "driver": r.get("driver"), "device_index": r.get("device_index")} for r in cfg.receivers]
+    )
+    free_devices = [d for d in devices if _rx_device_key(d.driver, d.index) not in occupied]
 
     bw_warn = cfg.validate_bandwidth() if cfg.enabled_relays else []
     for rx in cfg.enabled_receivers:
@@ -703,7 +849,7 @@ def sdr_settings():
     receivers_view = []
     for rx in cfg.receivers:
         v = dict(rx)
-        v.setdefault("id", "main")
+        v.setdefault("id", "rx1")
         v.setdefault("enabled", True)
         v["driver"] = normalize_driver(str(v.get("driver") or "rtl-sdr"))
         v.setdefault("device_index", 0)
@@ -718,6 +864,31 @@ def sdr_settings():
         v.setdefault("center_freq_mode", "auto")
         v.setdefault("center_freq_hz", None)
         v.setdefault("block_ms", 100)
+        # Geräteauswahl: aktuelles Gerät + noch freie
+        cur_key = _rx_device_key(v["driver"], int(v.get("device_index") or 0))
+        choices = [
+            d
+            for d in devices
+            if _rx_device_key(d.driver, d.index) == cur_key
+            or _rx_device_key(d.driver, d.index) not in occupied
+        ]
+        if not any(_rx_device_key(d.driver, d.index) == cur_key for d in choices):
+            from sdr_device import SdrDeviceInfo
+
+            ser = str(v.get("serial") or "").strip()
+            idx = int(v.get("device_index") or 0)
+            choices.insert(
+                0,
+                SdrDeviceInfo(
+                    index=idx,
+                    serial=ser or "?",
+                    label=f"{v['driver']} #{idx}"
+                    + (f" · SN {ser}" if ser else "")
+                    + " (nicht erkannt)",
+                    driver=v["driver"],
+                ),
+            )
+        v["device_choices"] = choices
         receivers_view.append(v)
 
     audio_view = dict(cfg.audio)
@@ -725,11 +896,17 @@ def sdr_settings():
         audio_view["discard_noise_only"] = True
     else:
         audio_view["discard_noise_only"] = bool(audio_view.get("discard_noise_only"))
+    from sdr_device import STAGE_GAIN_DRIVERS
+
     return render_template(
         "sdr.html",
         receivers=receivers_view,
         audio=audio_view,
         devices=devices,
+        free_devices=free_devices,
+        rx_busy=rx_busy,
+        sdr_presets=SDR_DRIVER_PRESETS,
+        stage_gain_drivers=sorted(STAGE_GAIN_DRIVERS),
         bandwidth_warnings=bw_warn,
     )
 

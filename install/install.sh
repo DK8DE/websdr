@@ -34,10 +34,17 @@ echo "[1/8] Pakete …"
 apt-get update -y
 apt-get install -y \
   python3 python3-venv python3-pip \
+  libopenblas0 \
   rtl-sdr librtlsdr0 \
-  hackrf soapysdr0.8-module-hackrf python3-soapysdr soapysdr-tools \
+  hackrf soapysdr-module-hackrf python3-soapysdr soapysdr-tools \
+  soapysdr-module-airspy airspy \
+  soapysdr-module-lms7 limesuite-udev \
+  soapysdr-module-bladerf \
   lame cifs-utils exfatprogs \
   network-manager usbutils curl ca-certificates
+# Airspy HF+ / bladeRF-Tools: nur wenn im Distro-Repo (Trixie+ / optional)
+apt-get install -y soapysdr-module-airspyhf 2>/dev/null || true
+apt-get install -y bladerf 2>/dev/null || true
 
 echo "[2/8] RTL-SDR Kernel-Treiber deaktivieren …"
 install -m 644 "$ROOT/packaging/blacklist-rtl-dvb.conf" /etc/modprobe.d/blacklist-rtl-dvb.conf
@@ -81,8 +88,19 @@ chown -R "${REAL_USER}:${REAL_USER}" "$WEBSDR_HOME"
 chmod 600 "$WEBSDR_HOME/ftp.json" "$WEBSDR_HOME/nas.json" 2>/dev/null || true
 
 echo "[6/8] Python-venv …"
+# --system-site-packages: apt-Paket python3-soapysdr (HackRF/Soapy) muss sichtbar sein
 if [[ ! -x "$WEBSDR_HOME/venv/bin/python" ]]; then
-  sudo -u "$REAL_USER" python3 -m venv "$WEBSDR_HOME/venv"
+  sudo -u "$REAL_USER" python3 -m venv --system-site-packages "$WEBSDR_HOME/venv"
+fi
+# Bestehende venvs ohne System-Site nachziehen (sonst bleibt HackRF unsichtbar)
+if [[ -f "$WEBSDR_HOME/venv/pyvenv.cfg" ]]; then
+  if grep -q '^include-system-site-packages' "$WEBSDR_HOME/venv/pyvenv.cfg"; then
+    sed -i 's/^include-system-site-packages.*/include-system-site-packages = true/' \
+      "$WEBSDR_HOME/venv/pyvenv.cfg"
+  else
+    printf '\ninclude-system-site-packages = true\n' >> "$WEBSDR_HOME/venv/pyvenv.cfg"
+  fi
+  chown "${REAL_USER}:${REAL_USER}" "$WEBSDR_HOME/venv/pyvenv.cfg"
 fi
 sudo -u "$REAL_USER" "$WEBSDR_HOME/venv/bin/pip" install --upgrade pip
 sudo -u "$REAL_USER" "$WEBSDR_HOME/venv/bin/pip" install -r "$WEBSDR_HOME/requirements.txt"
@@ -144,13 +162,33 @@ echo "[8/8] Kurzcheck …"
 IP="$(hostname -I 2>/dev/null | awk '{print $1}')"
 IP="${IP:-<IP-des-Pi>}"
 sudo -u "$REAL_USER" "$WEBSDR_HOME/venv/bin/python" -c "import flask, numpy; print('Python-Module OK')" || true
+# SDR-Erkennung (HackRF braucht Soapy aus System-Site; RTL nur wenn Stick steckt)
+sudo -u "$REAL_USER" "$WEBSDR_HOME/venv/bin/python" - "$WEBSDR_HOME/bin" <<'PY' || true
+import sys
+sys.path.insert(0, sys.argv[1])
+try:
+    from sdr_device import list_sdr_devices
+    devs = list_sdr_devices()
+    if not devs:
+        print("SDR: noch keines erkannt (RTL einstecken / HackRF: Soapy prüfen).")
+    else:
+        for d in devs:
+            print(f"SDR OK: {d.driver} · {d.label}")
+    try:
+        import SoapySDR  # noqa: F401
+        print("SoapySDR: import OK")
+    except Exception as exc:
+        print(f"SoapySDR: FEHLT ({exc}) – venv braucht system-site-packages")
+except Exception as exc:
+    print(f"SDR-Check Fehler: {exc}")
+PY
 
 echo
 echo "=========================================="
 echo " Installation fertig."
-echo " Config-UI:  http://${IP}:8088/"
+echo " Config-UI:  http://${IP}:8088/   (HTTP, nicht HTTPS)"
 echo " Login:      Admin / Admin  (Passwort sofort ändern)"
 echo " Rufzeichen & Relais in der Web-UI eintragen."
 echo " Updates:    Tab „Update“ (GitHub ${GITHUB_REPO})."
-echo " SDR neu einstecken falls rtl_test noch scheitert."
+echo " HackRF/RTL: Gruppen plugdev + udev; bei HackRF Soapy über system-site-packages."
 echo "=========================================="

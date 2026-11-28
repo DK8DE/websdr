@@ -4,8 +4,8 @@
   "station_callsign": "",
 
   "sdr": {
-    "id": "rtl",
-    "enabled": true,
+    "id": "none",
+    "enabled": false,
     "driver": "rtl-sdr",
     "device_index": 0,
     "serial": "",
@@ -19,40 +19,7 @@
     "channel_bw_hz": 12500
   },
 
-  "receivers": [
-    {
-      "id": "rtl",
-      "enabled": true,
-      "driver": "rtl-sdr",
-      "device_index": 0,
-      "serial": "",
-      "hardware_offset_hz": 0,
-      "ppm": 0,
-      "gain_db": 40.2,
-      "sample_rate_hz": "auto",
-      "center_freq_mode": "auto",
-      "center_freq_hz": null,
-      "block_ms": 100,
-      "channel_bw_hz": 12500
-    },
-    {
-      "id": "hackrf",
-      "enabled": false,
-      "driver": "hackrf",
-      "device_index": 0,
-      "serial": "",
-      "hardware_offset_hz": 0,
-      "ppm": 0,
-      "lna_gain": 24,
-      "vga_gain": 20,
-      "amp_enable": false,
-      "sample_rate_hz": 2000000,
-      "center_freq_mode": "auto",
-      "center_freq_hz": null,
-      "block_ms": 50,
-      "channel_bw_hz": 12500
-    }
-  ],
+  "receivers": [],
 
   "audio": {
     "sample_rate_hz": 16000,

@@ -61,10 +61,38 @@ if [[ -d "$STAGING/packaging" ]]; then
     install -m 644 "$STAGING/packaging/blacklist-rtl-dvb.conf" /etc/modprobe.d/blacklist-rtl-dvb.conf
   [[ -f "$STAGING/packaging/99-websdr-rtl-sdr.rules" ]] && \
     install -m 644 "$STAGING/packaging/99-websdr-rtl-sdr.rules" /etc/udev/rules.d/99-websdr-rtl-sdr.rules
+  [[ -f "$STAGING/packaging/53-hackrf.rules" ]] && \
+    install -m 644 "$STAGING/packaging/53-hackrf.rules" /etc/udev/rules.d/53-hackrf.rules
   if [[ -f "$STAGING/packaging/journald-websdr.conf" ]]; then
     mkdir -p /etc/systemd/journald.conf.d
     install -m 644 "$STAGING/packaging/journald-websdr.conf" /etc/systemd/journald.conf.d/websdr.conf
   fi
+  udevadm control --reload-rules 2>/dev/null || true
+  udevadm trigger 2>/dev/null || true
+fi
+
+# apt-Laufzeit für NumPy/HackRF (idempotent, offline-tolerant)
+if command -v apt-get >/dev/null; then
+  export DEBIAN_FRONTEND=noninteractive
+  apt-get install -y libopenblas0 \
+    hackrf soapysdr-module-hackrf python3-soapysdr soapysdr-tools \
+    soapysdr-module-airspy airspy \
+    soapysdr-module-lms7 limesuite-udev \
+    soapysdr-module-bladerf \
+    rtl-sdr librtlsdr0 2>/dev/null || true
+  apt-get install -y soapysdr-module-airspyhf 2>/dev/null || true
+  apt-get install -y bladerf 2>/dev/null || true
+fi
+
+# HackRF/Soapy: venv muss System-Site sehen
+if [[ -f "$APP_HOME/venv/pyvenv.cfg" ]]; then
+  if grep -q '^include-system-site-packages' "$APP_HOME/venv/pyvenv.cfg"; then
+    sed -i 's/^include-system-site-packages.*/include-system-site-packages = true/' \
+      "$APP_HOME/venv/pyvenv.cfg"
+  else
+    printf '\ninclude-system-site-packages = true\n' >> "$APP_HOME/venv/pyvenv.cfg"
+  fi
+  chown "${USER_NAME}:${USER_NAME}" "$APP_HOME/venv/pyvenv.cfg"
 fi
 
 chown -R "${USER_NAME}:${USER_NAME}" "$APP_HOME"

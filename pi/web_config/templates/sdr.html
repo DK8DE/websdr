@@ -4,17 +4,23 @@
 <div class="card">
   <h2>{{ _('sdr.receivers_h') }}</h2>
   <p class="muted">{{ _('sdr.receivers_help') }}</p>
+  <p class="muted">{{ _('sdr.serial_dup_help') }}</p>
+  <p class="muted">{{ _('sdr.soapy_help') }}</p>
+
+  {% if not receivers %}
+  <p class="muted" style="margin:0.75rem 0">{{ _('sdr.empty_state') }}</p>
+  {% endif %}
 
   {% for rx in receivers %}
-  <form method="post" class="rx-panel">
-    <input type="hidden" name="action" value="save_receiver">
+  <form method="post" class="rx-panel" data-driver="{{ rx.driver }}">
     <input type="hidden" name="rx_id" value="{{ rx.id }}">
+    <input type="hidden" name="driver" class="rx-driver" value="{{ rx.driver }}">
 
     <div class="rx-panel-head">
       <div>
         <strong>{{ _('sdr.receiver') }}</strong>
         <code>{{ rx.id }}</code>
-        <span class="badge {% if rx.enabled %}on{% else %}off{% endif %}">{{ rx.driver }}</span>
+        <span class="badge {% if rx.enabled %}on{% else %}off{% endif %} rx-driver-badge">{{ rx.driver }}</span>
       </div>
       <label class="row-check rx-enabled">
         <input type="checkbox" name="enabled" value="1" {% if rx.enabled %}checked{% endif %}>
@@ -23,19 +29,13 @@
     </div>
 
     <div class="form-grid">
-      <label>{{ _('sdr.driver') }}
-        <select name="driver">
-          <option value="rtl-sdr" {% if rx.driver == 'rtl-sdr' %}selected{% endif %}>{{ _('sdr.driver_rtl') }}</option>
-          <option value="hackrf" {% if rx.driver == 'hackrf' %}selected{% endif %}>{{ _('sdr.driver_hackrf') }}</option>
-        </select>
-      </label>
       <label class="rx-span-2">{{ _('sdr.device') }}
-        <select name="device_pick">
+        <select name="device_pick" class="rx-device-pick" required>
           <option value="">{{ _('sdr.pick') }}</option>
-          {% for d in devices %}
+          {% for d in rx.device_choices %}
           <option value="{{ d.driver }}|{{ d.index }}|{{ d.serial }}"
-            {% if rx.serial and rx.serial == d.serial %}selected
-            {% elif (not rx.serial) and rx.device_index == d.index and d.driver == rx.driver %}selected{% endif %}>
+                  data-driver="{{ d.driver }}"
+                  {% if rx.driver == d.driver and (rx.device_index|int) == d.index %}selected{% endif %}>
             {{ d.label }}
           </option>
           {% endfor %}
@@ -43,69 +43,80 @@
       </label>
 
       <label>{{ _('sdr.offset') }}
-        <input name="hardware_offset_khz" type="number" step="0.001"
+        <input name="hardware_offset_khz" type="number" step="0.001" class="rx-offset"
                value="{{ '%.3f'|format((rx.hardware_offset_hz or 0)/1000) }}">
       </label>
       <label>{{ _('sdr.ppm') }}
-        <input name="ppm" type="number" step="1" value="{{ rx.ppm }}">
+        <input name="ppm" type="number" step="1" class="rx-ppm" value="{{ rx.ppm }}">
       </label>
 
-      {% if rx.driver == 'hackrf' %}
-      <label>{{ _('sdr.lna_gain') }}
-        <input name="lna_gain" type="number" step="8" min="0" max="40" value="{{ rx.lna_gain }}">
+      <label class="rx-gain-overall">{{ _('sdr.gain_label') }}
+        <input name="gain_db" type="number" step="0.1" class="rx-gain-db" value="{{ rx.gain_db }}">
       </label>
-      <label>{{ _('sdr.vga_gain') }}
-        <input name="vga_gain" type="number" step="2" min="0" max="62" value="{{ rx.vga_gain }}">
+      <label class="rx-gain-stages">{{ _('sdr.lna_gain') }}
+        <input name="lna_gain" type="number" step="1" min="0" max="40" class="rx-lna" value="{{ rx.lna_gain }}">
       </label>
-      <label class="row-check rx-check-field">
-        <input type="checkbox" name="amp_enable" value="1" {% if rx.amp_enable %}checked{% endif %}>
+      <label class="rx-gain-stages">{{ _('sdr.vga_gain') }}
+        <input name="vga_gain" type="number" step="1" min="0" max="62" class="rx-vga" value="{{ rx.vga_gain }}">
+      </label>
+      <label class="row-check rx-check-field rx-gain-stages">
+        <input type="checkbox" name="amp_enable" value="1" class="rx-amp" {% if rx.amp_enable %}checked{% endif %}>
         {{ _('sdr.amp_enable') }}
       </label>
-      {% else %}
-      <label>{{ _('sdr.gain_label') }}
-        <input name="gain_db" type="number" step="0.1" value="{{ rx.gain_db }}">
-      </label>
-      {% endif %}
 
       <label>{{ _('sdr.sample_hz') }}
-        <input name="sample_rate_hz" type="text" value="{{ rx.sample_rate_hz }}">
+        <input name="sample_rate_hz" type="text" class="rx-sample" value="{{ rx.sample_rate_hz }}">
       </label>
       <label>{{ _('sdr.block_ms') }}
-        <input name="block_ms" type="number" step="1" value="{{ rx.block_ms }}">
+        <input name="block_ms" type="number" step="1" class="rx-block" value="{{ rx.block_ms }}">
       </label>
       <label>{{ _('sdr.center_mode') }}
-        <select name="center_freq_mode">
+        <select name="center_freq_mode" class="rx-center-mode">
           <option value="auto" {% if rx.center_freq_mode == 'auto' %}selected{% endif %}>{{ _('sdr.center_auto') }}</option>
           <option value="manual" {% if rx.center_freq_mode == 'manual' %}selected{% endif %}>{{ _('sdr.center_manual') }}</option>
         </select>
       </label>
       <label>{{ _('sdr.center_manual_mhz') }}
-        <input name="center_freq_mhz" type="number" step="0.0001"
+        <input name="center_freq_mhz" type="number" step="0.0001" class="rx-center-mhz"
                value="{{ '%.4f'|format((rx.center_freq_hz or 0)/1e6) if rx.center_freq_hz else '' }}"
                placeholder="{{ _('sdr.center_placeholder') }}">
       </label>
     </div>
 
     <div class="actions">
-      <button class="btn" type="submit">{{ _('common.save') }}</button>
-      {% if receivers|length > 1 %}
+      <button class="btn" type="submit" name="action" value="save_receiver">{{ _('common.save') }}</button>
       <button class="btn secondary" type="submit" name="action" value="delete_receiver"
+              formnovalidate
               onclick="return confirm({{ _('sdr.delete_rx_confirm')|tojson }});">{{ _('sdr.delete_rx') }}</button>
-      {% endif %}
     </div>
   </form>
   {% endfor %}
 
-  <form method="post" class="actions" style="margin-top:0.5rem">
+  <form method="post" class="rx-add-form" style="margin-top:0.75rem">
     <input type="hidden" name="action" value="add_receiver">
-    <button class="btn secondary" type="submit">{{ _('sdr.add_receiver') }}</button>
+    <div class="form-inline">
+      <label>{{ _('sdr.add_device') }}
+        <select name="device_pick" required {% if not free_devices or rx_busy %}disabled{% endif %}>
+          <option value="">{{ _('sdr.pick_free') }}</option>
+          {% for d in free_devices %}
+          <option value="{{ d.driver }}|{{ d.index }}|{{ d.serial }}">{{ d.label }}</option>
+          {% endfor %}
+        </select>
+      </label>
+      <button class="btn secondary" type="submit"
+              {% if not free_devices or rx_busy %}disabled{% endif %}>{{ _('sdr.add_receiver') }}</button>
+    </div>
+    {% if rx_busy %}
+    <p class="muted">{{ _('sdr.add_busy_hint') }}</p>
+    {% elif not free_devices %}
+    <p class="muted">{{ _('sdr.add_none_free') }}</p>
+    {% endif %}
   </form>
 </div>
 
 <div class="card">
   <h2>{{ _('sdr.audio_h') }}</h2>
   <form method="post">
-    <input type="hidden" name="action" value="save_audio">
     <div class="form-grid">
       <label>{{ _('sdr.audio_rate') }}
         <input name="audio_sample_rate_hz" type="number" value="{{ audio.sample_rate_hz }}">
@@ -121,7 +132,7 @@
     </div>
     <p class="muted">{{ _('sdr.discard_noise_help') }}</p>
     <div class="actions">
-      <button class="btn" type="submit">{{ _('common.save') }}</button>
+      <button class="btn" type="submit" name="action" value="save_audio">{{ _('common.save') }}</button>
       <button class="btn secondary" type="submit" name="action" value="save_restart">{{ _('sdr.save_restart') }}</button>
     </div>
   </form>
@@ -134,4 +145,72 @@
   </p>
 </div>
 {% endif %}
+
+<script>
+(function () {
+  var PRESETS = {{ sdr_presets|tojson }};
+  var STAGE_DRIVERS = {{ stage_gain_drivers|tojson }};
+
+  function gainMode(driver) {
+    if (STAGE_DRIVERS.indexOf(driver) >= 0) return "stages";
+    return "overall"; // rtl-sdr, lime, bladerf, …
+  }
+
+  function setGainVisibility(panel, driver) {
+    var stages = gainMode(driver) === "stages";
+    panel.querySelectorAll(".rx-gain-overall").forEach(function (el) {
+      el.hidden = stages;
+      el.querySelectorAll("input, select").forEach(function (inp) { inp.disabled = stages; });
+    });
+    panel.querySelectorAll(".rx-gain-stages").forEach(function (el) {
+      el.hidden = !stages;
+      el.querySelectorAll("input, select").forEach(function (inp) { inp.disabled = !stages; });
+    });
+  }
+
+  function applyPresets(panel, driver) {
+    var p = PRESETS[driver] || PRESETS["rtl-sdr"] || {};
+    var drv = panel.querySelector(".rx-driver");
+    if (drv) drv.value = driver;
+    var badge = panel.querySelector(".rx-driver-badge");
+    if (badge) badge.textContent = driver;
+    panel.dataset.driver = driver;
+
+    var ppm = panel.querySelector(".rx-ppm");
+    if (ppm && p.ppm != null) ppm.value = p.ppm;
+    var offset = panel.querySelector(".rx-offset");
+    if (offset && p.hardware_offset_hz != null) offset.value = (Number(p.hardware_offset_hz) / 1000).toFixed(3);
+    var gain = panel.querySelector(".rx-gain-db");
+    if (gain && p.gain_db != null) gain.value = p.gain_db;
+    var lna = panel.querySelector(".rx-lna");
+    if (lna && p.lna_gain != null) lna.value = p.lna_gain;
+    var vga = panel.querySelector(".rx-vga");
+    if (vga && p.vga_gain != null) vga.value = p.vga_gain;
+    var amp = panel.querySelector(".rx-amp");
+    if (amp) amp.checked = !!p.amp_enable;
+    var sample = panel.querySelector(".rx-sample");
+    if (sample && p.sample_rate_hz != null) sample.value = p.sample_rate_hz;
+    var block = panel.querySelector(".rx-block");
+    if (block && p.block_ms != null) block.value = p.block_ms;
+    var mode = panel.querySelector(".rx-center-mode");
+    if (mode && p.center_freq_mode) mode.value = p.center_freq_mode;
+    var mhz = panel.querySelector(".rx-center-mhz");
+    if (mhz) mhz.value = p.center_freq_hz ? (Number(p.center_freq_hz) / 1e6).toFixed(4) : "";
+
+    setGainVisibility(panel, driver);
+  }
+
+  document.querySelectorAll(".rx-panel").forEach(function (panel) {
+    setGainVisibility(panel, panel.dataset.driver || "rtl-sdr");
+    var pick = panel.querySelector(".rx-device-pick");
+    if (!pick) return;
+    pick.addEventListener("change", function () {
+      var opt = pick.options[pick.selectedIndex];
+      if (!opt || !opt.value) return;
+      var driver = opt.getAttribute("data-driver") || opt.value.split("|")[0];
+      applyPresets(panel, driver);
+    });
+  });
+})();
+</script>
 {% endblock %}

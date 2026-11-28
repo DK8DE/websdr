@@ -58,9 +58,11 @@ def _norm_mod(value: Any) -> str:
 DEFAULT_INPUT_SHIFT_HZ = -600_000
 # RTL-SDR: gültig sind 225001–300000 und 900001–3200000 S/s
 AUTO_SAMPLE_RATES = (256_000, 1_024_000, 2_048_000)
-# HackRF: typische nutzbare Raten für Multi-Kanal-NFM
+# HackRF / Lime / bladeRF / Airspy (breitere Frontends)
 # HackRF One: Hardware-Minimum 2 MS/s – 2,048 MS/s ist FFT-freundlich (decim=128 @ 16 kHz)
-HACKRF_AUTO_SAMPLE_RATES = (2_048_000, 4_096_000, 8_000_000, 10_000_000)
+SOAPY_WIDE_AUTO_SAMPLE_RATES = (2_048_000, 2_500_000, 4_096_000, 8_000_000, 10_000_000)
+AIRSPYHF_AUTO_SAMPLE_RATES = (192_000, 256_000, 384_000, 768_000, 912_000)
+HACKRF_AUTO_SAMPLE_RATES = SOAPY_WIDE_AUTO_SAMPLE_RATES
 
 
 @dataclass
@@ -109,26 +111,29 @@ class RelayChannel:
 
 def _normalize_receivers(raw: dict[str, Any]) -> list[dict[str, Any]]:
     """
-    receivers[] aus Config, oder Legacy-sdr → ein Empfänger „main“.
+    receivers[] aus Config.
+
+    Explizit leere Liste [] = kein Empfänger (Frischinstallation).
+    Fehlt der Schlüssel → Legacy-sdr als ein Empfänger.
     """
-    rows = raw.get("receivers")
-    if isinstance(rows, list) and rows:
+    if "receivers" in raw and isinstance(raw.get("receivers"), list):
         out: list[dict[str, Any]] = []
-        for i, r in enumerate(rows):
+        for i, r in enumerate(raw["receivers"]):
             if not isinstance(r, dict):
                 continue
-            rid = str(r.get("id") or f"rx{i}").strip() or f"rx{i}"
+            rid = str(r.get("id") or f"rx{i + 1}").strip() or f"rx{i + 1}"
             entry = deepcopy(r)
             entry["id"] = rid
             entry.setdefault("enabled", True)
             entry.setdefault("driver", "rtl-sdr")
+            entry.setdefault("device_index", i)
             out.append(entry)
-        if out:
-            return out
+        return out
     sdr = deepcopy(raw.get("sdr") or {})
     sdr.setdefault("id", "main")
     sdr.setdefault("enabled", True)
     sdr.setdefault("driver", "rtl-sdr")
+    sdr.setdefault("device_index", 0)
     return [sdr]
 
 
@@ -196,12 +201,15 @@ class AppConfig:
         val = rx.get("sample_rate_hz", "auto")
         if str(val).lower() != "auto":
             return float(val)
-        driver = str(rx.get("driver") or "rtl-sdr").lower()
-        rates = (
-            HACKRF_AUTO_SAMPLE_RATES
-            if "hackrf" in driver
-            else AUTO_SAMPLE_RATES
-        )
+        from sdr_device import normalize_driver
+
+        driver = normalize_driver(str(rx.get("driver") or "rtl-sdr"))
+        if driver == "rtl-sdr":
+            rates = AUTO_SAMPLE_RATES
+        elif driver == "airspyhf":
+            rates = AIRSPYHF_AUTO_SAMPLE_RATES
+        else:
+            rates = SOAPY_WIDE_AUTO_SAMPLE_RATES
         need = self._span_hz(channels) / 2.0 + 6_250.0
         for rate in rates:
             if need <= 0.4 * rate:
