@@ -115,6 +115,7 @@
     "auto_off_seconds": 300,
     "wake_on_touch": true,
     "theme": "dark",
+    "callsign": "",
     "start_view": "relays",
     "dc_pin": 25,
     "rst_pin": 24,

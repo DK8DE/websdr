@@ -32,6 +32,7 @@ DEFAULT_TOUCHDISPLAY: dict[str, Any] = {
     "auto_off_seconds": 300,
     "wake_on_touch": True,
     "theme": "dark",
+    "callsign": "",
     "start_view": "relays",
     "dc_pin": 25,
     "rst_pin": 24,
@@ -92,6 +93,7 @@ def get_touchdisplay_cfg(raw: dict[str, Any] | None) -> dict[str, Any]:
     out["wake_on_touch"] = bool(src.get("wake_on_touch", True))
     theme = str(src.get("theme") or "dark").strip().lower()
     out["theme"] = theme if theme in THEME_IDS else "dark"
+    out["callsign"] = str(src.get("callsign") or "").strip()[:20]
     out["start_view"] = "relays"
     for key in (
         "dc_pin",

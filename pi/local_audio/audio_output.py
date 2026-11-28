@@ -13,7 +13,7 @@ import time
 from typing import Optional
 
 from .audio_devices import resolve_device
-from .live_stream import StreamReader
+from .live_stream import StreamReader, fetch_live_status
 
 log = logging.getLogger("websdr.local_audio")
 
@@ -41,9 +41,11 @@ class AlsaOutputSink:
         self._playing = False
         self._latency_ms = 100
         self._relay_id = ""
+        self._monitored: list[str] = []
         self._stream: Optional[StreamReader] = None
         self._aplay: Optional[subprocess.Popen] = None
         self._thread: Optional[threading.Thread] = None
+        self._monitor_thread: Optional[threading.Thread] = None
         self._stop = threading.Event()
         self._error = ""
         self._fade_samples = 0
@@ -61,6 +63,8 @@ class AlsaOutputSink:
                 "volume": self._volume,
                 "device": self._device,
                 "relay_id": self._relay_id,
+                "monitored_relays": list(self._monitored),
+                "monitoring": bool(self._monitored),
                 "error": self._error,
                 "device_ok": self._last_device_ok,
                 "latency_ms": self._latency_ms,
@@ -93,31 +97,44 @@ class AlsaOutputSink:
         self._fade_in = fade_in
 
     def play(self, relay_id: str) -> None:
+        """Kompatibler Einzelkanal-Start: ersetzt die Beobachtungsliste."""
         relay_id = str(relay_id or "").strip()
         if not relay_id:
             return
         with self._lock:
-            same = self._playing and self._relay_id == relay_id
-            if same:
-                return
-            old = self._stream
-            self._relay_id = relay_id
+            self._monitored = [relay_id]
             self._playing = True
-            self._start_fade(True)
-        if old is not None:
-            try:
-                old.stop()
-            except Exception:
-                pass
         self._ensure_worker()
-        stream = StreamReader(relay_id)
-        stream.start()
+        self._ensure_monitor()
+
+    def toggle_monitor(self, relay_id: str) -> list[str]:
+        """Relais zur Scan-Liste hinzufügen/entfernen."""
+        relay_id = str(relay_id or "").strip()
+        if not relay_id:
+            return self.status().get("monitored_relays", [])
+        stop_stream = None
         with self._lock:
-            self._stream = stream
+            if relay_id in self._monitored:
+                self._monitored.remove(relay_id)
+                if self._relay_id == relay_id:
+                    stop_stream = self._stream
+                    self._stream = None
+                    self._relay_id = ""
+            else:
+                self._monitored.append(relay_id)
+            self._playing = bool(self._monitored)
+            monitored = list(self._monitored)
+        if stop_stream is not None:
+            stop_stream.stop()
+        if monitored:
+            self._ensure_worker()
+            self._ensure_monitor()
+        return monitored
 
     def stop(self) -> None:
         with self._lock:
             self._playing = False
+            self._monitored.clear()
             self._relay_id = ""
             stream = self._stream
             self._stream = None
@@ -129,31 +146,7 @@ class AlsaOutputSink:
                 pass
 
     def switch_relay(self, relay_id: str) -> None:
-        relay_id = str(relay_id or "").strip()
-        if not relay_id:
-            return
-        with self._lock:
-            was = self._playing
-            old = self._stream
-            self._relay_id = relay_id
-            self._start_fade(True)
-            if old is not None:
-                try:
-                    old.clear()
-                except Exception:
-                    pass
-        if old is not None:
-            try:
-                old.stop()
-            except Exception:
-                pass
-        if was:
-            stream = StreamReader(relay_id)
-            stream.start()
-            with self._lock:
-                self._stream = stream
-                self._playing = True
-            self._ensure_worker()
+        self.play(relay_id)
 
     def play_test_tone(self, seconds: float = 1.5) -> None:
         with self._lock:
@@ -168,6 +161,10 @@ class AlsaOutputSink:
         if t and t.is_alive():
             t.join(timeout=2.0)
         self._thread = None
+        mt = self._monitor_thread
+        if mt and mt.is_alive():
+            mt.join(timeout=2.0)
+        self._monitor_thread = None
         self._close_aplay()
 
     def _ensure_worker(self) -> None:
@@ -176,6 +173,74 @@ class AlsaOutputSink:
         self._stop.clear()
         self._thread = threading.Thread(target=self._worker, name="alsa-out", daemon=True)
         self._thread.start()
+
+    def _ensure_monitor(self) -> None:
+        if self._monitor_thread and self._monitor_thread.is_alive():
+            return
+        self._stop.clear()
+        self._monitor_thread = threading.Thread(
+            target=self._monitor_worker, name="audio-priority", daemon=True
+        )
+        self._monitor_thread.start()
+
+    def _set_active_relay(self, relay_id: str) -> None:
+        """Aktiven Stream wechseln; wird nur vom Prioritäts-Thread aufgerufen."""
+        relay_id = str(relay_id or "")
+        with self._lock:
+            if relay_id == self._relay_id:
+                return
+            old = self._stream
+            self._stream = None
+            self._relay_id = relay_id
+            self._start_fade(True)
+        if old is not None:
+            old.stop()
+        if not relay_id:
+            return
+        stream = StreamReader(relay_id)
+        stream.start()
+        with self._lock:
+            # Auswahl kann während des Verbindungsaufbaus entfernt worden sein
+            if relay_id in self._monitored and not self._relay_id:
+                self._relay_id = relay_id
+            if self._relay_id == relay_id and relay_id in self._monitored:
+                self._stream = stream
+            else:
+                stream.stop()
+
+    def _monitor_worker(self) -> None:
+        """Erstes offene Relais gewinnt; weitere Signale warten bis es schließt."""
+        previous_open: set[str] = set()
+        while not self._stop.is_set():
+            with self._lock:
+                monitored = list(self._monitored)
+                active = self._relay_id
+            if not monitored:
+                previous_open.clear()
+                time.sleep(0.1)
+                continue
+            live = fetch_live_status()
+            channels = live.get("channels") if isinstance(live, dict) else {}
+            if not isinstance(channels, dict) or not channels:
+                time.sleep(0.15)
+                continue
+            open_now = {
+                rid for rid in monitored
+                if isinstance(channels.get(rid), dict) and bool(channels[rid].get("open"))
+            }
+            if active and active in open_now:
+                # Aktives Signal behält Priorität; alle weiteren werden ignoriert.
+                previous_open = open_now
+                time.sleep(0.08)
+                continue
+            if active:
+                self._set_active_relay("")
+            newly_open = [rid for rid in monitored if rid in open_now and rid not in previous_open]
+            candidates = newly_open or [rid for rid in monitored if rid in open_now]
+            if candidates:
+                self._set_active_relay(candidates[0])
+            previous_open = open_now
+            time.sleep(0.08)
 
     def _close_aplay(self) -> None:
         p = self._aplay

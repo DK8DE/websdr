@@ -2180,6 +2180,7 @@ def _apply_display_form(raw: dict, form) -> None:
     td["wake_on_touch"] = form.get("td_wake") in ("1", "on", "true", "yes")
     theme = str(form.get("td_theme") or "dark").strip().lower()
     td["theme"] = theme
+    td["callsign"] = str(form.get("td_callsign") or "").strip()[:20]
     td["start_view"] = "relays"
     # Normalisieren über Defaults
     raw["local_audio"] = get_local_audio_cfg({"local_audio": la})

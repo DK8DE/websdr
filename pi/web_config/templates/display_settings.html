@@ -158,7 +158,17 @@
       <option value="lime-light" {% if touchdisplay.theme == 'lime-light' %}selected{% endif %}>{{ _('display.theme_lime_light') }}</option>
       <option value="amber-dark" {% if touchdisplay.theme == 'amber-dark' %}selected{% endif %}>{{ _('display.theme_amber_dark') }}</option>
       <option value="orange-light" {% if touchdisplay.theme == 'orange-light' %}selected{% endif %}>{{ _('display.theme_orange_light') }}</option>
+      <option value="ocean-dark" {% if touchdisplay.theme == 'ocean-dark' %}selected{% endif %}>{{ _('display.theme_ocean_dark') }}</option>
+      <option value="ocean-light" {% if touchdisplay.theme == 'ocean-light' %}selected{% endif %}>{{ _('display.theme_ocean_light') }}</option>
+      <option value="emerald-dark" {% if touchdisplay.theme == 'emerald-dark' %}selected{% endif %}>{{ _('display.theme_emerald_dark') }}</option>
+      <option value="emerald-light" {% if touchdisplay.theme == 'emerald-light' %}selected{% endif %}>{{ _('display.theme_emerald_light') }}</option>
+      <option value="purple-dark" {% if touchdisplay.theme == 'purple-dark' %}selected{% endif %}>{{ _('display.theme_purple_dark') }}</option>
+      <option value="purple-light" {% if touchdisplay.theme == 'purple-light' %}selected{% endif %}>{{ _('display.theme_purple_light') }}</option>
     </select>
+    <label for="td_callsign">{{ _('display.callsign') }}</label>
+    <input id="td_callsign" name="td_callsign" type="text" maxlength="20"
+           value="{{ touchdisplay.callsign }}" placeholder="z. B. DK8DE">
+    <p class="hint">{{ _('display.callsign_help') }}</p>
     <label for="td_start_view">{{ _('display.start_view') }}</label>
     <select id="td_start_view" name="td_start_view">
       <option value="relays" selected>{{ _('display.view_relays') }}</option>

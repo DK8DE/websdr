@@ -268,13 +268,7 @@ class DisplayApp:
             rid = str(hit.payload or "")
             if rid.startswith("demo-"):
                 return  # Fake-Relais (Scroll-Test) nicht abspielen
-            st = audio.status()
-            if st.get("playing") and st.get("relay_id") == rid:
-                audio.stop()
-            elif st.get("playing"):
-                audio.switch_relay(rid)
-            else:
-                audio.play(rid)
+            audio.toggle_monitor(rid)
         elif hit.name == "play_toggle" and audio is not None:
             st = audio.status()
             if st.get("playing"):
@@ -384,12 +378,8 @@ class DisplayApp:
         w, h = int(self.td["width"]), int(self.td["height"])
         img = Image.new("RGB", (w, h), self._theme.rgb("bg"))
         hits: list[widgets.HitRect] = []
-        title = ""
-        try:
-            site = self._raw_cfg.get("site") if isinstance(self._raw_cfg.get("site"), dict) else {}
-            title = str(site.get("callsign") or site.get("title") or "WebSDR")
-        except Exception:
-            title = "WebSDR"
+        callsign = str(self.td.get("callsign") or "").strip()
+        title = f"WebSDR {callsign}".strip()
         # Status (HTTP) höchstens alle 0,35 s holen – Scroll-Frames kommen schneller
         now = time.time()
         if now - self._relay_cache_t >= 0.35:
@@ -398,6 +388,7 @@ class DisplayApp:
         relays, sdr_ok = self._relay_cache
         clock = datetime.now().strftime("%H:%M")
         astat = self.audio.status() if self.audio else {}
+        monitored = {str(x) for x in (astat.get("monitored_relays") or [])}
         # Liste zuerst (angeschnittene Zeilen), dann Header/Footer darüber
         clamped = widgets.draw_relay_list(
             img,
@@ -405,6 +396,7 @@ class DisplayApp:
             relays=relays,
             scroll=int(self._scroll),
             active_id=str(astat.get("relay_id") or ""),
+            monitored_ids=monitored,
             playing=bool(astat.get("playing")),
             hits=hits,
         )
@@ -418,6 +410,8 @@ class DisplayApp:
             if r.get("id") == rid:
                 active_name = str(r.get("name") or rid)
                 break
+        if not active_name and monitored:
+            active_name = f"{len(monitored)} Relais gewählt"
         widgets.draw_footer(
             img,
             self._theme,

@@ -163,6 +163,10 @@ class LocalPanel:
             rid = str(body.get("relay_id") or "").strip()
             if rid:
                 self.audio.switch_relay(rid)
+        elif action in ("monitor", "toggle-monitor"):
+            rid = str(body.get("relay_id") or "").strip()
+            if rid:
+                self.audio.toggle_monitor(rid)
         elif action == "volume":
             self.audio.set_volume(int(body.get("volume", 50)))
         elif action == "mute":
