@@ -75,6 +75,11 @@ def _lsblk_json() -> dict[str, Any]:
 _LSBLK_CACHE = TtlCache(5.0)
 
 
+def invalidate_disk_cache() -> None:
+    """Nach Format/Mount: lsblk-Cache verwerfen (sonst alte UUID in der UI)."""
+    _LSBLK_CACHE.clear()
+
+
 def list_usb_disks(*, cached: bool = False) -> list[UsbDisk]:
     """Entfernbare / USB-Datenträger mit Partitionen auflisten."""
     data = _LSBLK_CACHE.get("lsblk", _lsblk_json) if cached else _lsblk_json()
@@ -297,6 +302,11 @@ def format_exfat(
     if not new_uuid:
         return False, "Formatiert, aber neue UUID nicht lesbar – bitte neu stecken.", ""
 
+    invalidate_disk_cache()
+    # udev/lsblk braucht oft einen Moment für die neue UUID
+    time.sleep(0.5)
+    invalidate_disk_cache()
+
     usb_cfg = dict(usb_cfg)
     usb_cfg["uuid"] = new_uuid
     ok, msg = ensure_mounted(usb_cfg)
@@ -349,13 +359,18 @@ def remove_fstab() -> tuple[bool, str]:
     return True, out or "fstab-Eintrag entfernt"
 
 
-def status_for_config(usb_cfg: dict[str, Any], *, include_disks: bool = True) -> dict[str, Any]:
+def status_for_config(
+    usb_cfg: dict[str, Any], *, include_disks: bool = True, fresh: bool = False
+) -> dict[str, Any]:
     """Status für die Web-UI. include_disks=False fürs Dashboard (ohne lsblk)."""
+    if fresh:
+        invalidate_disk_cache()
     uuid = str(usb_cfg.get("uuid") or "").strip()
     mp = Path(str(usb_cfg.get("mount_point") or DEFAULT_MOUNT))
     enabled = bool(usb_cfg.get("enabled"))
     ok, msg = is_mount_usable(mp, expect_uuid=uuid) if (enabled or mp.exists()) else (False, "deaktiviert")
-    part = find_partition_by_uuid(uuid, cached=True) if uuid else None
+    use_cache = not fresh
+    part = find_partition_by_uuid(uuid, cached=use_cache) if uuid else None
     disks: list[dict[str, Any]] = []
     if include_disks:
         disks = [
@@ -367,7 +382,7 @@ def status_for_config(usb_cfg: dict[str, Any], *, include_disks: bool = True) ->
                 "vendor": d.vendor,
                 "partitions": d.partitions,
             }
-            for d in list_usb_disks(cached=True)
+            for d in list_usb_disks(cached=use_cache)
         ]
     return {
         "enabled": enabled,

@@ -219,11 +219,17 @@ def control(key: str, action: str) -> tuple[bool, str]:
         return False, "Unbekannter Dienst."
     if action not in ACTIONS:
         return False, f"Aktion nicht erlaubt: {action}"
-    # web stop/restart: erlaubt, aber Hinweis
+    # Start-Limit nach wiederholtem Fehler zurücksetzen
+    if action in ("start", "restart"):
+        _run(["systemctl", "reset-failed", unit], sudo=True, timeout=30)
     code, _out, err = _run(["systemctl", action, unit], sudo=True, timeout=90)
     _STATUS_CACHE.clear()
     if code != 0:
-        return False, err or f"systemctl {action} fehlgeschlagen ({code})"
+        detail = _last_journal_error(unit)
+        base = err or f"systemctl {action} fehlgeschlagen ({code})"
+        if detail and detail not in base:
+            return False, f"{base} — {detail}"
+        return False, base
     if key == "multi-rx" and action in ("start", "restart"):
         clear_restart_needed()
     label = SERVICE_LABELS.get(key, unit)

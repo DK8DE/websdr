@@ -227,6 +227,43 @@
     }
   }
 
+  function rebuildUsbUuidOptions(st) {
+    const uuidSel = document.getElementById('usb_uuid');
+    if (!uuidSel || !st) return;
+    const selected = st.uuid || uuidSel.value || '';
+    const keep = [{ value: '', label: t('storage.pick') }];
+    const disks = st.disks || [];
+    disks.forEach(function (d) {
+      (d.partitions || []).forEach(function (p) {
+        if (!p.uuid) return;
+        let label = ((d.vendor || '') + ' ' + (d.model || '')).trim();
+        label += (label ? ' · ' : '') + (p.path || '') + ' · ' + (p.size || '') +
+          ' · ' + (p.fstype || '?') + ' · ' + p.uuid;
+        if (p.label) label += ' · ' + p.label;
+        if (p.mountpoint) label += ' @ ' + p.mountpoint;
+        keep.push({ value: p.uuid, label: label });
+      });
+    });
+    // Gewählte UUID nach Format noch nicht in lsblk? Trotzdem anzeigen.
+    if (selected && !keep.some(function (o) { return o.value === selected; })) {
+      keep.push({
+        value: selected,
+        label: selected + ' (' + t('storage.uuid_after_format') + ')',
+      });
+    }
+    uuidSel.innerHTML = '';
+    keep.forEach(function (o) {
+      const opt = document.createElement('option');
+      opt.value = o.value;
+      opt.textContent = o.label;
+      if (o.value && o.value === selected) opt.selected = true;
+      uuidSel.appendChild(opt);
+    });
+    if (selected) uuidSel.value = selected;
+    const fu = document.getElementById('format_uuid');
+    if (fu) fu.value = uuidSel.value || selected || '';
+  }
+
   function updateUsbStatus(st) {
     if (!st) return;
     const line = document.getElementById('usb-status-line');
@@ -238,11 +275,7 @@
     if (st.fstype) html += ' · ' + t('storage.fs_label') + ' <code id="usb-fstype">' + escapeHtml(st.fstype) + '</code>';
     if (st.free_gb != null) html += ' · ' + t('storage.free_label') + ' <span id="usb-free">' + st.free_gb + '</span> GB';
     line.innerHTML = html;
-    const uuidSel = document.getElementById('usb_uuid');
-    if (uuidSel && st.uuid && uuidSel.value !== st.uuid) {
-      const opt = Array.from(uuidSel.options).find(function (o) { return o.value === st.uuid; });
-      if (opt) uuidSel.value = st.uuid;
-    }
+    rebuildUsbUuidOptions(st);
   }
 
   function escapeHtml(s) {

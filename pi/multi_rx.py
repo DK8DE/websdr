@@ -554,10 +554,24 @@ def main() -> int:
     signal.signal(signal.SIGTERM, _request_stop)
     signal.signal(signal.SIGINT, _request_stop)
 
+    def _idle_until_stop(reason: str) -> int:
+        """Dienst aktiv halten (Type=notify + Watchdog), ohne Empfang."""
+        log.warning("%s", reason)
+        sd_ready()
+        wd_every = watchdog_interval_s() or 25.0
+        while not stop.wait(wd_every):
+            sd_watchdog()
+        sd_stopping()
+        return 0
+
     enabled = cfg.enabled_relays
     if not enabled:
-        log.error("Keine aktivierten Relais in der Config.")
-        return 1
+        # Nicht mit exit 1 beenden: sonst systemd „failed“ + Start-Limit nach SDR-Setup
+        # auf Frischinstallationen ohne aktives Relais.
+        return _idle_until_stop(
+            "Keine aktivierten Relais – Empfang pausiert. "
+            "Unter Relais mindestens eines aktivieren, dann Dienst neu starten."
+        )
 
     storage = get_storage(cfg.raw)
     if not any_target_enabled(storage):
@@ -573,8 +587,10 @@ def main() -> int:
 
     receivers = cfg.enabled_receivers
     if not receivers:
-        log.error("Keine Empfänger konfiguriert.")
-        return 1
+        return _idle_until_stop(
+            "Keine Empfänger konfiguriert – Empfang pausiert. "
+            "Unter SDR einen Empfänger hinzufügen, dann Dienst neu starten."
+        )
 
     cfg.recordings_dir.mkdir(parents=True, exist_ok=True)
 

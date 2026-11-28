@@ -108,24 +108,5 @@
     "volume": 8.0
   },
 
-  "relays": [
-    {
-      "id": "example",
-      "name": "Beispiel-Relais",
-      "enabled": false,
-      "frequency_hz": 145700000,
-      "record": true,
-      "filter": {
-        "notch_hz": [],
-        "highpass_hz": 300,
-        "lowpass_hz": 3200
-      },
-      "squelch": {},
-      "input": {
-        "enabled": false,
-        "shift_hz": -600000
-      },
-      "comment": "Frequenz und Name anpassen, dann aktivieren"
-    }
-  ]
+  "relays": []
 }

@@ -331,6 +331,9 @@ input[type="password"],
 input[type="number"],
 input[type="url"],
 input[type="file"],
+input[type="date"],
+input[type="time"],
+input[type="datetime-local"],
 select,
 textarea {
   width: 100%;
@@ -340,10 +343,173 @@ textarea {
   font: inherit;
   color: var(--ink);
   background: var(--input-bg);
+  color-scheme: inherit;
 }
 input:focus, select:focus, textarea:focus {
   outline: 2px solid #9fd0b0;
   border-color: var(--accent);
+}
+
+/* Theme-Kalender (statt natives datetime-local-Popup) */
+.dt-wrap {
+  position: relative;
+  display: flex;
+  align-items: stretch;
+  gap: 0;
+}
+.dt-wrap .dt-input {
+  flex: 1;
+  min-width: 0;
+  border-top-right-radius: 0;
+  border-bottom-right-radius: 0;
+  font-variant-numeric: tabular-nums;
+}
+.dt-toggle {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 2.55rem;
+  margin: 0;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-left: none;
+  border-radius: 0 7px 7px 0;
+  background: var(--input-bg);
+  color: var(--ink);
+  cursor: pointer;
+}
+.dt-toggle:hover {
+  color: var(--accent);
+  background: var(--status-bg);
+}
+.dt-wrap.is-open .dt-toggle,
+.dt-wrap.is-open .dt-input {
+  border-color: var(--accent);
+}
+.dt-toggle svg {
+  width: 1.15rem;
+  height: 1.15rem;
+  stroke: currentColor;
+  fill: none;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.dt-pop {
+  position: absolute;
+  z-index: 80;
+  top: calc(100% + 0.35rem);
+  left: 0;
+  min-width: min(20.5rem, 92vw);
+  padding: 0.75rem;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--card);
+  color: var(--ink);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.35);
+}
+.dt-pop[hidden] { display: none !important; }
+.dt-pop-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  margin-bottom: 0.55rem;
+}
+.dt-month {
+  font-weight: 650;
+  font-size: 0.95rem;
+}
+.dt-nav {
+  width: 2rem;
+  height: 2rem;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--input-bg);
+  color: var(--ink);
+  font-size: 1.2rem;
+  line-height: 1;
+  cursor: pointer;
+}
+.dt-nav:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.dt-weekdays {
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  gap: 0.15rem;
+  margin-bottom: 0.25rem;
+  font-size: 0.72rem;
+  color: var(--muted);
+  text-align: center;
+}
+.dt-days {
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  gap: 0.2rem;
+}
+.dt-day {
+  aspect-ratio: 1;
+  min-height: 2rem;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  font-size: 0.88rem;
+  cursor: pointer;
+}
+.dt-day:hover:not(.is-empty) {
+  border-color: var(--line);
+  background: var(--status-bg);
+}
+.dt-day.is-empty {
+  visibility: hidden;
+  pointer-events: none;
+}
+.dt-day.is-selected {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--accent);
+  font-weight: 700;
+}
+.dt-time {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0.55rem;
+  margin-top: 0.7rem;
+  padding-top: 0.65rem;
+  border-top: 1px solid var(--line);
+}
+.dt-time label {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  font-size: 0.8rem;
+  color: var(--muted);
+  margin: 0;
+}
+.dt-time input {
+  width: 100%;
+  padding: 0.4rem 0.5rem;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--input-bg);
+  color: var(--ink);
+  font: inherit;
+}
+.dt-pop-foot {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  justify-content: flex-end;
+  margin-top: 0.7rem;
+}
+.dt-pop-foot .btn.small {
+  padding: 0.35rem 0.7rem;
+  font-size: 0.85rem;
 }
 
 .row-check {

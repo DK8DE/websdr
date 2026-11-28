@@ -32,10 +32,26 @@
   <p class="muted">{{ _('logs.export_help') }}</p>
   <form method="get" action="{{ url_for('logs_export') }}" class="form-grid">
     <label>{{ _('logs.export_from') }}
-      <input type="datetime-local" name="from" value="{{ export_from }}" required>
+      <div class="dt-wrap" data-dt-picker>
+        <input class="dt-input" type="text" name="from" value="{{ export_from }}"
+               required autocomplete="off" spellcheck="false"
+               placeholder="YYYY-MM-DDTHH:MM" pattern="\d{4}-\d{2}-\d{2}T\d{2}:\d{2}">
+        <button type="button" class="dt-toggle" aria-label="{{ _('logs.dt_open') }}" title="{{ _('logs.dt_open') }}">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 9h18"/><path d="M8 3v4M16 3v4"/></svg>
+        </button>
+        <div class="dt-pop" hidden></div>
+      </div>
     </label>
     <label>{{ _('logs.export_to') }}
-      <input type="datetime-local" name="to" value="{{ export_to }}" required>
+      <div class="dt-wrap" data-dt-picker>
+        <input class="dt-input" type="text" name="to" value="{{ export_to }}"
+               required autocomplete="off" spellcheck="false"
+               placeholder="YYYY-MM-DDTHH:MM" pattern="\d{4}-\d{2}-\d{2}T\d{2}:\d{2}">
+        <button type="button" class="dt-toggle" aria-label="{{ _('logs.dt_open') }}" title="{{ _('logs.dt_open') }}">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 9h18"/><path d="M8 3v4M16 3v4"/></svg>
+        </button>
+        <div class="dt-pop" hidden></div>
+      </div>
     </label>
     <label>{{ _('logs.level') }}
       <select name="level">
@@ -86,4 +102,8 @@
   <pre class="log-view">{% for line in lines %}{{ line }}
 {% else %}{{ _('logs.empty') }}{% endfor %}</pre>
 </div>
+{% endblock %}
+
+{% block scripts %}
+<script src="{{ url_for('static', filename='datetime-picker.js') }}"></script>
 {% endblock %}

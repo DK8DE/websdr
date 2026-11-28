@@ -2031,7 +2031,8 @@ def ftp_settings():
         sd_status_now = evaluate(
             free_now, sd_cfg_now, was_stopped=live_now.get("state") == "storage_stop"
         )
-        usb_st = status_for_config(storage_now["usb"])
+        # Nach Format/Mount immer frische lsblk-Daten (neue UUID in der Dropdown-Liste)
+        usb_st = status_for_config(storage_now["usb"], fresh=True)
         player_now = get_player_cfg(cfg_now.raw)
         return {
             "messages": messages,
