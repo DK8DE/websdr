@@ -16,6 +16,7 @@
   <div class="wrap">
     {% if session.get('user') %}
     <header class="app">
+      <div class="nav-backdrop" id="nav-backdrop" hidden></div>
       <div class="header-top">
         <a class="brand" href="{{ url_for('dashboard') }}" title="{{ _('brand.status') }}">
           <img class="logo-dark" src="{{ url_for('static', filename='logo-dark.jpg') }}" alt="WebSDR" width="150" height="45">
@@ -176,15 +177,19 @@
     if (!header || !toggle || !nav) return;
     var labelOpen = {{ _('nav.menu')|tojson }};
     var labelClose = {{ _('nav.menu_close')|tojson }};
+    var backdrop = document.getElementById("nav-backdrop");
     function setNavOpen(open) {
       header.classList.toggle("nav-open", open);
       toggle.setAttribute("aria-expanded", open ? "true" : "false");
       toggle.setAttribute("aria-label", open ? labelClose : labelOpen);
       toggle.setAttribute("title", open ? labelClose : labelOpen);
+      if (backdrop) backdrop.hidden = !open;
+      document.documentElement.classList.toggle("nav-overlay-open", open);
     }
     toggle.addEventListener("click", function () {
       setNavOpen(!header.classList.contains("nav-open"));
     });
+    if (backdrop) backdrop.addEventListener("click", function () { setNavOpen(false); });
     nav.addEventListener("click", function (e) {
       if (e.target && e.target.closest && e.target.closest("a")) setNavOpen(false);
     });
