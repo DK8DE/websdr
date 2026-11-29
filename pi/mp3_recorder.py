@@ -348,9 +348,12 @@ def _encode(job: _FinishJob) -> Optional[RecordingMeta]:
     end_utc = _shift_utc(job.end_utc, -trail_s) if trail_s > 0.05 else job.end_utc
     duration_s = len(pcm) / 2 / job.sample_rate
     base = f"{job.relay_id}_{job.stamp}"
-    job.outdir.mkdir(parents=True, exist_ok=True)
-    mp3_path = job.outdir / f"{base}.mp3"
-    json_path = job.outdir / f"{base}.json"
+    # Layout: recordings/<relay>/<YYYY-MM-DD>/ – kein riesiges flaches Verzeichnis
+    rel_dir = f"{job.relay_id}/{start_utc[:10]}"
+    rec_dir = job.outdir / rel_dir
+    rec_dir.mkdir(parents=True, exist_ok=True)
+    mp3_path = rec_dir / f"{base}.mp3"
+    json_path = rec_dir / f"{base}.json"
 
     # nice + -q 7: Empfang hat Vorrang; Sprache bei 32 kbps braucht kein q≤2
     cmd = [
@@ -400,7 +403,7 @@ def _encode(job: _FinishJob) -> Optional[RecordingMeta]:
         return None
 
     wf_name = f"{base}.waveform.json"
-    wf_path = job.outdir / wf_name
+    wf_path = rec_dir / wf_name
     try:
         wf = waveform_from_pcm_bytes(pcm, job.sample_rate, wf_path)
         log.debug("Waveform: %s (%s Punkte)", wf_name, wf.get("points", 0))
@@ -425,6 +428,19 @@ def _encode(job: _FinishJob) -> Optional[RecordingMeta]:
         encoding="utf-8",
     )
     log.info("%s: %s (%.1fs, %s Byte)", job.relay_name, mp3_path.name, duration_s, check.size)
+
+    # Katalog (SQLite): Aufnahme + Zustellzeilen – der Upload-Dienst scannt nichts mehr
+    try:
+        import db
+
+        db.register_recording(
+            meta.to_dict(),
+            meta_name=json_path.name,
+            rel_dir=rel_dir,
+            size=int(check.size or 0),
+        )
+    except Exception as exc:  # noqa: BLE001
+        log.error("Katalog-Eintrag fehlgeschlagen (Rescan holt nach): %s", exc)
 
     try:
         from json_index import update_index_after_recording

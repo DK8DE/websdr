@@ -631,6 +631,29 @@ Ohne NTP können Aufnahme-Zeitstempel falsch sein.
 
 Regel: **Regelmäßig exportieren oder auf USB/NAS spiegeln**, bevor etwas schiefgeht.
 
+### Aufnahme-Datenbank (SQLite)
+
+Ab Version 2 führt der Pi einen **Katalog** aller Aufnahmen und ihres Zustellstatus (USB/NAS/FTP) in einer SQLite-Datenbank (`~/websdr/db/websdr.db`). Damit bleibt die Last auch bei Hunderttausenden Aufnahmen klein: Warteschlangen, Zähler und Index-Änderungen kommen aus indizierten Abfragen, nicht aus Ordner-Scans.
+
+- **Die Dateien bleiben die Wahrheit.** MP3 + JSON liegen weiter auf SD/USB/NAS (SD neu unter `recordings/<Relais>/<Tag>/`; alte flache Dateien werden im Hintergrund einsortiert). Die Datenbank lässt sich daraus jederzeit neu aufbauen.
+- **Tägliche Sicherung:** ein geprüfter, komprimierter Snapshot liegt lokal (`~/websdr/db_backups`, letzte 7) und auf **jedem angehakten USB/NAS** unter `backup/db/` (letzte 14). Wird ein Datenträger später angesteckt, bekommt er den neuesten Snapshot nachgeliefert. Vor jedem Update entsteht zusätzlich ein Snapshot (Tag `preupdate`).
+- **Auto-Heilung:** Fehlt die Datenbank oder ist sie defekt (z. B. nach Stromausfall), stellt der Upload-Dienst beim Start selbst den letzten brauchbaren Snapshot wieder her und gleicht ihn mit den Dateien ab; ohne Snapshot baut er den Katalog aus den Dateien neu auf. Die defekte Datei bleibt als `websdr.db.corrupt-…` erhalten.
+- **Config-Verlauf:** Jede Speicherung der `config.json` wird zusätzlich in der Datenbank festgehalten (die letzten 200 Stände) und liegt damit in jedem Snapshot auf SD, USB und NAS. Passwörter sind nicht enthalten (FTP, NAS und Login sind eigene Dateien). Fehlt nach einer Wiederherstellung die `config.json`, wird sie automatisch aus dem Verlauf angelegt; einen älteren Stand holst du dir unter **Sicherung → Config-Verlauf** oder mit `db_tools.py config-restore [ID]` zurück. Die bisherigen Config-Bundles bleiben unverändert bestehen.
+
+Unter **Sicherung → Aufnahme-Datenbank**: Jetzt sichern, Vollständig prüfen, gesicherten Stand wiederherstellen (der aktuelle Stand wird vorher gesichert, danach mit den Dateien abgeglichen) und Neuaufbau aus Dateien.
+
+Kommandozeile (auf dem Pi, im Ordner `~/websdr/bin`):
+
+| Befehl | Wirkung |
+|---|---|
+| `../venv/bin/python db_tools.py status` | Größe, Integrität, Zähler, Snapshots |
+| `... db_tools.py backup` | Snapshot jetzt anlegen |
+| `... db_tools.py list` | Snapshots auflisten |
+| `... db_tools.py restore [Name]` | wiederherstellen (ohne Name: neuester) |
+| `... db_tools.py rebuild` | Katalog aus den Dateien neu aufbauen |
+
+**E) Datenbank defekt / SD-Karte getauscht:** WebSDR installieren, Config-Bundle importieren, USB/NAS mit `backup/db/` anstecken und unter **Sicherung → Aufnahme-Datenbank** den neuesten Stand wiederherstellen (oder Neuaufbau). Danach prüft der Upload-Dienst den Zustellstatus selbst weiter.
+
 ---
 
 ## 15. Update
@@ -640,6 +663,8 @@ Regel: **Regelmäßig exportieren oder auf USB/NAS spiegeln**, bevor etwas schie
 | Erneut prüfen | GitHub nach neuer Version fragen |
 | Changelog | Was ist neu |
 | Einspielen | Release-`tar.gz` laden und anwenden (Config/Passwörter/Aufnahmen bleiben) |
+
+**Update auf Version 2 (SQLite):** Beim ersten Start importiert der Upload-Dienst die vorhandenen Aufnahmen und den bisherigen Upload-Stand (`upload_state.json`, bleibt als `upload_state.json.pre-sqlite` erhalten) in die Datenbank. Das dauert grob eine Minute je 20.000 Aufnahmen; solange wartet die Warteschlange. Danach werden alte Aufnahmen im Hintergrund in `relay/tag`-Ordner einsortiert.
 
 Hinweis auch auf der Status-Seite. CLI siehe README.
 

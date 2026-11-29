@@ -1519,7 +1519,7 @@ def backup_page():
                     "queued_utc": __import__("datetime")
                     .datetime.now(__import__("datetime").timezone.utc)
                     .strftime("%Y-%m-%dT%H:%M:%SZ"),
-                    "count": count_archive_recordings(roots[src]),
+                    "count": count_archive_recordings(roots[src], src),
                 }
                 save_state(st)
                 flash(
@@ -1532,6 +1532,62 @@ def backup_page():
                     "ok",
                 )
             return redirect(url_for("backup_page"))
+
+        if section == "db_tools":
+            import db_backup
+            import db as _db
+
+            loc = getattr(g, "locale", "de")
+            if action == "backup":
+                info = db_backup.backup_now(raw, tag="manual")
+                if info.get("ok"):
+                    flash(
+                        i18n_t("db.backup_ok", loc, name=info.get("name", ""))
+                        + (f" → {', '.join(info.get('disks') or [])}" if info.get("disks") else ""),
+                        "ok",
+                    )
+                else:
+                    flash(i18n_t("db.backup_err", loc, err=info.get("error", "?")), "err")
+            elif action == "check":
+                ok, msg = _db.integrity_ok(quick=False)
+                flash(i18n_t("db.check_ok", loc) if ok else i18n_t("db.check_err", loc, err=msg), "ok" if ok else "err")
+            elif action == "restore":
+                snap = (request.form.get("snapshot") or "").strip()
+                if not snap:
+                    flash(i18n_t("db.restore_none", loc), "warn")
+                else:
+                    ok, msg = db_backup.restore_snapshot(snap, cfg)
+                    flash(msg, "ok" if ok else "err")
+                    log.info("DB-Restore: %s", msg)
+            elif action == "config_restore":
+                try:
+                    cid = int(request.form.get("config_id") or 0)
+                except ValueError:
+                    cid = 0
+                if not cid:
+                    flash(i18n_t("db.restore_none", loc), "warn")
+                else:
+                    ok, msg = db_backup.restore_config(cid)
+                    flash(msg, "ok" if ok else "err")
+                    log.info("Config aus Verlauf: %s", msg)
+                    if ok:
+                        mark_restart_needed("Config aus Datenbank-Verlauf wiederhergestellt")
+                        _mirror_storage_backup(_cfg().raw)
+            elif action == "rebuild":
+                import subprocess
+                import sys as _sys
+
+                try:
+                    subprocess.Popen(
+                        [_sys.executable, str(Path(__file__).resolve().parent.parent / "db_tools.py"), "rebuild", "--task"],
+                        start_new_session=True,
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                    )
+                    flash(i18n_t("db.rebuild_started", loc), "ok")
+                except OSError as exc:
+                    flash(i18n_t("db.backup_err", loc, err=str(exc)), "err")
+            return redirect(url_for("backup_page") + "#db-card")
 
         if section == "import" or action == "import":
             f = request.files.get("bundle")
@@ -1598,7 +1654,7 @@ def backup_page():
             last.append(p.name)
 
     reupload_sources = [
-        {"name": n, "count": count_archive_recordings(r), "path": str(r)}
+        {"name": n, "count": count_archive_recordings(r, n), "path": str(r)}
         for n, r in roots.items()
     ]
     storage = get_storage(cfg.raw)
@@ -1608,8 +1664,41 @@ def backup_page():
         for n, r in roots.items()
     ]
 
+    db_info: dict = {}
+    db_snaps: list = []
+    try:
+        import db as _db
+        import db_backup
+        import db_migrate
+
+        ms = db_migrate.migration_status()
+        ok_i, msg_i = _db.integrity_ok(quick=True)
+        binfo = _db.kv_get("db_backup_info") or {}
+        db_info = {
+            "size_kb": _db.db_size_bytes() // 1024,
+            "recordings": ms.get("recordings", 0),
+            "flat_left": ms.get("flat_left", 0),
+            "migrated": ms.get("done", False),
+            "integrity_ok": ok_i,
+            "integrity": msg_i,
+            "last_ts": binfo.get("ts", ""),
+            "last_ok": binfo.get("ok", True),
+            "last_name": binfo.get("name", ""),
+            "last_error": binfo.get("error", ""),
+            "task": _db.kv_get("db_task") or {},
+            "restored_from": _db.kv_get("restored_from") or {},
+        }
+        db_snaps = db_backup.list_snapshots(cfg.raw)
+        db_cfg_hist = _db.config_history_list(15)
+    except Exception as exc:  # noqa: BLE001
+        db_info = {"error": str(exc)}
+        db_cfg_hist = []
+
     return render_template(
         "backup.html",
+        db_info=db_info,
+        db_snaps=db_snaps,
+        db_cfg_hist=db_cfg_hist,
         max_kb=MAX_IMPORT_BYTES // 1000,
         last_backups=last,
         ftp_only_reminder=needs_manual_export_reminder(cfg.raw),

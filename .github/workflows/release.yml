@@ -51,6 +51,7 @@ jobs:
             packaging/systemd/websdr-display.service \
             packaging/setup-display-hw.sh packaging/99-websdr-display.rules \
             pi/local_panel.py \
+            pi/db.py pi/db_migrate.py pi/db_backup.py pi/db_tools.py \
             docs/manual-de.md docs/manual-en.md docs/build-pdf.sh; do
             if [[ ! -e "$req" ]]; then
               echo "::error::Pflichtpfad fehlt: $req"

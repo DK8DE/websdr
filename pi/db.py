@@ -1,0 +1,856 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+SQLite-Katalog für Aufnahmen, Zustellstatus und Sync-Zustand.
+
+Warum: Bisher wurde der Zustand bei jedem Zyklus aus dem Dateisystem abgeleitet
+(Scan über alle Aufnahmen) und als komplettes upload_state.json gespeichert.
+Mit 100.000+ Dateien skaliert das nicht. Die Datenbank liefert:
+
+  * recordings   – Katalog (eine Zeile je Aufnahme, Pfad = rel_dir)
+  * deliveries   – Zustellstatus je Aufnahme und Ziel (usb/nas/ftp), indiziert
+  * kv           – kleine Zustandswerte (Jobs, Zeitstempel)
+  * sigs         – Datei-Signaturen (Index/Seite) für den FTP-Abgleich
+  * index_dirty  – geänderte Index-Dateien je Ziel (kein Baum-Scan mehr nötig)
+  * archive_files– Katalog der MP3s auf USB/NAS (kein rglob mehr nötig)
+
+Die Dateien (MP3 + JSON) bleiben die Wahrheit: die DB ist jederzeit aus den
+Dateien neu aufbaubar (db_migrate.rebuild_*).
+
+SQLite im WAL-Modus ist mehrprozessfähig (multi_rx, Upload, Web).
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import sqlite3
+import threading
+import time
+from collections.abc import MutableMapping
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any, Iterable, Iterator, Optional
+
+from runtime_home import HOME
+
+TARGETS = ("usb", "nas", "ftp")
+SCHEMA_VERSION = 1
+
+DB_DIR = Path(os.environ.get("WEBSDR_DB_DIR") or (HOME / "db"))
+DB_PATH = DB_DIR / "websdr.db"
+
+OPEN_STATUSES = ("pending", "error", "")
+ERROR_RETRY_S = 60  # fehlgeschlagene Zustellungen frühestens nach 60 s erneut
+
+_local = threading.local()
+_schema_lock = threading.Lock()
+_schema_ready: set[str] = set()
+
+
+def utc_now() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _utc_ago(seconds: float) -> str:
+    return (datetime.now(timezone.utc) - timedelta(seconds=seconds)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def set_db_path(path: Path) -> None:
+    """Nur für Tests/Tools: anderen DB-Pfad verwenden."""
+    global DB_PATH, DB_DIR
+    close_conn()
+    DB_PATH = Path(path)
+    DB_DIR = DB_PATH.parent
+
+
+# ------------------------------------------------------------------ Verbindung
+
+_SCHEMA = """
+CREATE TABLE IF NOT EXISTS kv(
+  k TEXT PRIMARY KEY,
+  v TEXT NOT NULL
+) WITHOUT ROWID;
+
+CREATE TABLE IF NOT EXISTS recordings(
+  stem TEXT PRIMARY KEY,
+  relay TEXT NOT NULL,
+  day TEXT NOT NULL,
+  hour INTEGER NOT NULL DEFAULT 0,
+  start_utc TEXT NOT NULL,
+  end_utc TEXT,
+  duration_s REAL,
+  frequency_hz REAL,
+  relay_name TEXT,
+  mp3 TEXT NOT NULL,
+  waveform TEXT NOT NULL DEFAULT '',
+  meta TEXT NOT NULL,
+  rel_dir TEXT NOT NULL DEFAULT '',
+  size INTEGER NOT NULL DEFAULT 0,
+  local_present INTEGER NOT NULL DEFAULT 1,
+  created_utc TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS rec_relay_day ON recordings(relay, day, hour);
+CREATE INDEX IF NOT EXISTS rec_day ON recordings(day);
+CREATE INDEX IF NOT EXISTS rec_local_day ON recordings(local_present, day);
+CREATE INDEX IF NOT EXISTS rec_local_start ON recordings(local_present, start_utc);
+CREATE INDEX IF NOT EXISTS rec_reldir ON recordings(rel_dir);
+
+CREATE TABLE IF NOT EXISTS deliveries(
+  stem TEXT NOT NULL,
+  target TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'pending',
+  attempts INTEGER NOT NULL DEFAULT 0,
+  last_error TEXT NOT NULL DEFAULT '',
+  updated_utc TEXT NOT NULL DEFAULT '',
+  verified_utc TEXT NOT NULL DEFAULT '',
+  PRIMARY KEY(stem, target)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS del_target_status ON deliveries(target, status);
+
+CREATE TABLE IF NOT EXISTS sigs(
+  scope TEXT NOT NULL,
+  rel TEXT NOT NULL,
+  val TEXT NOT NULL,
+  PRIMARY KEY(scope, rel)
+) WITHOUT ROWID;
+
+CREATE TABLE IF NOT EXISTS index_dirty(
+  target TEXT NOT NULL,
+  rel TEXT NOT NULL,
+  PRIMARY KEY(target, rel)
+) WITHOUT ROWID;
+
+CREATE TABLE IF NOT EXISTS archive_files(
+  root TEXT NOT NULL,
+  relay TEXT NOT NULL,
+  day TEXT NOT NULL,
+  name TEXT NOT NULL,
+  size INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY(root, relay, day, name)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS arch_root_day ON archive_files(root, relay, day);
+
+CREATE TABLE IF NOT EXISTS config_history(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  ts TEXT NOT NULL,
+  source TEXT NOT NULL DEFAULT '',
+  sha TEXT NOT NULL,
+  content TEXT NOT NULL
+);
+"""
+
+
+def _configure(conn: sqlite3.Connection) -> None:
+    conn.execute("PRAGMA busy_timeout=60000")
+    conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute("PRAGMA synchronous=NORMAL")
+    conn.execute("PRAGMA temp_store=MEMORY")
+    conn.execute("PRAGMA cache_size=-8000")  # ~8 MB je Verbindung
+    conn.execute("PRAGMA wal_autocheckpoint=2000")
+
+
+def _ensure_schema(conn: sqlite3.Connection) -> None:
+    key = str(DB_PATH)
+    if key in _schema_ready:
+        return
+    with _schema_lock:
+        if key in _schema_ready:
+            return
+        conn.executescript(_SCHEMA)
+        row = conn.execute("SELECT v FROM kv WHERE k='schema_version'").fetchone()
+        cur = int(json.loads(row[0])) if row else 0
+        if cur < SCHEMA_VERSION:
+            # Künftige Schema-Migrationen hier in Reihenfolge anhängen.
+            conn.execute(
+                "INSERT OR REPLACE INTO kv(k,v) VALUES('schema_version',?)",
+                (json.dumps(SCHEMA_VERSION),),
+            )
+        _schema_ready.add(key)
+
+
+def get_conn() -> sqlite3.Connection:
+    """Verbindung des aktuellen Threads (pro Prozess/Thread eigene Verbindung)."""
+    conn = getattr(_local, "conn", None)
+    if (
+        conn is not None
+        and getattr(_local, "pid", None) == os.getpid()
+        and getattr(_local, "path", None) == str(DB_PATH)
+    ):
+        return conn
+    DB_DIR.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(str(DB_PATH), timeout=60, isolation_level=None, check_same_thread=False)
+    conn.row_factory = sqlite3.Row
+    _configure(conn)
+    _ensure_schema(conn)
+    _local.conn = conn
+    _local.pid = os.getpid()
+    _local.path = str(DB_PATH)
+    return conn
+
+
+def close_conn() -> None:
+    conn = getattr(_local, "conn", None)
+    if conn is not None:
+        try:
+            conn.close()
+        except Exception:  # noqa: BLE001
+            pass
+    _local.conn = None
+
+
+class tx:
+    """Transaktion: with db.tx() as c: …  (BEGIN IMMEDIATE, Commit/Rollback)."""
+
+    def __enter__(self) -> sqlite3.Connection:
+        self.conn = get_conn()
+        self.conn.execute("BEGIN IMMEDIATE")
+        return self.conn
+
+    def __exit__(self, exc_type, exc, tb) -> None:
+        if exc_type is None:
+            self.conn.execute("COMMIT")
+        else:
+            try:
+                self.conn.execute("ROLLBACK")
+            except sqlite3.Error:
+                pass
+
+
+# ------------------------------------------------------------------ kv
+
+def kv_get(key: str, default: Any = None) -> Any:
+    row = get_conn().execute("SELECT v FROM kv WHERE k=?", (key,)).fetchone()
+    if row is None:
+        return default
+    try:
+        return json.loads(row[0])
+    except ValueError:
+        return default
+
+
+def kv_set(key: str, value: Any) -> None:
+    get_conn().execute(
+        "INSERT OR REPLACE INTO kv(k,v) VALUES(?,?)",
+        (key, json.dumps(value, ensure_ascii=False, separators=(",", ":"))),
+    )
+
+
+def kv_del(key: str) -> None:
+    get_conn().execute("DELETE FROM kv WHERE k=?", (key,))
+
+
+def kv_all() -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    for row in get_conn().execute("SELECT k,v FROM kv"):
+        try:
+            out[row[0]] = json.loads(row[1])
+        except ValueError:
+            continue
+    return out
+
+
+# ------------------------------------------------------------------ sigs
+
+class SigMap(MutableMapping):
+    """dict-Schnittstelle über die Tabelle sigs (Index-/Seiten-Signaturen)."""
+
+    def __init__(self, scope: str) -> None:
+        self.scope = scope
+
+    def __getitem__(self, key: str) -> str:
+        row = get_conn().execute(
+            "SELECT val FROM sigs WHERE scope=? AND rel=?", (self.scope, key)
+        ).fetchone()
+        if row is None:
+            raise KeyError(key)
+        return row[0]
+
+    def get(self, key: str, default: Any = None) -> Any:
+        row = get_conn().execute(
+            "SELECT val FROM sigs WHERE scope=? AND rel=?", (self.scope, key)
+        ).fetchone()
+        return default if row is None else row[0]
+
+    def __setitem__(self, key: str, value: str) -> None:
+        get_conn().execute(
+            "INSERT OR REPLACE INTO sigs(scope,rel,val) VALUES(?,?,?)",
+            (self.scope, key, str(value)),
+        )
+
+    def __delitem__(self, key: str) -> None:
+        cur = get_conn().execute("DELETE FROM sigs WHERE scope=? AND rel=?", (self.scope, key))
+        if cur.rowcount == 0:
+            raise KeyError(key)
+
+    def __contains__(self, key: object) -> bool:
+        return (
+            get_conn().execute(
+                "SELECT 1 FROM sigs WHERE scope=? AND rel=?", (self.scope, key)
+            ).fetchone()
+            is not None
+        )
+
+    def __iter__(self) -> Iterator[str]:
+        return iter([r[0] for r in get_conn().execute("SELECT rel FROM sigs WHERE scope=?", (self.scope,))])
+
+    def __len__(self) -> int:
+        return int(get_conn().execute("SELECT COUNT(*) FROM sigs WHERE scope=?", (self.scope,)).fetchone()[0])
+
+    def clear(self) -> None:
+        get_conn().execute("DELETE FROM sigs WHERE scope=?", (self.scope,))
+
+    def replace_all(self, mapping: dict[str, str]) -> None:
+        with tx() as c:
+            c.execute("DELETE FROM sigs WHERE scope=?", (self.scope,))
+            c.executemany(
+                "INSERT OR REPLACE INTO sigs(scope,rel,val) VALUES(?,?,?)",
+                [(self.scope, k, str(v)) for k, v in mapping.items()],
+            )
+
+
+# ------------------------------------------------------------------ Aufnahmen
+
+def normalize_relay(relay_id: str) -> str:
+    rid = str(relay_id or "unknown")
+    return "db0xk" if rid == "kalmit" else rid
+
+
+def rel_dir_for(relay: str, day: str) -> str:
+    return f"{normalize_relay(relay)}/{day}"
+
+
+def day_of(start_utc: str) -> str:
+    return (start_utc or "")[:10]
+
+
+def _enabled_now() -> list[str]:
+    try:
+        from config_loader import load_config
+        from storage_targets import enabled_targets, get_storage
+
+        return enabled_targets(get_storage(load_config().raw))
+    except Exception:  # noqa: BLE001
+        return ["ftp"]
+
+
+def register_recording(
+    meta: dict[str, Any],
+    *,
+    meta_name: str,
+    rel_dir: str,
+    size: int = 0,
+    local_present: bool = True,
+    enabled: Optional[list[str]] = None,
+    conn: Optional[sqlite3.Connection] = None,
+    new_deliveries: bool = True,
+) -> Optional[str]:
+    """Aufnahme im Katalog anlegen/aktualisieren; fehlende Zustellzeilen anlegen."""
+    start = str(meta.get("start_utc") or meta.get("start") or "")
+    if not start:
+        return None
+    stem = meta_name[:-5] if meta_name.endswith(".json") else Path(meta_name).stem
+    relay = normalize_relay(str(meta.get("relay_id") or "unknown"))
+    day = day_of(start)
+    try:
+        hour = int(start[11:13])
+    except ValueError:
+        hour = 0
+    mp3 = str(meta.get("filename") or f"{stem}.mp3")
+    wf = str(meta.get("waveform_file") or "")
+    c = conn or get_conn()
+    c.execute(
+        """INSERT INTO recordings(stem,relay,day,hour,start_utc,end_utc,duration_s,frequency_hz,
+                                  relay_name,mp3,waveform,meta,rel_dir,size,local_present,created_utc)
+           VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+           ON CONFLICT(stem) DO UPDATE SET
+             relay=excluded.relay, day=excluded.day, hour=excluded.hour,
+             start_utc=excluded.start_utc, end_utc=excluded.end_utc,
+             duration_s=excluded.duration_s, frequency_hz=excluded.frequency_hz,
+             relay_name=excluded.relay_name, mp3=excluded.mp3, waveform=excluded.waveform,
+             meta=excluded.meta, rel_dir=excluded.rel_dir, size=excluded.size,
+             local_present=excluded.local_present""",
+        (
+            stem, relay, day, hour, start, meta.get("end_utc"), meta.get("duration_s"),
+            meta.get("frequency_hz"), meta.get("relay_name") or "", mp3, wf, meta_name,
+            rel_dir, int(size or 0), 1 if local_present else 0, utc_now(),
+        ),
+    )
+    if new_deliveries:
+        en = enabled if enabled is not None else _enabled_now()
+        now = utc_now()
+        c.executemany(
+            "INSERT OR IGNORE INTO deliveries(stem,target,status,updated_utc) VALUES(?,?,?,?)",
+            [(stem, t, "pending" if t in en else "disabled", now) for t in TARGETS],
+        )
+    return stem
+
+
+def locate_dir(rec_root: Path, row: sqlite3.Row) -> Path:
+    """Verzeichnis der Aufnahme: rel_dir, sonst Alternative (flach ↔ Relais/Tag)."""
+    primary = rec_root / row["rel_dir"] if row["rel_dir"] else rec_root
+    if (primary / row["meta"]).is_file() or (primary / row["mp3"]).is_file():
+        return primary
+    alt = rec_root if row["rel_dir"] else rec_root / rel_dir_for(row["relay"], row["day"])
+    if (alt / row["meta"]).is_file() or (alt / row["mp3"]).is_file():
+        return alt
+    return primary
+
+
+def row_item(rec_root: Path, row: sqlite3.Row) -> tuple[str, Path, dict[str, Any]]:
+    """(stem, meta_path, meta) – kompatibel zu den bisherigen Upload-Funktionen."""
+    d = locate_dir(rec_root, row)
+    meta = {
+        "relay_id": row["relay"],
+        "relay_name": row["relay_name"] or "",
+        "frequency_hz": row["frequency_hz"],
+        "start_utc": row["start_utc"],
+        "end_utc": row["end_utc"],
+        "duration_s": row["duration_s"],
+        "filename": row["mp3"],
+        "waveform_file": row["waveform"] or "",
+        "_dir": str(d),
+    }
+    return row["stem"], d / row["meta"], meta
+
+
+def get_recording(stem: str) -> Optional[sqlite3.Row]:
+    return get_conn().execute("SELECT * FROM recordings WHERE stem=?", (stem,)).fetchone()
+
+
+def set_local_missing(stem: str) -> None:
+    get_conn().execute("UPDATE recordings SET local_present=0 WHERE stem=?", (stem,))
+
+
+def delete_recording(stem: str) -> None:
+    with tx() as c:
+        c.execute("DELETE FROM deliveries WHERE stem=?", (stem,))
+        c.execute("DELETE FROM recordings WHERE stem=?", (stem,))
+
+
+# ------------------------------------------------------------------ Zustellung
+
+def mark(
+    stem: str,
+    target: str,
+    status: str,
+    *,
+    error: str = "",
+    bump: bool = False,
+    verified: bool = False,
+) -> None:
+    now = utc_now()
+    c = get_conn()
+    c.execute(
+        "INSERT OR IGNORE INTO deliveries(stem,target,status,updated_utc) VALUES(?,?,?,?)",
+        (stem, target, "pending", now),
+    )
+    c.execute(
+        """UPDATE deliveries SET status=?, last_error=?, updated_utc=?,
+               attempts=attempts+?, verified_utc=CASE WHEN ? THEN ? ELSE verified_utc END
+           WHERE stem=? AND target=?""",
+        (status, error[:500] if error else "", now, 1 if bump else 0, 1 if verified else 0, now, stem, target),
+    )
+
+
+def sync_enabled_targets(enabled: list[str]) -> bool:
+    """
+    Aktive Ziele mit der DB abgleichen (nur bei Änderung, ein SQL-Statement je Ziel).
+    Aktiviert: disabled → pending (nur lokal vorhandene Aufnahmen).
+    Deaktiviert: offene (pending/error) → disabled; completed bleibt erhalten.
+    """
+    key = ",".join(sorted(enabled))
+    if kv_get("enabled_targets") == key:
+        return False
+    with tx() as c:
+        for t in TARGETS:
+            if t in enabled:
+                c.execute(
+                    """UPDATE deliveries SET status='pending', updated_utc=?
+                       WHERE target=? AND status='disabled'
+                         AND stem IN (SELECT stem FROM recordings WHERE local_present=1)""",
+                    (utc_now(), t),
+                )
+            else:
+                c.execute(
+                    """UPDATE deliveries SET status='disabled', last_error=''
+                       WHERE target=? AND status IN ('pending','error','')""",
+                    (t,),
+                )
+                # Deaktiviertes Ziel: Index-Merkliste verwerfen, bei Aktivierung Voll-Abgleich
+                c.execute("DELETE FROM index_dirty WHERE target=?", (t,))
+                c.execute("INSERT OR REPLACE INTO kv(k,v) VALUES(?,?)", (f"index_full:{t}", "true"))
+        c.execute("INSERT OR REPLACE INTO kv(k,v) VALUES('enabled_targets',?)", (json.dumps(key),))
+    return True
+
+
+def has_flat_rows() -> bool:
+    """Gibt es noch Aufnahmen im alten flachen Layout (rel_dir='')?"""
+    return (
+        get_conn().execute("SELECT 1 FROM recordings WHERE rel_dir='' AND local_present=1 LIMIT 1").fetchone()
+        is not None
+    )
+
+
+def pending_rows(
+    target: str,
+    *,
+    enabled: list[str],
+    limit: int = 50,
+    honor_backoff: bool = True,
+) -> list[sqlite3.Row]:
+    """Offene Zustellungen eines Ziels, neueste zuerst."""
+    sql = (
+        "SELECT r.* FROM deliveries d JOIN recordings r ON r.stem=d.stem "
+        "WHERE d.target=? AND d.status IN ('pending','error','') AND r.local_present=1"
+    )
+    params: list[Any] = [target]
+    if honor_backoff:
+        sql += " AND (d.status!='error' OR d.updated_utc<=?)"
+        params.append(_utc_ago(ERROR_RETRY_S))
+    if target == "ftp" and "usb" in enabled:
+        # lokal zuerst: FTP wartet auf USB (NAS blockiert nicht, defektes USB auch nicht)
+        sql += (
+            " AND NOT EXISTS (SELECT 1 FROM deliveries u WHERE u.stem=d.stem "
+            "AND u.target='usb' AND u.status IN ('pending',''))"
+        )
+    sql += " ORDER BY r.start_utc DESC LIMIT ?"
+    params.append(int(limit))
+    return get_conn().execute(sql, params).fetchall()
+
+
+def pending_count(target: str) -> int:
+    row = get_conn().execute(
+        """SELECT COUNT(*) FROM deliveries d JOIN recordings r ON r.stem=d.stem
+           WHERE d.target=? AND d.status IN ('pending','error','') AND r.local_present=1""",
+        (target,),
+    ).fetchone()
+    return int(row[0])
+
+
+def any_open(targets: Iterable[str]) -> bool:
+    ts = list(targets)
+    if not ts:
+        return False
+    q = ",".join("?" for _ in ts)
+    row = get_conn().execute(
+        f"""SELECT 1 FROM deliveries d JOIN recordings r ON r.stem=d.stem
+            WHERE d.target IN ({q}) AND d.status IN ('pending','error','')
+              AND r.local_present=1 LIMIT 1""",
+        ts,
+    ).fetchone()
+    return row is not None
+
+
+def open_count(targets: Iterable[str]) -> int:
+    ts = list(targets)
+    if not ts:
+        return 0
+    q = ",".join("?" for _ in ts)
+    row = get_conn().execute(
+        f"""SELECT COUNT(DISTINCT d.stem) FROM deliveries d JOIN recordings r ON r.stem=d.stem
+            WHERE d.target IN ({q}) AND d.status IN ('pending','error','')
+              AND r.local_present=1""",
+        ts,
+    ).fetchone()
+    return int(row[0])
+
+
+def queue_counts() -> dict[str, dict[str, int]]:
+    """Status-Zähler je Ziel (index-only Scan über deliveries)."""
+    out: dict[str, dict[str, int]] = {
+        t: {"pending": 0, "error": 0, "completed": 0, "disabled": 0} for t in TARGETS
+    }
+    for row in get_conn().execute("SELECT target,status,COUNT(*) FROM deliveries GROUP BY target,status"):
+        t, st, n = row[0], row[1] or "pending", int(row[2])
+        if t not in out:
+            continue
+        if st not in out[t]:
+            st = "pending"
+        out[t][st] += n
+    return out
+
+
+def last_errors(limit: int = 5) -> list[tuple[str, str]]:
+    rows = get_conn().execute(
+        "SELECT target,last_error FROM deliveries WHERE status='error' AND last_error!='' "
+        "ORDER BY updated_utc DESC LIMIT ?",
+        (limit,),
+    ).fetchall()
+    return [(r[0], r[1]) for r in rows]
+
+
+def requeue_ftp_window(cutoff_day: str) -> int:
+    """FTP für lokal vorhandene Aufnahmen im remote_days-Fenster wieder auf pending."""
+    cur = get_conn().execute(
+        """UPDATE deliveries SET status='pending', last_error='', verified_utc='', updated_utc=?
+           WHERE target='ftp' AND status IN ('completed','disabled','error')
+             AND stem IN (SELECT stem FROM recordings WHERE local_present=1 AND day>=?)""",
+        (utc_now(), cutoff_day),
+    )
+    return int(cur.rowcount)
+
+
+def reverify_rows(*, older_than_s: float, limit: int) -> list[sqlite3.Row]:
+    """FTP-completed ohne frische Verifikation (für den rotierenden Remote-Abgleich)."""
+    return get_conn().execute(
+        """SELECT r.*, d.verified_utc AS verified_utc, d.updated_utc AS del_updated
+           FROM deliveries d JOIN recordings r ON r.stem=d.stem
+           WHERE d.target='ftp' AND d.status='completed' AND r.local_present=1
+             AND (d.verified_utc='' OR d.verified_utc<=?) AND d.updated_utc<=?
+           ORDER BY d.verified_utc ASC, r.start_utc ASC LIMIT ?""",
+        (_utc_ago(older_than_s), _utc_ago(900), int(limit)),
+    ).fetchall()
+
+
+def touch_verified(stems: list[str]) -> None:
+    if not stems:
+        return
+    now = utc_now()
+    with tx() as c:
+        c.executemany(
+            "UPDATE deliveries SET verified_utc=? WHERE stem=? AND target='ftp'",
+            [(now, s) for s in stems],
+        )
+
+
+# ------------------------------------------------------------------ Aufräumen
+
+def required_targets(enabled: list[str], ignore_nas_if_ftp_ok: bool) -> list[str]:
+    req = list(enabled)
+    if ignore_nas_if_ftp_ok and "ftp" in enabled and "nas" in req:
+        req.remove("nas")
+    return req
+
+
+def _done_clause(req: list[str]) -> tuple[str, list[Any]]:
+    if not req:
+        return "1=1", []
+    q = ",".join("?" for _ in req)
+    return (
+        f"(SELECT COUNT(*) FROM deliveries d WHERE d.stem=r.stem AND d.target IN ({q}) "
+        f"AND d.status='completed')=?",
+        [*req, len(req)],
+    )
+
+
+def local_cleanup_rows(local_cutoff_day: str, req: list[str], limit: int = 2000) -> list[sqlite3.Row]:
+    """Lokal vorhandene Aufnahmen älter als local_days, alle Pflichtziele fertig."""
+    clause, params = _done_clause(req)
+    return get_conn().execute(
+        f"SELECT r.* FROM recordings r WHERE r.local_present=1 AND r.day<? AND {clause} LIMIT ?",
+        [local_cutoff_day, *params, int(limit)],
+    ).fetchall()
+
+
+def expired_rows(remote_cutoff_day: str, req: list[str], limit: int = 2000) -> list[sqlite3.Row]:
+    """Aufnahmen älter als remote_days, alle Pflichtziele fertig (Meta + Zeile löschen)."""
+    clause, params = _done_clause(req)
+    return get_conn().execute(
+        f"SELECT r.* FROM recordings r WHERE r.day<? AND {clause} LIMIT ?",
+        [remote_cutoff_day, *params, int(limit)],
+    ).fetchall()
+
+
+# ------------------------------------------------------------------ Statistik
+
+def recording_stats(today: str) -> dict[str, Any]:
+    c = get_conn()
+    total = int(c.execute("SELECT COUNT(*) FROM recordings WHERE local_present=1").fetchone()[0])
+    today_n = int(
+        c.execute("SELECT COUNT(*) FROM recordings WHERE day=? AND local_present=1", (today,)).fetchone()[0]
+    )
+    last = c.execute(
+        "SELECT mp3,start_utc FROM recordings WHERE local_present=1 ORDER BY start_utc DESC LIMIT 1"
+    ).fetchone()
+    return {
+        "total": total,
+        "today": today_n,
+        "last_name": last["mp3"] if last else "",
+        "last_utc": last["start_utc"] if last else "",
+    }
+
+
+def recordings_count() -> int:
+    return int(get_conn().execute("SELECT COUNT(*) FROM recordings").fetchone()[0])
+
+
+# ------------------------------------------------------------------ Index-Dirty
+
+def mark_index_dirty(rel: str, targets: Iterable[str] = TARGETS) -> None:
+    rel = rel.replace("\\", "/").lstrip("/")
+    if not rel:
+        return
+    get_conn().executemany(
+        "INSERT OR IGNORE INTO index_dirty(target,rel) VALUES(?,?)",
+        [(t, rel) for t in targets],
+    )
+
+
+def take_index_dirty(target: str, limit: int = 5000) -> list[str]:
+    rows = get_conn().execute(
+        "SELECT rel FROM index_dirty WHERE target=? LIMIT ?", (target, int(limit))
+    ).fetchall()
+    return [r[0] for r in rows]
+
+
+def clear_index_dirty(target: str, rels: Iterable[str]) -> None:
+    rels = list(rels)
+    if not rels:
+        return
+    with tx() as c:
+        c.executemany("DELETE FROM index_dirty WHERE target=? AND rel=?", [(target, r) for r in rels])
+
+
+def has_index_dirty(target: str) -> bool:
+    return (
+        get_conn().execute("SELECT 1 FROM index_dirty WHERE target=? LIMIT 1", (target,)).fetchone()
+        is not None
+    )
+
+
+def request_full_index_sync(targets: Iterable[str] = TARGETS) -> None:
+    for t in targets:
+        kv_set(f"index_full:{t}", True)
+
+
+def full_index_requested(target: str) -> bool:
+    return bool(kv_get(f"index_full:{target}", False))
+
+
+def clear_full_index_request(target: str) -> None:
+    kv_del(f"index_full:{target}")
+
+
+# ------------------------------------------------------------------ Archiv (USB/NAS)
+
+def archive_replace(root: str, rows: list[tuple[str, str, str, int]]) -> None:
+    """Komplett-Einlesen eines Datenträgers: rows = (relay, day, name, size)."""
+    with tx() as c:
+        c.execute("DELETE FROM archive_files WHERE root=?", (root,))
+        c.executemany(
+            "INSERT OR REPLACE INTO archive_files(root,relay,day,name,size) VALUES(?,?,?,?,?)",
+            [(root, *r) for r in rows],
+        )
+    kv_set(f"archive_scanned:{root}", utc_now())
+
+
+def archive_add(root: str, relay: str, day: str, name: str, size: int = 0) -> None:
+    if not name.endswith(".mp3"):
+        return
+    get_conn().execute(
+        "INSERT OR REPLACE INTO archive_files(root,relay,day,name,size) VALUES(?,?,?,?,?)",
+        (root, relay, day, name, int(size)),
+    )
+
+
+def archive_remove_day(root: str, relay: str, day: str) -> None:
+    get_conn().execute("DELETE FROM archive_files WHERE root=? AND relay=? AND day=?", (root, relay, day))
+
+
+def archive_count(root: str) -> int:
+    return int(get_conn().execute("SELECT COUNT(*) FROM archive_files WHERE root=?", (root,)).fetchone()[0])
+
+
+def archive_scanned(root: str) -> bool:
+    return bool(kv_get(f"archive_scanned:{root}"))
+
+
+def archive_missing(src_root: str, dst_root: str, limit: int = 0) -> int:
+    """Anzahl MP3s, die in src, aber nicht in dst liegen."""
+    row = get_conn().execute(
+        """SELECT COUNT(*) FROM archive_files s WHERE s.root=? AND NOT EXISTS (
+             SELECT 1 FROM archive_files d WHERE d.root=? AND d.relay=s.relay
+               AND d.day=s.day AND d.name=s.name)""",
+        (src_root, dst_root),
+    ).fetchone()
+    return int(row[0])
+
+
+def archive_days(root: str) -> dict[str, list[str]]:
+    out: dict[str, list[str]] = {}
+    for row in get_conn().execute(
+        "SELECT DISTINCT relay,day FROM archive_files WHERE root=? ORDER BY relay,day", (root,)
+    ):
+        out.setdefault(row[0], []).append(row[1])
+    return out
+
+
+def archive_day_files(root: str, relay: str, day: str) -> list[str]:
+    return [
+        r[0]
+        for r in get_conn().execute(
+            "SELECT name FROM archive_files WHERE root=? AND relay=? AND day=? ORDER BY name",
+            (root, relay, day),
+        )
+    ]
+
+
+# ------------------------------------------------------------------ Config-Verlauf
+
+CONFIG_HISTORY_KEEP = 200
+
+
+def config_history_add(text: str, source: str = "save") -> bool:
+    """
+    config.json-Stand im Verlauf ablegen (nur bei Änderung). Der Verlauf liegt in der
+    Datenbank und damit in jedem Snapshot/Spiegel. config.json enthält keine Passwörter
+    (ftp.json/nas.json/auth.json bleiben eigene Dateien).
+    """
+    import hashlib
+
+    sha = hashlib.sha256(text.encode("utf-8")).hexdigest()
+    c = get_conn()
+    last = c.execute("SELECT sha FROM config_history ORDER BY id DESC LIMIT 1").fetchone()
+    if last is not None and last[0] == sha:
+        return False
+    with tx() as t:
+        t.execute(
+            "INSERT INTO config_history(ts,source,sha,content) VALUES(?,?,?,?)",
+            (utc_now(), source, sha, text),
+        )
+        t.execute(
+            "DELETE FROM config_history WHERE id NOT IN "
+            "(SELECT id FROM config_history ORDER BY id DESC LIMIT ?)",
+            (CONFIG_HISTORY_KEEP,),
+        )
+    return True
+
+
+def config_history_list(limit: int = 30) -> list[dict[str, Any]]:
+    rows = get_conn().execute(
+        "SELECT id,ts,source,sha,LENGTH(content) AS size FROM config_history ORDER BY id DESC LIMIT ?",
+        (int(limit),),
+    ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def config_history_get(entry_id: Optional[int] = None) -> Optional[dict[str, Any]]:
+    """Eintrag nach id, ohne id den neuesten."""
+    c = get_conn()
+    if entry_id is None:
+        row = c.execute("SELECT * FROM config_history ORDER BY id DESC LIMIT 1").fetchone()
+    else:
+        row = c.execute("SELECT * FROM config_history WHERE id=?", (int(entry_id),)).fetchone()
+    return dict(row) if row else None
+
+
+# ------------------------------------------------------------------ Diagnose
+
+def integrity_ok(quick: bool = True) -> tuple[bool, str]:
+    try:
+        row = get_conn().execute("PRAGMA quick_check" if quick else "PRAGMA integrity_check").fetchone()
+        msg = str(row[0])[:200] if row else "?"
+        return msg == "ok", msg
+    except sqlite3.Error as exc:
+        return False, str(exc)
+
+
+def db_size_bytes() -> int:
+    total = 0
+    for suffix in ("", "-wal", "-shm"):
+        try:
+            total += os.stat(str(DB_PATH) + suffix).st_size
+        except OSError:
+            pass
+    return total

@@ -41,6 +41,7 @@ apt-get install -y \
   soapysdr-module-lms7 limesuite-udev \
   soapysdr-module-bladerf \
   lame cifs-utils exfatprogs \
+  sqlite3 \
   network-manager usbutils curl ca-certificates
 # Airspy HF+ / bladeRF-Tools: nur wenn im Distro-Repo (Trixie+ / optional)
 apt-get install -y soapysdr-module-airspyhf 2>/dev/null || true
@@ -73,7 +74,8 @@ install -m 644 "$ROOT/packaging/journald-websdr.conf" /etc/systemd/journald.conf
 systemctl restart systemd-journald || true
 
 echo "[5/8] Dateien nach ${WEBSDR_HOME} …"
-mkdir -p "$WEBSDR_HOME"/{bin,site,recordings,logs,index,run,config_backups}
+# db/ = SQLite-Katalog (Aufnahmen, Zustellstatus), db_backups/ = tägliche Snapshots
+mkdir -p "$WEBSDR_HOME"/{bin,site,recordings,logs,index,run,config_backups,db,db_backups}
 # Code
 rsync -a --delete --exclude '__pycache__' --exclude '*.pyc' "$ROOT/pi/" "$WEBSDR_HOME/bin/"
 rsync -a --delete "$ROOT/site/" "$WEBSDR_HOME/site/"
@@ -119,6 +121,13 @@ if ! sudo -u "$REAL_USER" "$WEBSDR_HOME/venv/bin/python" -c \
   exit 1
 fi
 echo "Python-Abhängigkeiten OK (flask, numpy, scipy, waitress, pyrtlsdr)."
+# SQLite-Katalog: WAL + VACUUM INTO brauchen SQLite >= 3.27 (Debian Buster+ erfüllt das)
+if ! sudo -u "$REAL_USER" "$WEBSDR_HOME/venv/bin/python" -c \
+  "import sqlite3,sys; sys.exit(0 if sqlite3.sqlite_version_info >= (3, 27) else 1)"; then
+  echo "Fehler: SQLite >= 3.27 erforderlich (Python-sqlite3 zu alt)."
+  exit 1
+fi
+echo "SQLite OK ($("$WEBSDR_HOME/venv/bin/python" -c 'import sqlite3; print(sqlite3.sqlite_version)'))."
 
 # Web-Secret + GitHub-Repo für Update-Check
 ENV_FILE="/etc/websdr.env"

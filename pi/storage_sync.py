@@ -19,6 +19,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Optional
 
+import db
 from player_sources import fs_roots
 from runtime_home import HOME
 from storage_targets import get_storage
@@ -118,31 +119,113 @@ def clear_stale_running() -> bool:
     return True
 
 
+ARCHIVE_ID_NAME = ".websdr-archive-id"
+_scan_lock = threading.Lock()
+_scan_threads: dict[str, threading.Thread] = {}
+
+
+def _read_archive_id(root: Path) -> str:
+    try:
+        return (root / ARCHIVE_ID_NAME).read_text(encoding="utf-8").strip()
+    except OSError:
+        return ""
+
+
+def scan_archive(name: str, root: Path, progress: Any = None) -> int:
+    """
+    Datenträger einmal einlesen (rec/<relay>/<tag>/*.mp3, nur scandir) → archive_files.
+    Danach pflegt der Upload-Dienst den Katalog inkrementell.
+    """
+    import os
+    import uuid
+
+    ident = _read_archive_id(root) or uuid.uuid4().hex
+    rows: list[tuple[str, str, str, int]] = []
+    rec = root / "rec"
+    if rec.is_dir():
+        with os.scandir(rec) as rit:
+            for rel_e in rit:
+                if not rel_e.is_dir():
+                    continue
+                try:
+                    with os.scandir(rel_e.path) as dit:
+                        for day_e in dit:
+                            if not day_e.is_dir():
+                                continue
+                            try:
+                                with os.scandir(day_e.path) as fit:
+                                    for f in fit:
+                                        if f.name.endswith(".mp3") and f.is_file():
+                                            try:
+                                                sz = f.stat().st_size
+                                            except OSError:
+                                                sz = 0
+                                            rows.append((rel_e.name, day_e.name, f.name, sz))
+                            except OSError:
+                                continue
+                        if progress:
+                            progress(name, len(rows))
+                except OSError:
+                    continue
+    db.archive_replace(name, rows)
+    try:
+        (root / ARCHIVE_ID_NAME).write_text(ident + "\n", encoding="utf-8")
+    except OSError:
+        ident = ""
+    db.kv_set(f"archive_ident:{name}", ident)
+    return len(rows)
+
+
+def scan_archive_roots(raw: Optional[dict[str, Any]] = None, progress: Any = None) -> int:
+    total = 0
+    for name, root in roots_map(raw).items():
+        total += scan_archive(name, root, progress)
+    return total
+
+
+def ensure_archive_scanned(raw: Optional[dict[str, Any]] = None) -> list[str]:
+    """
+    Fehlende/ausgetauschte Datenträger im Hintergrund einlesen (eigener Thread,
+    blockiert den Upload-Takt nicht). Rückgabe: gestartete Scans.
+    """
+    started: list[str] = []
+    for name, root in roots_map(raw).items():
+        ident = _read_archive_id(root)
+        known = db.kv_get(f"archive_ident:{name}", None)
+        ok = db.archive_scanned(name) and (known == ident if (ident or known) else True)
+        if ok:
+            continue
+        with _scan_lock:
+            th = _scan_threads.get(name)
+            if th is not None and th.is_alive():
+                continue
+
+            def _run(n: str = name, r: Path = root) -> None:
+                try:
+                    scan_archive(n, r)
+                except Exception:  # noqa: BLE001
+                    pass
+
+            th = threading.Thread(target=_run, name=f"archive-scan-{name}", daemon=True)
+            _scan_threads[name] = th
+            th.start()
+            started.append(name)
+    return started
+
+
 def archive_mp3_counts(raw: Optional[dict[str, Any]] = None) -> dict[str, int]:
-    roots = roots_map(raw)
-    out: dict[str, int] = {}
-    for name, root in roots.items():
-        rec = root / "rec"
-        out[name] = sum(1 for p in rec.rglob("*.mp3") if p.is_file()) if rec.is_dir() else 0
-    return out
+    return {name: db.archive_count(name) for name in roots_map(raw)}
 
 
 def archives_in_sync(raw: Optional[dict[str, Any]] = None) -> tuple[bool, dict[str, int], int]:
-    """True wenn USB und NAS dieselben MP3-Relativpfade haben."""
+    """True wenn USB und NAS dieselben MP3-Pfade haben (SQL-Vergleich, kein Datei-Walk)."""
     roots = roots_map(raw)
     if "usb" not in roots or "nas" not in roots:
-        counts = archive_mp3_counts(raw)
-        return False, counts, 0
-
-    def _set(root: Path) -> set[str]:
-        rec = root / "rec"
-        if not rec.is_dir():
-            return set()
-        return {p.relative_to(rec).as_posix() for p in rec.rglob("*.mp3") if p.is_file()}
-
-    u, n = _set(roots["usb"]), _set(roots["nas"])
-    counts = {"usb": len(u), "nas": len(n)}
-    diff = len(u.symmetric_difference(n))
+        return False, archive_mp3_counts(raw), 0
+    counts = archive_mp3_counts(raw)
+    if not (db.archive_scanned("usb") and db.archive_scanned("nas")):
+        return False, counts, -1
+    diff = db.archive_missing("usb", "nas") + db.archive_missing("nas", "usb")
     return diff == 0, counts, diff
 
 
@@ -339,6 +422,13 @@ def sync_archives(
                             shutil.copy2(path, tmp)
                             tmp.replace(dest_path)
                             prog["copied"] += 1
+                            if dirname == "rec" and dest_path.name.endswith(".mp3"):
+                                parts = dest_path.relative_to(dst_root).parts  # rec/relay/day/name
+                                if len(parts) == 4:
+                                    try:
+                                        db.archive_add(dest, parts[1], parts[2], parts[3], dest_path.stat().st_size)
+                                    except Exception:  # noqa: BLE001
+                                        pass
                         except OSError:
                             prog["errors"] += 1
                     if prog["total_seen"] % _PROGRESS_EVERY == 0:

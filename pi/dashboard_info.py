@@ -662,114 +662,45 @@ def _ts_from_stem(name: str) -> str:
 
 
 def _recording_stats(cfg, *, heavy: bool) -> dict[str, Any]:
-    rec_dir = cfg.recordings_dir
+    """Kennzahlen aus der SQLite-Katalog-DB (indizierte Abfragen, kein Dateiscan)."""
+    import db
+
     today = _utc_today()
-    today_compact = today.replace("-", "")
-    total = 0
-    today_n = 0
-    last_name = ""
-    last_key = ""
-    if rec_dir.is_dir():
-        try:
-            # Nur Namen – kein stat() je Datei (bei >3k Aufnahmen spürbar).
-            for e in os.scandir(rec_dir):
-                name = e.name
-                if not name.endswith(".mp3"):
-                    continue
-                total += 1
-                if today_compact in name:
-                    today_n += 1
-                else:
-                    m = STEM_DAY_RE.search(name)
-                    if m and m.group(1) == today_compact:
-                        today_n += 1
-                mts = STEM_TS_RE.search(name)
-                key = mts.group(1) if mts else name
-                if key > last_key:
-                    last_key = key
-                    last_name = name
-        except OSError:
-            pass
-
-    last_utc = _ts_from_stem(last_name) if last_name else ""
-
     queue: dict[str, Any] = {
         t: {"pending": 0, "error": 0, "open": 0, "completed": 0, "disabled": 0}
         for t in TARGETS
     }
     last_errors: list[str] = []
-    if heavy:
-        try:
-            from ftp_upload import load_state_ro
-
-            st = load_state_ro()
-            storage = get_storage(cfg.raw)
-            en_list = enabled_targets(storage)
-            en = set(en_list)
-            known: set[str] = set()
-            # Schnellpfad ohne migrate/ensure (tausende Einträge)
-            for stem, entry in (st.get("recordings") or {}).items():
-                known.add(stem)
-                targets = entry.get("targets") if isinstance(entry, dict) else None
-                if not isinstance(targets, dict):
-                    legacy_ftp = bool(
-                        isinstance(entry, dict)
-                        and (entry.get("uploaded_utc") or entry.get("day"))
-                    )
-                    for t in TARGETS:
-                        if t not in en:
-                            queue[t]["disabled"] += 1
-                        elif t == "ftp" and legacy_ftp:
-                            queue[t]["completed"] += 1
-                        else:
-                            queue[t]["pending"] += 1
-                    continue
+    total = today_n = 0
+    last_name = last_utc = ""
+    migrating = False
+    try:
+        if not db.kv_get("legacy_import_done"):
+            migrating = True
+        else:
+            st = db.recording_stats(today)
+            total, today_n = int(st["total"]), int(st["today"])
+            last_name = str(st["last_name"] or "")
+            last_utc = str(st["last_utc"] or "")
+            if heavy:
+                en = set(enabled_targets(get_storage(cfg.raw)))
+                counts = db.queue_counts()
                 for t in TARGETS:
+                    c = counts.get(t) or {}
                     if t not in en:
-                        queue[t]["disabled"] += 1
+                        queue[t]["disabled"] = sum(int(v) for v in c.values())
                         continue
-                    cur = targets.get(t)
-                    ts = cur if isinstance(cur, dict) else {}
-                    status = str(ts.get("status") or "pending")
-                    # aktiviertes Ziel, im State noch "disabled" → zählt als offen
-                    if status == "disabled":
-                        status = "pending"
-                    if status == "completed":
-                        queue[t]["completed"] += 1
-                    elif status == "error":
-                        queue[t]["error"] += 1
-                        queue[t]["pending"] += 1
-                        err = str(ts.get("last_error") or "").strip()
-                        if err and len(last_errors) < 5:
-                            last_errors.append(f"{t}: {err[:120]}")
-                    else:
-                        queue[t]["pending"] += 1
+                    dis = int(c.get("disabled", 0))  # aktiviertes Ziel: noch nicht abgeglichen → offen
+                    queue[t]["completed"] = int(c.get("completed", 0))
+                    queue[t]["error"] = int(c.get("error", 0))
+                    queue[t]["pending"] = int(c.get("pending", 0)) + queue[t]["error"] + dis
+                    queue[t]["open"] = queue[t]["pending"]
+                for t, err in db.last_errors(5):
+                    last_errors.append(f"{t}: {str(err)[:120]}")
+    except Exception as exc:  # noqa: BLE001
+        last_errors.append(f"Katalog-DB: {exc}")
 
-            # Nur echte Aufnahmen ohne State: MP3 + Sidecar-JSON (kein reines Rest-MP3)
-            if en and cfg.recordings_dir.is_dir():
-                try:
-                    meta_stems: set[str] = set()
-                    mp3_stems: set[str] = set()
-                    for e in os.scandir(cfg.recordings_dir):
-                        name = e.name
-                        if name.endswith(".mp3"):
-                            mp3_stems.add(name[:-4])
-                        elif name.endswith(".json") and ".waveform." not in name:
-                            meta_stems.add(name[:-5])
-                    for stem in meta_stems:
-                        if stem in known or stem not in mp3_stems:
-                            continue
-                        for t in en:
-                            queue[t]["pending"] += 1
-                except OSError:
-                    pass
-
-            for t in TARGETS:
-                queue[t]["open"] = int(queue[t]["pending"])
-        except Exception as exc:  # noqa: BLE001
-            last_errors.append(f"Queue-Zählung: {exc}")
-
-    return {
+    out = {
         "today": today_n,
         "total": total,
         "last_recording": last_name,
@@ -777,6 +708,9 @@ def _recording_stats(cfg, *, heavy: bool) -> dict[str, Any]:
         "queue": queue,
         "last_errors": last_errors,
     }
+    if migrating:
+        out["migrating"] = True
+    return out
 
 
 def build_dashboard(cfg, *, heavy: bool = True) -> dict[str, Any]:

@@ -100,7 +100,13 @@ def default_target_status(status: str = "pending") -> dict[str, Any]:
 
 
 def migrate_recording_entry(entry: Any) -> dict[str, Any]:
-    """Altes Format {day,relay,uploaded_utc} → targets.ftp=completed."""
+    """Altes Format {day,relay,uploaded_utc} → targets.ftp=completed.
+
+    Wichtig: Nur uploaded_utc bedeutet „FTP war fertig“. Bloßes day/relay
+    (neue Aufnahme ohne targets) darf FTP NICHT auf completed setzen – sonst
+    überspringt die Queue den Upload, bis der Remote-Abgleich Minuten später
+    nachbessert.
+    """
     if not isinstance(entry, dict):
         return {
             "day": "",
@@ -122,9 +128,9 @@ def migrate_recording_entry(entry: Any) -> dict[str, Any]:
             "relay": str(entry.get("relay") or ""),
             "targets": targets,
         }
-    # Alt: nur FTP war fertig
+    # Altformat ohne targets: FTP nur bei uploaded_utc als erledigt werten
     targets = {t: default_target_status("disabled") for t in TARGETS}
-    if entry.get("uploaded_utc") or entry.get("day"):
+    if entry.get("uploaded_utc"):
         targets["ftp"] = {
             "status": "completed",
             "attempts": 0,

@@ -11,7 +11,11 @@ Diese Dateien müssen im Git und im Release-`tar.gz` liegen:
 | `nas.example.json` | NAS-Vorlage |
 | `pi/` | Laufzeitcode → `~/websdr/bin/` |
 | `pi/websdr_update.py` | Update-Check/Apply |
-| `pi/websdr_update_apply.sh` | sudo Apply |
+| `pi/websdr_update_apply.sh` | sudo Apply (inkl. DB-Snapshot vor dem Update) |
+| `pi/db.py` | SQLite-Katalog (Aufnahmen, Zustellstatus, Index-Merkliste, Archiv-Katalog) |
+| `pi/db_migrate.py` | Einmal-Migration, Layout-Umstellung (`relay/tag`), Neuaufbau aus Dateien |
+| `pi/db_backup.py` | DB-Snapshots (lokal + USB/NAS), Restore, Auto-Heilung |
+| `pi/db_tools.py` | CLI: `status`, `check`, `backup`, `list`, `restore`, `rebuild`, `migrate` |
 | `pi/web_config/` | Config-UI |
 | `site/` | Player |
 | `install/install.sh` | Neuinstallation |

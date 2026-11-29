@@ -190,7 +190,7 @@ def backfill_directory(directory: Union[str, Path], force: bool = False) -> int:
     """Für alle MP3 ohne .waveform.json nachträglich erzeugen (force: alle neu)."""
     directory = Path(directory)
     count = 0
-    for mp3 in sorted(directory.glob("*.mp3")):
+    for mp3 in sorted(directory.rglob("*.mp3")):
         wf_path = mp3.with_suffix(".waveform.json")
         if wf_path.exists() and not force:
             continue

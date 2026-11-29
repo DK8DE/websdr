@@ -545,9 +545,10 @@ def resolve_media(
         if p.is_file():
             return p, None
 
-    local = local_recordings_dir(cfg) / filename
-    if local.is_file():
-        return local, None
+    rec_root = local_recordings_dir(cfg)
+    for local in (rec_root / relay_id / day / filename, rec_root / filename):
+        if local.is_file():
+            return local, None
 
     if not allow_https_fallback(raw):
         # USB und/oder NAS angehakt → kein Online, auch wenn Mount fehlt
@@ -560,15 +561,22 @@ def resolve_media(
     return None, None
 
 
-def sync_index_to_fs(index_dir: Path, root: Path) -> int:
-    """Lokalen Index nach <root>/data/ spiegeln (für Offline-USB/NAS)."""
+def sync_index_to_fs(index_dir: Path, root: Path, rels: Optional[list[str]] = None) -> int:
+    """
+    Lokalen Index nach <root>/data/ spiegeln (für Offline-USB/NAS).
+    Mit rels nur diese relativen Pfade (inkrementell), sonst kompletter Baum.
+    """
     from storage_fs import _atomic_copy  # type: ignore
 
     if not index_dir.is_dir():
         return 0
     n = 0
     dest_root = root / "data"
-    for src in index_dir.rglob("*"):
+    if rels is None:
+        sources = index_dir.rglob("*")
+    else:
+        sources = (index_dir / r for r in rels)
+    for src in sources:
         if not src.is_file() or src.name.endswith(".tmp"):
             continue
         rel = src.relative_to(index_dir)

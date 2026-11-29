@@ -406,9 +406,14 @@ def save_config(cfg: AppConfig, path: Optional[Path] = None) -> Path:
 
     cfg.raw.pop("_allow_relay_delete", None)
     tmp = path.with_suffix(".json.tmp")
-    tmp.write_text(
-        json.dumps(cfg.raw, indent=2, ensure_ascii=False) + "\n",
-        encoding="utf-8",
-    )
+    text = json.dumps(cfg.raw, indent=2, ensure_ascii=False) + "\n"
+    tmp.write_text(text, encoding="utf-8")
     tmp.replace(path)
+    # Verlauf in der Datenbank (Teil jedes Snapshots); Fehler dürfen das Speichern nie stören
+    try:
+        import db
+
+        db.config_history_add(text, "save")
+    except Exception:  # noqa: BLE001
+        pass
     return path

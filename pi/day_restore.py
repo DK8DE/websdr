@@ -17,6 +17,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Optional
 
+import db
 from player_sources import fs_roots, preferred_fs_root
 from runtime_home import HOME
 from storage_targets import get_storage
@@ -80,7 +81,15 @@ def _save_local(st: dict[str, Any]) -> None:
 def _archive_days_from_roots(raw: dict[str, Any]) -> dict[str, list[str]]:
     """relay -> [days] die auf USB/NAS unter rec/ mit MP3 existieren."""
     days: dict[str, set[str]] = {}
-    for _name, root in fs_roots(raw):
+    roots = list(fs_roots(raw))
+    # Archiv-Katalog (DB): kein Ordner-Scan, solange alle Datenträger eingelesen sind
+    if roots and all(db.archive_scanned(n) for n, _r in roots):
+        for n, _r in roots:
+            for relay, ds in db.archive_days(n).items():
+                if RELAY_RE.match(relay):
+                    days.setdefault(relay, set()).update(ds)
+        return {k: sorted(v) for k, v in days.items()}
+    for _name, root in roots:
         rec = root / "rec"
         if not rec.is_dir():
             continue
@@ -516,7 +525,7 @@ echo json_encode([
 '''
 
 
-def cleanup_fs_retention(root: Path, retention_days: int, log=print) -> int:
+def cleanup_fs_retention(root: Path, retention_days: int, log=print, name: Optional[str] = None) -> int:
     """Rollierend: mehr als N Kalendertage unter rec/ → älteste Tage löschen."""
     if retention_days <= 0:
         return 0
@@ -524,12 +533,16 @@ def cleanup_fs_retention(root: Path, retention_days: int, log=print) -> int:
     if not rec.is_dir():
         return 0
     day_set: set[str] = set()
-    for relay_dir in rec.iterdir():
-        if not relay_dir.is_dir():
-            continue
-        for day_dir in relay_dir.iterdir():
-            if day_dir.is_dir() and DAY_RE.match(day_dir.name):
-                day_set.add(day_dir.name)
+    if name and db.archive_scanned(name):
+        for ds in db.archive_days(name).values():
+            day_set.update(ds)
+    else:
+        for relay_dir in rec.iterdir():
+            if not relay_dir.is_dir():
+                continue
+            for day_dir in relay_dir.iterdir():
+                if day_dir.is_dir() and DAY_RE.match(day_dir.name):
+                    day_set.add(day_dir.name)
     days = sorted(day_set)
     if len(days) <= retention_days:
         return 0
@@ -541,6 +554,11 @@ def cleanup_fs_retention(root: Path, retention_days: int, log=print) -> int:
             if p.is_dir():
                 shutil.rmtree(p, ignore_errors=True)
                 n += 1
+                if name:
+                    try:
+                        db.archive_remove_day(name, relay_dir.name, day)
+                    except Exception:  # noqa: BLE001
+                        pass
         # data bereinigen
         data = root / "data"
         if data.is_dir():

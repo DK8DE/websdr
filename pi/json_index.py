@@ -154,6 +154,35 @@ def iter_recording_metas(recordings_dir: Path, skip_stems: Optional[set[str]] = 
             _META_CACHE.pop(k, None)
 
 
+def _catalog_metas(recordings_dir: Path):
+    """
+    Aufnahmen für den Index: aus der SQLite-Datenbank (kein Verzeichnis-Scan).
+    Vor Abschluss der Migration (legacy_import_done) noch der Datei-Scan.
+    """
+    try:
+        import db
+
+        if db.kv_get("legacy_import_done"):
+            for row in db.get_conn().execute(
+                "SELECT relay,relay_name,frequency_hz,start_utc,end_utc,duration_s,mp3,waveform,meta "
+                "FROM recordings ORDER BY start_utc"
+            ):
+                yield Path(row["meta"]), {
+                    "relay_id": row["relay"],
+                    "relay_name": row["relay_name"] or "",
+                    "frequency_hz": row["frequency_hz"],
+                    "start_utc": row["start_utc"],
+                    "end_utc": row["end_utc"],
+                    "duration_s": row["duration_s"],
+                    "filename": row["mp3"],
+                    "waveform_file": row["waveform"] or "",
+                }
+            return
+    except Exception:  # noqa: BLE001
+        pass
+    yield from iter_recording_metas(recordings_dir)
+
+
 def build_index(cfg: Optional[AppConfig] = None, index_dir: Optional[Path] = None) -> Path:
     """Gesamten Index aus recordings/ neu aufbauen."""
     if cfg is None:
@@ -208,7 +237,7 @@ def _build_index_unlocked(
         lambda: defaultdict(lambda: defaultdict(list))
     )
 
-    for path, meta in iter_recording_metas(recordings_dir):
+    for path, meta in _catalog_metas(recordings_dir):
         start = _parse_start(meta)
         if start is None:
             continue
@@ -253,6 +282,7 @@ def _build_index_unlocked(
             except (OSError, json.JSONDecodeError):
                 pass
         path.write_text(text, encoding="utf-8")
+        _mark_dirty(index_dir, path)
 
     # relays.json
     _write_json_if_changed(
@@ -323,9 +353,11 @@ def _build_index_unlocked(
                 continue  # Fenster-Tage behalten (Archiv-Index)
             if p.is_dir():
                 for f in p.iterdir():
+                    _mark_dirty(index_dir, f)
                     f.unlink()
                 p.rmdir()
             else:
+                _mark_dirty(index_dir, p)
                 p.unlink()
 
     # Pro Relais schreiben
@@ -354,6 +386,7 @@ def _build_index_unlocked(
                 _write_text_if_changed(
                     day_dir / f"{hour:02d}.json",
                     json.dumps(payload, indent=2, ensure_ascii=False) + "\n",
+                    index_dir,
                 )
 
             _write_text_if_changed(
@@ -368,6 +401,7 @@ def _build_index_unlocked(
                     ensure_ascii=False,
                 )
                 + "\n",
+                index_dir,
             )
 
     # days.json aus allen Tagesdateien (SD + bereits nachgezogene Archiv-Fenster-Tage),
@@ -433,13 +467,27 @@ def rewrite_days_json(
             "hours": {d: hours.get(d) or [] for d in day_list},
         }
         if _write_text_if_changed(
-            relay_dir / "days.json", json.dumps(out, indent=2, ensure_ascii=False) + "\n"
+            relay_dir / "days.json",
+            json.dumps(out, indent=2, ensure_ascii=False) + "\n",
+            index_dir,
         ):
             changed.add(relay)
     return changed
 
 
-def _write_text_if_changed(path: Path, text: str) -> bool:
+def _mark_dirty(index_dir: Optional[Path], path: Path) -> None:
+    """Geänderte Index-Datei für FTP/USB/NAS vormerken (kein Baum-Scan mehr nötig)."""
+    if index_dir is None:
+        return
+    try:
+        import db
+
+        db.mark_index_dirty(path.relative_to(index_dir).as_posix())
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _write_text_if_changed(path: Path, text: str, index_dir: Optional[Path] = None) -> bool:
     """Atomar schreiben, aber nur bei geändertem Inhalt (mtime bleibt sonst stabil →
     USB/NAS-Spiegel und FTP-Dirty-Check überspringen die Datei)."""
     data = text.encode("utf-8")
@@ -451,6 +499,7 @@ def _write_text_if_changed(path: Path, text: str) -> bool:
     tmp = path.with_suffix(path.suffix + ".tmp")
     tmp.write_bytes(data)
     tmp.replace(path)
+    _mark_dirty(index_dir, path)
     return True
 
 
@@ -492,6 +541,7 @@ def _upsert_hour_recording(
             ensure_ascii=False,
         )
         + "\n",
+        index_dir,
     )
 
     day_path = relay_dir / f"{day}.json"
@@ -518,6 +568,7 @@ def _upsert_hour_recording(
             ensure_ascii=False,
         )
         + "\n",
+        index_dir,
     )
 
     days_path = relay_dir / "days.json"
@@ -546,6 +597,7 @@ def _upsert_hour_recording(
             ensure_ascii=False,
         )
         + "\n",
+        index_dir,
     )
 
 

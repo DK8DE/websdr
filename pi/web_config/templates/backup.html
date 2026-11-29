@@ -198,6 +198,82 @@
   </form>
 </div>
 
+<div class="card" id="db-card">
+  <h2>{{ _('db.h') }}</h2>
+  <p class="muted">{{ _('db.help') }}</p>
+  {% if db_info.error %}
+  <p class="flash err">{{ db_info.error }}</p>
+  {% else %}
+  <ul class="muted">
+    <li>{{ _('db.status_line', size=db_info.size_kb, n=db_info.recordings) }}</li>
+    <li>{{ _('db.integrity') }}: <strong>{{ 'OK' if db_info.integrity_ok else db_info.integrity }}</strong></li>
+    {% if not db_info.migrated %}<li class="flash warn">{{ _('db.migrating') }}</li>{% endif %}
+    {% if db_info.flat_left %}<li>{{ _('db.layout_left', n=db_info.flat_left) }}</li>{% endif %}
+    <li>{{ _('db.last_backup') }}:
+      {% if db_info.last_ts %}{{ db_info.last_ts }} {% if db_info.last_name %}(<code>{{ db_info.last_name }}</code>){% endif %}{% if not db_info.last_ok %} – <span class="flash err">{{ db_info.last_error }}</span>{% endif %}
+      {% else %}–{% endif %}</li>
+    {% if db_info.restored_from and db_info.restored_from.name %}
+    <li>{{ _('db.restored_from', name=db_info.restored_from.name, utc=db_info.restored_from.utc) }}</li>
+    {% endif %}
+    {% if db_info.task and db_info.task.name %}
+    <li>{{ _('db.task', name=db_info.task.name, state=db_info.task.state, msg=db_info.task.msg) }}</li>
+    {% endif %}
+  </ul>
+  {% endif %}
+  <form method="post">
+    <input type="hidden" name="section" value="db_tools">
+    <div class="actions">
+      <button class="btn" type="submit" name="action" value="backup">{{ _('db.backup_now') }}</button>
+      <button class="btn secondary" type="submit" name="action" value="check">{{ _('db.check_btn') }}</button>
+    </div>
+  </form>
+  <h3>{{ _('db.snapshots_h') }}</h3>
+  {% if db_snaps %}
+  <form method="post" onsubmit="return confirm({{ _('db.restore_confirm')|tojson }});">
+    <input type="hidden" name="section" value="db_tools">
+    <input type="hidden" name="action" value="restore">
+    {% for s in db_snaps[:20] %}
+    <label class="row-check">
+      <input type="radio" name="snapshot" value="{{ s.path }}" {% if loop.first %}checked{% endif %}>
+      {{ s.iso }} · {{ s.where|upper }} · {{ (s.size // 1024) }} kB{% if s.tag %} · {{ s.tag }}{% endif %}
+    </label>
+    {% endfor %}
+    <div class="actions">
+      <button class="btn danger" type="submit">{{ _('db.restore_btn') }}</button>
+    </div>
+  </form>
+  {% else %}
+  <p class="muted">{{ _('db.no_snapshots') }}</p>
+  {% endif %}
+  <h3>{{ _('db.cfg_hist_h') }}</h3>
+  <p class="muted">{{ _('db.cfg_hist_help') }}</p>
+  {% if db_cfg_hist %}
+  <form method="post" onsubmit="return confirm({{ _('db.cfg_restore_confirm')|tojson }});">
+    <input type="hidden" name="section" value="db_tools">
+    <input type="hidden" name="action" value="config_restore">
+    {% for h in db_cfg_hist %}
+    <label class="row-check">
+      <input type="radio" name="config_id" value="{{ h.id }}" {% if loop.first %}checked{% endif %}>
+      {{ h.ts }} · {{ h.source }}{% if loop.first %} · {{ _('db.cfg_current') }}{% endif %}
+    </label>
+    {% endfor %}
+    <div class="actions">
+      <button class="btn secondary" type="submit">{{ _('db.cfg_restore_btn') }}</button>
+    </div>
+  </form>
+  {% else %}
+  <p class="muted">{{ _('db.cfg_none') }}</p>
+  {% endif %}
+  <form method="post" onsubmit="return confirm({{ _('db.rebuild_confirm')|tojson }});">
+    <input type="hidden" name="section" value="db_tools">
+    <input type="hidden" name="action" value="rebuild">
+    <p class="muted">{{ _('db.rebuild_help') }}</p>
+    <div class="actions">
+      <button class="btn secondary" type="submit">{{ _('db.rebuild_btn') }}</button>
+    </div>
+  </form>
+</div>
+
 <div class="card">
   <h2>{{ _('backup.factory_h') }}</h2>
   <p class="muted">{{ _('backup.factory_help') }}</p>

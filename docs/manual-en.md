@@ -631,6 +631,29 @@ Without NTP, recording timestamps can be wrong.
 
 Rule: **export or mirror to USB/NAS regularly** before something breaks.
 
+### Recording database (SQLite)
+
+From version 2 the Pi keeps a **catalog** of all recordings and their delivery state (USB/NAS/FTP) in a SQLite database (`~/websdr/db/websdr.db`). Load stays small even with hundreds of thousands of recordings: queues, counters and index changes come from indexed queries instead of directory scans.
+
+- **The files remain the source of truth.** MP3 + JSON stay on SD/USB/NAS (the SD now uses `recordings/<relay>/<day>/`; old flat files are sorted in the background). The database can always be rebuilt from them.
+- **Daily backup:** a verified, compressed snapshot is kept locally (`~/websdr/db_backups`, last 7) and on **every enabled USB/NAS** under `backup/db/` (last 14). A drive attached later receives the latest snapshot. A snapshot is also taken before each update (tag `preupdate`).
+- **Self-healing:** if the database is missing or damaged (e.g. after a power loss), the upload service restores the latest usable snapshot at startup and reconciles it with the files; without a snapshot it rebuilds the catalog from the files. The damaged file is kept as `websdr.db.corrupt-…`.
+- **Config history:** every save of `config.json` is also recorded in the database (last 200 versions), so it is part of every snapshot on SD, USB and NAS. Passwords are not included (FTP, NAS and login are separate files). If `config.json` is missing after a restore it is recreated automatically from the history; fetch an older version under **Backup → Config history** or with `db_tools.py config-restore [ID]`. Existing config bundles are unchanged.
+
+Under **Backup → Recording database**: back up now, full check, restore a saved snapshot (the current state is saved first, then reconciled with the files) and rebuild from files.
+
+Command line (on the Pi, in `~/websdr/bin`):
+
+| Command | Effect |
+|---|---|
+| `../venv/bin/python db_tools.py status` | size, integrity, counters, snapshots |
+| `... db_tools.py backup` | take a snapshot now |
+| `... db_tools.py list` | list snapshots |
+| `... db_tools.py restore [name]` | restore (default: newest) |
+| `... db_tools.py rebuild` | rebuild the catalog from the files |
+
+**E) Database damaged / SD card replaced:** install WebSDR, import the config bundle, attach the USB/NAS holding `backup/db/` and restore the newest snapshot under **Backup → Recording database** (or rebuild). The upload service then keeps verifying delivery state by itself.
+
 ---
 
 ## 15. Update
@@ -640,6 +663,8 @@ Rule: **export or mirror to USB/NAS regularly** before something breaks.
 | Check again | Ask GitHub for a newer version |
 | Changelog | What changed |
 | Apply | Download and install the release `tar.gz` (config/passwords/recordings kept) |
+
+**Updating to version 2 (SQLite):** on first start the upload service imports the existing recordings and the previous upload state (`upload_state.json`, kept as `upload_state.json.pre-sqlite`) into the database. This takes roughly one minute per 20,000 recordings, during which the queue waits. Afterwards old recordings are sorted into `relay/day` folders in the background.
 
 Also shown on the Status page. CLI: see README.
 

@@ -40,6 +40,17 @@ if [[ ! -d "$APP_HOME" ]]; then
   exit 1
 fi
 
+# Vor dem Update: Katalog-Snapshot (falls schon eine SQLite-Datenbank existiert) bzw.
+# Kopie des alten upload_state.json – die Migration auf SQLite ist damit jederzeit umkehrbar.
+if [[ -f "$APP_HOME/db/websdr.db" && -f "$STAGING/bin/db_tools.py" && -x "$APP_HOME/venv/bin/python" ]]; then
+  sudo -u "$USER_NAME" "$APP_HOME/venv/bin/python" "$STAGING/bin/db_tools.py" backup --tag preupdate \
+    >/dev/null 2>&1 || echo "WARNUNG: DB-Snapshot vor dem Update fehlgeschlagen" >&2
+fi
+if [[ -f "$APP_HOME/upload_state.json" && ! -f "$APP_HOME/upload_state.json.pre-sqlite" ]]; then
+  cp -a "$APP_HOME/upload_state.json" "$APP_HOME/upload_state.json.pre-sqlite" || true
+fi
+mkdir -p "$APP_HOME/db" "$APP_HOME/db_backups"
+
 systemctl stop "${PREFIX}-multi-rx.service" "${PREFIX}-upload.service" || true
 systemctl stop "${PREFIX}-display.service" 2>/dev/null || true
 # Web kurz laufen lassen bis Replace fertig – dann restart
@@ -61,6 +72,17 @@ if [[ -f "$STAGING/requirements.txt" ]]; then
       echo "WARNUNG: Pflicht-Module unvollständig – versuche scipy nachzuziehen" >&2
       sudo -u "$USER_NAME" "$APP_HOME/venv/bin/pip" install 'scipy>=1.7' 'numpy>=1.21' || true
     fi
+  fi
+fi
+
+# SQLite-CLI (nur zur manuellen Diagnose) + Mindestversion der Python-Bibliothek prüfen
+if command -v apt-get >/dev/null; then
+  DEBIAN_FRONTEND=noninteractive apt-get install -y sqlite3 2>/dev/null || true
+fi
+if [[ -x "$APP_HOME/venv/bin/python" ]]; then
+  if ! "$APP_HOME/venv/bin/python" -c \
+    "import sqlite3,sys; sys.exit(0 if sqlite3.sqlite_version_info >= (3, 27) else 1)"; then
+    echo "WARNUNG: SQLite < 3.27 – Katalog-Datenbank/Backup eingeschränkt" >&2
   fi
 fi
 

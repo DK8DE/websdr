@@ -14,6 +14,7 @@ Stand: ~/websdr/upload_state.json (pro Ziel status/attempts).
 from __future__ import annotations
 
 import argparse
+import copy
 import fcntl
 import ftplib
 import hashlib
@@ -33,6 +34,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from app_log import configure_logging, get_logger, maybe_cleanup  # noqa: E402
 from config_loader import AppConfig, expand_path, load_config  # noqa: E402
 from ftp_creds import connect_ftp, load_cred  # noqa: E402
+import db  # noqa: E402
+import db_migrate  # noqa: E402
 from json_index import (  # noqa: E402
     build_index,
     iter_recording_metas,
@@ -154,12 +157,99 @@ _STATE_RO_CACHE: dict[str, Any] = {"sig": None, "data": None}
 _STATE_RO_LOCK = threading.Lock()
 
 
+_SIG_SCOPES = ("index", "site", "index_sig", "site_sig")
+_STATE_INTERNAL = ("recordings",) + _SIG_SCOPES
+
+
+class _RecView:
+    """Kompatible Sicht auf deliveries (alte st["recordings"]-Zugriffe, ohne Voll-Scan)."""
+
+    def get(self, stem: str, default: Any = None) -> Any:
+        rows = db.get_conn().execute(
+            "SELECT target,status,attempts,last_error,updated_utc FROM deliveries WHERE stem=?",
+            (stem,),
+        ).fetchall()
+        rec = db.get_recording(stem)
+        if rec is None and not rows:
+            return default
+        targets = {
+            r["target"]: {
+                "status": r["status"],
+                "attempts": r["attempts"],
+                "last_error": r["last_error"],
+                "updated_utc": r["updated_utc"],
+            }
+            for r in rows
+        }
+        return {
+            "day": rec["day"] if rec else "",
+            "relay": rec["relay"] if rec else "",
+            "targets": targets,
+        }
+
+    def __getitem__(self, stem: str) -> Any:
+        v = self.get(stem)
+        if v is None:
+            raise KeyError(stem)
+        return v
+
+    def __contains__(self, stem: object) -> bool:
+        return self.get(str(stem)) is not None
+
+    def __setitem__(self, stem: str, entry: dict) -> None:
+        e = migrate_recording_entry(entry)
+        conn = db.get_conn()
+        for t, v in (e.get("targets") or {}).items():
+            conn.execute(
+                """INSERT OR REPLACE INTO deliveries
+                   (stem,target,status,attempts,last_error,updated_utc,verified_utc)
+                   VALUES(?,?,?,?,?,?,COALESCE((SELECT verified_utc FROM deliveries WHERE stem=? AND target=?),''))""",
+                (stem, t, v.get("status") or "pending", int(v.get("attempts") or 0),
+                 str(v.get("last_error") or ""), str(v.get("updated_utc") or ""), stem, t),
+            )
+
+    def __delitem__(self, stem: str) -> None:
+        db.get_conn().execute("DELETE FROM deliveries WHERE stem=?", (stem,))
+
+    def pop(self, stem: str, default: Any = None) -> Any:
+        v = self.get(stem, default)
+        if v is not default:
+            del self[stem]
+        return v
+
+    def __len__(self) -> int:
+        return db.recordings_count()
+
+    def items(self):  # nur für seltene Wartungspfade (O(N))
+        for row in db.get_conn().execute("SELECT stem FROM recordings"):
+            v = self.get(row[0])
+            if v is not None:
+                yield row[0], v
+
+    def keys(self):
+        return (r[0] for r in db.get_conn().execute("SELECT stem FROM recordings"))
+
+    __iter__ = keys
+
+
+class _State(dict):
+    """Zustands-dict: kleine Werte in kv, Signaturen/Aufnahmen DB-gestützt."""
+
+    _snap: dict
+
+    def __setitem__(self, key: str, value: Any) -> None:
+        if key in _SIG_SCOPES:
+            cur = dict.get(self, key)
+            if isinstance(cur, db.SigMap):
+                if value is not cur:
+                    cur.replace_all(dict(value) if value else {})
+                    if key == "index":
+                        db.request_full_index_sync(("ftp",))
+                return
+        dict.__setitem__(self, key, value)
+
+
 def _normalize_state(st: dict) -> dict:
-    st.setdefault("recordings", {})  # stem -> {day, relay, targets{...}}
-    st.setdefault("index", {})  # rel -> sha
-    st.setdefault("site", {})  # rel -> sha
-    st.setdefault("index_sig", {})  # rel -> mtime:size (Dirty-Check ohne SHA)
-    st.setdefault("site_sig", {})  # rel -> mtime:size
     st.setdefault("last_remote_cleanup", "")
     st.setdefault("ftp_purge", [])  # Kanal-IDs: nur online löschen (nicht USB/NAS)
     st.setdefault("site_resync", False)  # Player-Seite erzwingen (Installer/Updater)
@@ -168,44 +258,41 @@ def _normalize_state(st: dict) -> dict:
 
 
 def load_state() -> dict:
-    try:
-        st = json.loads(STATE_PATH.read_text(encoding="utf-8"))
-    except (FileNotFoundError, json.JSONDecodeError):
-        st = {}
-    # Alte Einträge lazy beim Zugriff migrieren
-    return _normalize_state(st)
+    """Zustand laden: kv-Werte + DB-gestützte Signatur-Maps (kein Datei-Voll-Lesen)."""
+    st = _State()
+    for k, v in db.kv_all().items():
+        dict.__setitem__(st, k, v)
+    for sc in _SIG_SCOPES:
+        dict.__setitem__(st, sc, db.SigMap(sc))
+    dict.__setitem__(st, "recordings", _RecView())
+    _normalize_state(st)
+    st._snap = {k: copy.deepcopy(v) for k, v in st.items() if k not in _STATE_INTERNAL}
+    return st
 
 
 def load_state_ro() -> dict:
-    """
-    Gecachter Upload-State nur zum Lesen (Dashboard/Queue-Zählung).
-
-    Nicht mutieren und nicht an save_state() übergeben – dafür load_state().
-    """
-    try:
-        info = STATE_PATH.stat()
-        sig = (info.st_mtime_ns, info.st_size)
-    except OSError:
-        return load_state()
-    with _STATE_RO_LOCK:
-        if _STATE_RO_CACHE["sig"] == sig and isinstance(_STATE_RO_CACHE["data"], dict):
-            return _STATE_RO_CACHE["data"]
-    data = load_state()
-    with _STATE_RO_LOCK:
-        _STATE_RO_CACHE["sig"] = sig
-        _STATE_RO_CACHE["data"] = data
-    return data
+    """Nur-Lesen-Variante (Dashboard) – ist jetzt ebenfalls billig."""
+    return load_state()
 
 
 def save_state(st: dict) -> None:
-    # Eindeutiger Tmp-Name – parallele Läufe dürfen sich nicht die .tmp wegschlagen
-    tmp = STATE_PATH.with_name(f"upload_state.{os.getpid()}.tmp")
-    # ohne indent: C-Encoder statt Python-Encoder (State hat tausende Einträge)
-    tmp.write_text(json.dumps(st, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
-    tmp.replace(STATE_PATH)
-    with _STATE_RO_LOCK:
-        _STATE_RO_CACHE["sig"] = None
-        _STATE_RO_CACHE["data"] = None
+    """Nur geänderte kv-Werte schreiben (Signaturen/Zustellung sind sofort in der DB)."""
+    snap = getattr(st, "_snap", None)
+    if snap is None:
+        snap = {}
+        try:
+            st._snap = snap  # type: ignore[attr-defined]
+        except AttributeError:
+            pass
+    for k, v in list(st.items()):
+        if k in _STATE_INTERNAL:
+            continue
+        if k not in snap or snap[k] != v:
+            db.kv_set(k, v)
+            snap[k] = copy.deepcopy(v)
+    for k in [k for k in snap if k not in st]:
+        db.kv_del(k)
+        snap.pop(k, None)
 
 
 def write_site_manifest(site_dir: Path = SITE_DIR) -> Optional[Path]:
@@ -292,6 +379,8 @@ class Remote:
         self.root = cred["remote_dir"].rstrip("/")
         self.ftp: Optional[ftplib.FTP] = None
         self._dirs: set[str] = set()
+        # MLSD-Cache pro Ordner (Session) – vermeidet 500+-Datei-Listings je Upload
+        self._mlsd: dict[str, dict[str, int]] = {}
 
     def __enter__(self) -> "Remote":
         # connect_ftp: FTPS ohne stillen Fallback auf Klartext; verify_tls aus Creds
@@ -307,6 +396,7 @@ class Remote:
             except Exception:
                 self.ftp.close()
             self.ftp = None
+        self._mlsd.clear()
 
     def path(self, rel: str) -> str:
         return f"{self.root}/{rel}".rstrip("/")
@@ -330,7 +420,7 @@ class Remote:
             return None
 
     def file_size(self, rel: str) -> Optional[int]:
-        """Existenz/Größe robust ermitteln (SIZE ist auf manchen Hostern unzuverlässig)."""
+        """Existenz/Größe robust ermitteln (SIZE zuerst; MLSD nur einmal pro Ordner)."""
         sz = self.size(rel)
         if sz is not None:
             return int(sz)
@@ -338,16 +428,22 @@ class Remote:
             parent, name = "", rel
         else:
             parent, name = rel.rsplit("/", 1)
-        try:
-            for n, facts in self.ftp.mlsd(self.path(parent), facts=["type", "size"]):
-                if n == name and facts.get("type") == "file":
-                    try:
-                        return int(facts.get("size") or 0)
-                    except (TypeError, ValueError):
-                        return 0
-        except ftplib.error_perm:
-            pass
-        return None
+        parent_abs = self.path(parent)
+        listing = self._mlsd.get(parent_abs)
+        if listing is None:
+            found: dict[str, int] = {}
+            try:
+                for n, facts in self.ftp.mlsd(parent_abs, facts=["type", "size"]):
+                    if facts.get("type") == "file":
+                        try:
+                            found[n] = int(facts.get("size") or 0)
+                        except (TypeError, ValueError):
+                            found[n] = 0
+            except ftplib.error_perm:
+                return None
+            self._mlsd[parent_abs] = found
+            listing = found
+        return listing.get(name)
 
     def put(self, local: Path, rel: str, atomic: bool = False) -> None:
         """Hochladen und Größe prüfen; atomic: erst .tmp, dann umbenennen."""
@@ -372,6 +468,9 @@ class Remote:
                 except ftplib.error_perm:
                     pass
                 self.ftp.rename(dest, target)
+        # Cache invalidieren – neue Datei wäre sonst unsichtbar
+        parent_abs = target.rsplit("/", 1)[0] if "/" in target else self.root
+        self._mlsd.pop(parent_abs, None)
 
     def delete(self, rel: str) -> None:
         try:
@@ -412,17 +511,25 @@ class Remote:
 # ---------------------------------------------------------------- Schritte
 
 
-def pending_for_target(cfg: AppConfig, st: dict, target: str, enabled: list[str]) -> list[tuple[Path, dict]]:
-    """Aufnahmen, die für ein Ziel noch zugestellt werden müssen."""
+def pending_for_target(
+    cfg: AppConfig,
+    st: dict,
+    target: str,
+    enabled: list[str],
+    ordered: Any = None,
+) -> list[tuple[Path, dict]]:
+    """Aufnahmen, die für ein Ziel noch zugestellt werden müssen (aus der DB)."""
+    rows = db.pending_rows(target, enabled=enabled, limit=5000, honor_backoff=False)
     out = []
-    for meta_path, meta in iter_recording_metas(cfg.recordings_dir):
-        mp3 = cfg.recordings_dir / (meta.get("filename") or f"{meta_path.stem}.mp3")
-        if not mp3.is_file():
-            continue
-        entry = st["recordings"].get(meta_path.stem)
-        if needs_delivery(entry, target, enabled):
-            out.append((meta_path, meta))
+    for row in rows:
+        _stem, meta_path, meta = db.row_item(cfg.recordings_dir, row)
+        out.append((meta_path, meta))
     return out
+
+
+def _any_open_from_state(st: dict, enabled: list[str]) -> bool:
+    """Schneller Rückstau-Check aus der DB (indizierte Abfrage, kein Scan)."""
+    return db.any_open(enabled)
 
 
 def pending_recordings(cfg: AppConfig, st: dict) -> list[tuple[Path, dict]]:
@@ -447,18 +554,16 @@ def deliver_ftp_one(rem: Remote, cfg: AppConfig, meta_path: Path, meta: dict) ->
     if not day:
         raise IOError("Kein start_utc")
     rdir = remote_recording_dir(relay, day)
-    mp3 = cfg.recordings_dir / (meta.get("filename") or f"{meta_path.stem}.mp3")
+    base = Path(meta.get("_dir") or cfg.recordings_dir)
+    mp3 = base / (meta.get("filename") or f"{meta_path.stem}.mp3")
     files = [mp3]
     wf = meta.get("waveform_file")
-    if wf and (cfg.recordings_dir / wf).is_file():
-        files.append(cfg.recordings_dir / wf)
+    if wf and (base / wf).is_file():
+        files.append(base / wf)
     for f in files:
         rem.put(f, f"{rdir}/{f.name}", atomic=True)
     rem.put(meta_path, f"{rdir}/{meta_path.name}", atomic=True)
-    # Nach dem Upload nochmals prüfen – sonst „completed“ ohne hörbare Datei
-    got = rem.file_size(f"{rdir}/{mp3.name}")
-    if got is None or got <= 0:
-        raise IOError(f"MP3 nach Upload nicht auf dem Server: {rdir}/{mp3.name}")
+    # put() prüft die Größe bereits vor dem Rename – kein zweites MLSD
 
 
 def _utc_age_seconds(iso: str) -> Optional[float]:
@@ -477,18 +582,20 @@ def _utc_age_seconds(iso: str) -> Optional[float]:
         return None
 
 
+FTP_REVERIFY_S = 3 * 86400  # einmal verifizierte Dateien frühestens nach 3 Tagen erneut prüfen
+
+
 def reconcile_ftp_missing(cfg: AppConfig, st: dict, rem: Remote, *, limit: int = 200) -> int:
     """
-    completed am State, aber MP3 fehlt remote → wieder pending.
-    Verhindert Online-Player mit 404 trotz „fertig“.
+    completed, aber MP3 fehlt remote → wieder pending.
 
-    MLSD-Fehler zählen nicht als „alles fehlt“ (sonst Massen-Requeue).
-    Frisch completed Dateien haben Grace-Zeit gegen Race mit Listing.
+    Rotierend und begrenzt: nur Zeilen ohne frische Verifikation (verified_utc),
+    höchstens `limit` je Lauf. Bereits geprüfte Dateien werden nicht erneut
+    angefasst. Listing-Fehler zählen nicht als „fehlt“ (kein Massen-Requeue).
     """
-    n = 0
-    checked = 0
-    # Tagesordner-Cache: ein MLSD pro Ordner statt SIZE je Datei.
-    # None = Listing fehlgeschlagen → Tag überspringen, nicht leeren.
+    rows = db.reverify_rows(older_than_s=FTP_REVERIFY_S, limit=limit)
+    if not rows:
+        return 0
     listing_cache: dict[str, Optional[dict[str, int]]] = {}
 
     def list_day(rdir: str) -> Optional[dict[str, int]]:
@@ -502,51 +609,37 @@ def reconcile_ftp_missing(cfg: AppConfig, st: dict, rem: Remote, *, limit: int =
                         found[name] = int(facts.get("size") or 0)
                     except (TypeError, ValueError):
                         found[name] = 0
-        except (ftplib.error_perm, ftplib.error_temp, OSError, EOFError, TimeoutError) as exc:
+        except ftplib.error_perm:
+            # Tagesordner existiert (noch) nicht remote → alles darin fehlt
+            listing_cache[rdir] = {}
+            return {}
+        except (ftplib.error_temp, OSError, EOFError, TimeoutError) as exc:
             log(f"FTP-Abgleich: Listing {rdir} fehlgeschlagen ({exc}) – übersprungen")
             listing_cache[rdir] = None
             return None
         listing_cache[rdir] = found
         return found
 
-    for stem, meta_path, meta in _collect_ordered_recordings(cfg):
-        if checked >= limit:
-            break
-        entry = migrate_recording_entry(st["recordings"].get(stem) or {})
-        ftp = (entry.get("targets") or {}).get("ftp") or {}
-        if ftp.get("status") != "completed":
-            continue
-        age = _utc_age_seconds(str(ftp.get("updated_utc") or ""))
-        if age is not None and age < FTP_RECONCILE_GRACE_S:
-            continue
-        checked += 1
-        relay, day = _relay_day(meta)
-        if not day:
-            continue
-        mp3_name = meta.get("filename") or f"{stem}.mp3"
+    n = 0
+    ok_stems: list[str] = []
+    for row in rows:
+        relay, day = row["relay"], row["day"]
         rdir = remote_recording_dir(relay, day)
         files = list_day(rdir)
         if files is None:
             continue
-        sz = files.get(mp3_name)
+        sz = files.get(row["mp3"])
         if sz is not None and sz > 0:
+            ok_stems.append(row["stem"])
             continue
-        entry = mark_target(
-            entry,
-            "ftp",
-            status="pending",
-            error="remote missing – requeue",
-        )
-        st["recordings"][stem] = entry
+        db.mark(row["stem"], "ftp", "pending", error="remote missing – requeue")
         n += 1
+    db.touch_verified(ok_stems)
     if n:
-        save_state(st)
         log(f"FTP-Abgleich: {n} fehlende Dateien erneut in die Warteschlange")
     return n
 
 
-# USB/NAS-Rückstau darf öffentliche FTP-Updates nicht blockieren.
-# Pro Batch begrenzt; Catch-up macht mehrere Batches hintereinander.
 FS_DELIVERIES_PER_RUN = 200
 FS_CATCHUP_BATCHES = 6  # max. ~1200 Dateien pro run_once
 FS_INDEX_SYNC_MIN_S = 300  # Index→USB/NAS bei Rückstau höchstens alle 5 Min
@@ -557,189 +650,126 @@ FTP_RECONCILE_GRACE_S = 900  # frisch completed nicht sofort wieder anzweifeln
 STATE_SAVE_EVERY = 25
 
 
-def _recording_sort_key(stem: str, meta: dict) -> str:
-    return str(meta.get("start_utc") or stem)
-
-
-def _collect_ordered_recordings(cfg: AppConfig) -> list[tuple[str, Path, dict]]:
-    items: list[tuple[str, Path, dict]] = []
-    for meta_path, meta in iter_recording_metas(cfg.recordings_dir):
-        mp3 = cfg.recordings_dir / (meta.get("filename") or f"{meta_path.stem}.mp3")
-        if mp3.is_file():
-            items.append((meta_path.stem, meta_path, meta))
-    items.sort(key=lambda t: _recording_sort_key(t[0], t[2]), reverse=True)
-    return items
-
-
 def deliver_ftp_pending(
-    cfg: AppConfig, st: dict, rem: Optional[Remote], enabled: list[str]
+    cfg: AppConfig,
+    st: dict,
+    rem: Optional[Remote],
+    enabled: list[str],
+    ordered: Any = None,
 ) -> int:
-    """Offene FTP-Zustellungen, neueste zuerst (pro Lauf begrenzt)."""
+    """Offene FTP-Zustellungen, neueste zuerst (indizierte DB-Abfrage, pro Lauf begrenzt)."""
     if "ftp" not in enabled:
         return 0
+    rows = db.pending_rows("ftp", enabled=enabled, limit=FTP_DELIVERIES_PER_RUN)
     n_ok = 0
-    n_try = 0
-    for stem, meta_path, meta in _collect_ordered_recordings(cfg):
-        if n_try >= FTP_DELIVERIES_PER_RUN:
-            break
+    for row in rows:
+        stem, meta_path, meta = db.row_item(cfg.recordings_dir, row)
         relay, day = _relay_day(meta)
-        entry = ensure_entry_targets(
-            st["recordings"].get(stem) or {"day": day, "relay": relay},
-            enabled,
-        )
-        entry["day"] = day or entry.get("day") or ""
-        entry["relay"] = relay or entry.get("relay") or ""
-        if not needs_delivery(entry, "ftp", enabled):
+        mp3 = Path(meta["_dir"]) / meta["filename"]
+        if not mp3.is_file():
+            db.set_local_missing(stem)
+            log(f"FTP: {stem} lokal nicht mehr vorhanden – übersprungen")
             continue
-        # Lokal zuerst: FTP wartet, bis USB/NAS für diese Aufnahme durch sind
-        if not local_priors_ready_for_ftp(entry, enabled):
-            continue
-        n_try += 1
         if rem is None:
-            entry = mark_target(
-                entry, "ftp", status="error", error="FTP-Verbindung fehlt", bump_attempt=True
-            )
+            db.mark(stem, "ftp", "error", error="FTP-Verbindung fehlt", bump=True)
             log(f"FTP-Fehler {stem}: Verbindung fehlt")
-        else:
-            try:
-                deliver_ftp_one(rem, cfg, meta_path, meta)
-                entry = mark_target(entry, "ftp", status="completed")
-                n_ok += 1
-                log(f"FTP: {stem} -> {remote_recording_dir(relay, day)}/")
-            except Exception as exc:  # noqa: BLE001
-                entry = mark_target(
-                    entry, "ftp", status="error", error=str(exc), bump_attempt=True
-                )
-                log(f"FTP-Fehler {stem}: {exc}")
-                # Bei Verbindungsproblemen Rest verschieben (Reconnect im nächsten Lauf)
-                err = str(exc).lower()
-                if any(x in err for x in ("timed out", "timeout", "connection", "reset", "eof")):
-                    st["recordings"][stem] = entry
-                    save_state(st)
-                    break
-        st["recordings"][stem] = entry
-        save_state(st)
+            continue
+        try:
+            deliver_ftp_one(rem, cfg, meta_path, meta)
+            db.mark(stem, "ftp", "completed", verified=True)
+            n_ok += 1
+            log(f"FTP: {stem} -> {remote_recording_dir(relay, day)}/")
+        except Exception as exc:  # noqa: BLE001
+            db.mark(stem, "ftp", "error", error=str(exc), bump=True)
+            log(f"FTP-Fehler {stem}: {exc}")
+            # Bei Verbindungsproblemen Rest verschieben (Reconnect im nächsten Lauf)
+            err = str(exc).lower()
+            if any(x in err for x in ("timed out", "timeout", "connection", "reset", "eof")):
+                break
     return n_ok
 
 
 def _fs_open_count(st: dict, enabled: list[str]) -> int:
-    """Grobe Anzahl offener USB/NAS-Zustellungen aus dem State."""
-    n = 0
-    for entry in (st.get("recordings") or {}).values():
-        e = migrate_recording_entry(entry) if entry else None
-        if e is None:
-            continue
-        for t in ("usb", "nas"):
-            if needs_delivery(e, t, enabled):
-                n += 1
-                break
-    return n
+    """Offene USB/NAS-Zustellungen (DB, indiziert)."""
+    return db.open_count([t for t in ("usb", "nas") if t in enabled])
 
 
-def deliver_fs_pending(cfg: AppConfig, st: dict, enabled: list[str]) -> int:
-    """USB/NAS mit Budget, neueste zuerst."""
-    storage = get_storage(cfg.raw)
-    fs_targets = [t for t in ("usb", "nas") if t in enabled]
-    if not fs_targets:
+def _deliver_fs_target(
+    cfg: AppConfig, storage: dict, enabled: list[str], target: str, budget: int
+) -> int:
+    """Offene Zustellungen für USB oder NAS (neueste zuerst), begrenzt durch budget."""
+    rows = db.pending_rows(target, enabled=enabled, limit=budget)
+    if not rows:
         return 0
-
+    cfg_t = storage.get(target) or {}
     n_ok = 0
-    fs_budget = FS_DELIVERIES_PER_RUN
-    usb_ready: Optional[bool] = None
-    nas_ready: Optional[bool] = None
+    ready: Optional[bool] = None
     nas_cred = None
-    dirty = 0
-
-    for stem, meta_path, meta in _collect_ordered_recordings(cfg):
-        if fs_budget <= 0:
-            break
-        relay, day = _relay_day(meta)
-        entry = ensure_entry_targets(
-            st["recordings"].get(stem) or {"day": day, "relay": relay},
-            enabled,
-        )
-        entry["day"] = day or entry.get("day") or ""
-        entry["relay"] = relay or entry.get("relay") or ""
-        changed = False
-        delivered_fs = False
-
-        if needs_delivery(entry, "usb", enabled) and usb_ready is not False:
-            usb = storage.get("usb") or {}
-            try:
+    for row in rows:
+        stem, meta_path, meta = db.row_item(cfg.recordings_dir, row)
+        base = Path(meta["_dir"])
+        if not (base / meta["filename"]).is_file():
+            db.set_local_missing(stem)
+            continue
+        try:
+            if target == "usb":
                 from storage_usb import ensure_mounted as usb_ensure_mounted
 
-                if usb_ready is not True:
-                    ok_m, msg_m = usb_ensure_mounted(usb)
-                    usb_ready = bool(ok_m)
+                if ready is not True:
+                    ok_m, msg_m = usb_ensure_mounted(cfg_t)
+                    ready = bool(ok_m)
                     if not ok_m:
                         raise IOError(msg_m)
-                deliver_recording(
-                    recordings_dir=cfg.recordings_dir,
-                    meta=meta,
-                    meta_path=meta_path,
-                    mount_point=usb.get("mount_point") or "/mnt/websdr-usb",
-                    subdir=str(usb.get("subdir") or "websdr"),
-                    expect_uuid=str(usb.get("uuid") or ""),
-                    skip_mount_check=True,
-                )
-                entry = mark_target(entry, "usb", status="completed")
-                n_ok += 1
-                delivered_fs = True
-                log(f"USB: {stem} zugestellt")
-                changed = True
-            except Exception as exc:  # noqa: BLE001
-                entry = mark_target(
-                    entry, "usb", status="error", error=str(exc), bump_attempt=True
-                )
-                log(f"USB-Fehler {stem}: {exc}")
-                changed = True
-                usb_ready = False
-
-        if needs_delivery(entry, "nas", enabled) and nas_ready is not False:
-            nas = storage.get("nas") or {}
-            try:
+                mount = cfg_t.get("mount_point") or "/mnt/websdr-usb"
+                subdir = str(cfg_t.get("subdir") or "websdr")
+                uuid = str(cfg_t.get("uuid") or "")
+            else:
                 if nas_cred is None:
                     nas_cred = load_nas_cred()
-                if nas_ready is not True:
-                    ok, msg = ensure_mounted(nas, nas_cred)
-                    nas_ready = bool(ok)
-                    if not ok:
-                        raise IOError(msg)
-                deliver_recording(
-                    recordings_dir=cfg.recordings_dir,
-                    meta=meta,
-                    meta_path=meta_path,
-                    mount_point=nas.get("mount_point") or "/mnt/websdr-nas",
-                    subdir=str(
-                        (nas_cred.get("subdir") or nas.get("subdir") or "websdr")
-                    ),
-                    expect_uuid="",
-                    skip_mount_check=True,
-                )
-                entry = mark_target(entry, "nas", status="completed")
-                n_ok += 1
-                delivered_fs = True
-                log(f"NAS: {stem} zugestellt")
-                changed = True
-            except Exception as exc:  # noqa: BLE001
-                entry = mark_target(
-                    entry, "nas", status="error", error=str(exc), bump_attempt=True
-                )
-                log(f"NAS-Fehler {stem}: {exc}")
-                changed = True
-                nas_ready = False
+                if ready is not True:
+                    ok_n, msg_n = ensure_mounted(cfg_t, nas_cred)
+                    ready = bool(ok_n)
+                    if not ok_n:
+                        raise IOError(msg_n)
+                mount = cfg_t.get("mount_point") or "/mnt/websdr-nas"
+                subdir = str((nas_cred.get("subdir") or cfg_t.get("subdir") or "websdr"))
+                uuid = ""
+            deliver_recording(
+                recordings_dir=base,
+                meta=meta,
+                meta_path=meta_path,
+                mount_point=mount,
+                subdir=subdir,
+                expect_uuid=uuid,
+                skip_mount_check=True,
+            )
+            db.mark(stem, target, "completed", verified=True)
+            try:
+                db.archive_add(target, row["relay"], row["day"], row["mp3"], row["size"])
+            except Exception:  # noqa: BLE001
+                pass
+            n_ok += 1
+            log(f"{target.upper()}: {stem} zugestellt")
+        except Exception as exc:  # noqa: BLE001
+            db.mark(stem, target, "error", error=str(exc), bump=True)
+            log(f"{target.upper()}-Fehler {stem}: {exc}")
+            ready = False
+            break  # Datenträger/Mount defekt: Rest im nächsten Durchgang
+    return n_ok
 
-        if changed:
-            st["recordings"][stem] = entry
-            dirty += 1
-            if dirty >= STATE_SAVE_EVERY:
-                save_state(st)
-                dirty = 0
-        if delivered_fs:
-            fs_budget -= 1
 
-    if dirty:
-        save_state(st)
+def deliver_fs_pending(
+    cfg: AppConfig,
+    st: dict,
+    enabled: list[str],
+    ordered: Any = None,
+) -> int:
+    """USB zuerst, dann NAS – je Ziel mit Budget, neueste zuerst."""
+    storage = get_storage(cfg.raw)
+    n_ok = 0
+    for target in ("usb", "nas"):
+        if target in enabled:
+            n_ok += _deliver_fs_target(cfg, storage, enabled, target, FS_DELIVERIES_PER_RUN)
     return n_ok
 
 
@@ -766,13 +796,17 @@ def upload_recordings(rem: Remote, cfg: AppConfig, st: dict) -> int:
 def reupload_waveforms(rem: Remote, cfg: AppConfig, st: dict) -> int:
     """Waveforms bereits hochgeladener Aufnahmen erneut übertragen (nach Neuberechnung)."""
     n = 0
-    for meta_path, meta in iter_recording_metas(cfg.recordings_dir):
-        info = st["recordings"].get(meta_path.stem)
+    rows = db.get_conn().execute(
+        """SELECT r.* FROM recordings r JOIN deliveries d ON d.stem=r.stem AND d.target='ftp'
+           WHERE d.status='completed' AND r.local_present=1 AND r.waveform!=''"""
+    ).fetchall()
+    for row in rows:
+        _stem, _mp, meta = db.row_item(cfg.recordings_dir, row)
         wf = meta.get("waveform_file")
-        if not info or not wf or not (cfg.recordings_dir / wf).is_file():
+        base = Path(meta["_dir"])
+        if not wf or not (base / wf).is_file():
             continue
-        rem.put(cfg.recordings_dir / wf,
-                f"{remote_recording_dir(info['relay'], info['day'])}/{wf}", atomic=True)
+        rem.put(base / wf, f"{remote_recording_dir(row['relay'], row['day'])}/{wf}", atomic=True)
         n += 1
     log(f"Waveforms neu hochgeladen: {n}")
     return n
@@ -891,6 +925,9 @@ def sync_public_index(rem: Remote, index_dir: Path, st: dict, cfg: AppConfig) ->
     Öffentlichen Index spiegeln: nur aktivierte Kanäle + gefiltertes relays.json.
     Deaktivierte Kanäle lokal (USB/NAS/SD) bleiben; online werden sie entfernt.
     Tage außerhalb remote_days werden nicht hochgeladen (bleiben nur im Archiv).
+
+    Normalbetrieb: nur die geänderten Dateien (index_dirty-Tabelle) – kein Baum-Scan.
+    Voll-Abgleich (rglob): bei Anforderung, bei leerem Stand und einmal täglich.
     """
     if not index_dir.is_dir():
         return 0
@@ -900,6 +937,7 @@ def sync_public_index(rem: Remote, index_dir: Path, st: dict, cfg: AppConfig) ->
     n = 0
     remote_days = int((cfg.raw.get("retention") or {}).get("remote_days", 60))
     cutoff = (datetime.now(timezone.utc) - timedelta(days=max(0, remote_days))).strftime("%Y-%m-%d")
+    today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
     protected = _protected_restore_days()
 
     # Nur explizit vorgemerkte Kanäle online löschen (kein Auto-Scan von rec/,
@@ -910,11 +948,26 @@ def sync_public_index(rem: Remote, index_dir: Path, st: dict, cfg: AppConfig) ->
         st["ftp_purge"] = []
         save_state(st)
 
-    local_files = {
-        p.relative_to(index_dir).as_posix(): p
-        for p in index_dir.rglob("*")
-        if p.is_file() and not p.name.endswith(".tmp")
-    }
+    full = bool(db.full_index_requested("ftp")) or st.get("index_full_verified_day") != today
+    dirty_rels = db.take_index_dirty("ftp", limit=20000)
+    if not full and not dirty_rels:
+        return n
+    failed: set[str] = set()
+
+    if full:
+        local_files = {
+            p.relative_to(index_dir).as_posix(): p
+            for p in index_dir.rglob("*")
+            if p.is_file() and not p.name.endswith(".tmp")
+        }
+    else:
+        local_files = {}
+        for rel in dirty_rels:
+            if rel.endswith(".tmp"):
+                continue
+            p = index_dir / rel
+            if p.is_file():
+                local_files[rel] = p
     # Meta für Kalender-Restore nicht über Kanal-Filter werfen
     meta_names = {"archive_days.json", "restores.json"}
     # relays.json gefiltert (nur public)
@@ -959,7 +1012,8 @@ def sync_public_index(rem: Remote, index_dir: Path, st: dict, cfg: AppConfig) ->
         (rel for rel in local_files if rel != "relays.json" and _keep_rel(rel)),
         key=_index_order,
     )
-    public_set = set(keys) | ({"relays.json"} if "relays.json" in known or relays_src else set())
+    key_set = set(keys)
+    public_set = key_set | ({"relays.json"} if "relays.json" in known or relays_src else set())
     for rel in keys:
         path = local_files[rel]
         if not path.is_file():
@@ -970,66 +1024,121 @@ def sync_public_index(rem: Remote, index_dir: Path, st: dict, cfg: AppConfig) ->
                 continue
             h = sha256(path)
         except OSError:
+            failed.add(rel)
             continue
         if known.get(rel) == h:
             known_sig[rel] = sig
             continue
         try:
             rem.put(path, f"data/{rel}", atomic=True)
-        except Exception:
+        except Exception:  # noqa: BLE001
+            failed.add(rel)
             continue
         known[rel] = h
         known_sig[rel] = sig
         n += 1
-    for rel in [r for r in list(known) if r not in public_set]:
-        rem.delete(f"data/{rel}")
-        del known[rel]
+    if full:
+        stale = [r for r in list(known) if r not in public_set]
+    else:
+        # geänderte Dateien, die lokal fehlen oder nicht mehr öffentlich sind → online löschen
+        stale = [
+            r for r in dirty_rels
+            if r in known and r not in key_set and r != "relays.json"
+        ]
+    for rel in stale:
+        try:
+            rem.delete(f"data/{rel}")
+        except Exception:  # noqa: BLE001
+            failed.add(rel)
+            continue
+        try:
+            del known[rel]
+        except KeyError:
+            pass
         known_sig.pop(rel, None)
         n += 1
-    # Deny-.htaccess für data/ und rec/ nachziehen (auch wenn Site-Sync gerade idle)
-    try:
-        from player_access import access_protection_active
-        from player_sources import get_player_cfg
 
-        pl = get_player_cfg(cfg.raw or {})
-        if access_protection_active(pl):
-            for rel in ("data/.htaccess", "rec/.htaccess"):
-                local = SITE_DIR / rel
-                if local.is_file():
-                    rem.put(local, rel, atomic=True)
-    except Exception as exc:  # noqa: BLE001
-        log(f"Deny-.htaccess: {exc}")
+    db.clear_index_dirty("ftp", [r for r in dirty_rels if r not in failed])
+    if full and not failed:
+        db.clear_full_index_request("ftp")
+        st["index_full_verified_day"] = today
+        save_state(st)
+
+    # Deny-.htaccess für data/ und rec/ nachziehen (nur wenn tatsächlich gesynct wurde)
+    if n or full:
+        try:
+            from player_access import access_protection_active
+            from player_sources import get_player_cfg
+
+            pl = get_player_cfg(cfg.raw or {})
+            if access_protection_active(pl):
+                for rel in ("data/.htaccess", "rec/.htaccess"):
+                    local = SITE_DIR / rel
+                    if local.is_file():
+                        rem.put(local, rel, atomic=True)
+        except Exception as exc:  # noqa: BLE001
+            log(f"Deny-.htaccess: {exc}")
     return n
 
 
+CLEANUP_LOCAL_MIN_S = 600  # Aufbewahrung höchstens alle 10 Min prüfen (indizierte Abfrage)
+
+
+def _day_limit(days: int) -> str:
+    """Exklusive Obergrenze: Tage < Rückgabe sind älter als `days` Tage."""
+    return (datetime.now(timezone.utc) - timedelta(days=days) + timedelta(days=1)).strftime("%Y-%m-%d")
+
+
+def _rmdir_quiet(path: Path, root: Path) -> None:
+    """Leeren Tagesordner (und leeren Relais-Ordner) entfernen."""
+    for d in (path, path.parent):
+        try:
+            if d != root and d.is_dir() and not any(d.iterdir()):
+                d.rmdir()
+        except OSError:
+            return
+
+
 def cleanup_local(cfg: AppConfig, st: dict, local_days: int, remote_days: int) -> None:
-    """MP3/Waveform nach local_days löschen – nur wenn alle Pflichtziele fertig sind."""
+    """MP3/Waveform nach local_days löschen, Meta + Zeile nach remote_days – nur wenn alle
+    Pflichtziele fertig sind. DB-gestützt (kein Datei-Scan), höchstens alle 10 Min."""
+    now_ts = time.time()
+    if now_ts - float(db.kv_get("last_cleanup_local_ts", 0) or 0) < CLEANUP_LOCAL_MIN_S:
+        return
+    db.kv_set("last_cleanup_local_ts", now_ts)
     storage = get_storage(cfg.raw)
     enabled = enabled_targets(storage)
-    now = datetime.now(timezone.utc)
+    req = db.required_targets(enabled, bool(storage.get("ignore_nas_if_ftp_ok")))
+    root = Path(cfg.recordings_dir)
     removed = 0
-    for meta_path, meta in list(iter_recording_metas(cfg.recordings_dir)):
-        entry = st["recordings"].get(meta_path.stem)
-        if not entry:
-            continue
-        entry = migrate_recording_entry(entry)
-        if not all_required_done(entry, enabled, storage):
-            continue
-        day = recording_day(meta) or entry.get("day")
-        if not day:
-            continue
-        age = now - datetime.strptime(day, "%Y-%m-%d").replace(tzinfo=timezone.utc)
-        if age > timedelta(days=local_days):
-            for name in (meta.get("filename"), meta.get("waveform_file")):
-                if name and (cfg.recordings_dir / name).is_file():
-                    (cfg.recordings_dir / name).unlink()
+
+    for row in db.local_cleanup_rows(_day_limit(local_days), req):
+        d = db.locate_dir(root, row)
+        for name in (row["mp3"], row["waveform"]):
+            if name and (d / name).is_file():
+                try:
+                    (d / name).unlink()
                     removed += 1
-        if age > timedelta(days=remote_days):
-            meta_path.unlink(missing_ok=True)
-            del st["recordings"][meta_path.stem]
-            removed += 1
+                except OSError:
+                    pass
+        db.set_local_missing(row["stem"])
+
+    n_rows = 0
+    for row in db.expired_rows(_day_limit(remote_days), req):
+        d = db.locate_dir(root, row)
+        for name in (row["mp3"], row["waveform"], row["meta"]):
+            if name:
+                try:
+                    (d / name).unlink(missing_ok=True)
+                except OSError:
+                    pass
+        db.delete_recording(row["stem"])
+        _rmdir_quiet(d, root)
+        removed += 1
+        n_rows += 1
+    if n_rows:
+        db.kv_set("index_rebuild_needed", True)
     if removed:
-        save_state(st)
         log(f"Lokal aufgeräumt: {removed} Dateien")
 
     # Quarantäne defekter MP3s: nach 14 Tagen oder über 100 MB bereinigen
@@ -1184,29 +1293,13 @@ def cleanup_remote(
 
 
 def queue_ftp_retention_window(cfg: AppConfig, st: dict, *, remote_days: int) -> int:
-    """Lokale Aufnahmen im remote_days-Fenster für FTP auf pending setzen."""
+    """Lokale Aufnahmen im remote_days-Fenster für FTP auf pending setzen (ein SQL-Statement)."""
     storage = get_storage(cfg.raw)
     enabled = enabled_targets(storage)
     if "ftp" not in enabled:
         return 0
     cutoff = (datetime.now(timezone.utc) - timedelta(days=max(1, remote_days))).strftime("%Y-%m-%d")
-    n = 0
-    for meta_path, meta in iter_recording_metas(cfg.recordings_dir):
-        day = recording_day(meta) or ""
-        if not day or day < cutoff:
-            continue
-        mp3 = cfg.recordings_dir / (meta.get("filename") or f"{meta_path.stem}.mp3")
-        if not mp3.is_file():
-            continue
-        stem = meta_path.stem
-        entry = st["recordings"].get(stem) or {"day": day, "relay": meta.get("relay_id") or ""}
-        entry = ensure_entry_targets(entry, enabled)
-        mark_target(entry, "ftp", status="pending", error="")
-        st["recordings"][stem] = entry
-        n += 1
-    if n:
-        save_state(st)
-    return n
+    return db.requeue_ftp_window(cutoff)
 
 
 def enrich_index_from_archive_window(
@@ -1530,17 +1623,149 @@ def reupload_ftp_from_archive(
     return n, last_key, True
 
 
-def count_archive_recordings(root: Path) -> int:
+def count_archive_recordings(root: Path, name: Optional[str] = None) -> int:
+    """MP3-Anzahl auf USB/NAS: aus dem Archiv-Katalog (DB); Dateiscan nur als Notlösung."""
+    if name and db.archive_scanned(name):
+        return db.archive_count(name)
     rec = root / "rec"
     if not rec.is_dir():
         return 0
     return sum(1 for p in rec.rglob("*.mp3") if p.is_file())
 
 
+FS_RETENTION_MIN_S = 3600
+FS_INDEX_RETRY_S = 60
+HOUSEKEEPING_MIN_S = 600
+
+
+def _fs_retention_if_due(cfg: AppConfig, storage: dict) -> None:
+    """USB/NAS-Retention höchstens stündlich (läuft über Archiv-Tage)."""
+    now_ts = time.time()
+    if now_ts - float(db.kv_get("fs_retention_ts", 0) or 0) < FS_RETENTION_MIN_S:
+        return
+    db.kv_set("fs_retention_ts", now_ts)
+    try:
+        from day_restore import cleanup_fs_retention
+        from player_sources import fs_roots
+
+        for name, root in fs_roots(cfg.raw):
+            days = int((storage.get(name) or {}).get("retention_days") or 0)
+            if days > 0:
+                cleanup_fs_retention(root, days, log=log, name=name)
+    except Exception as exc:  # noqa: BLE001
+        log(f"FS-Retention: {exc}")
+
+
+def _maybe_build_index(cfg: AppConfig, index_dir: Path, *, remote_days: Optional[int] = None) -> bool:
+    """
+    Voll-Index (aus der DB) nur bei Bedarf: Markierung, fehlendes relays.json oder einmal täglich.
+    Neue Aufnahmen schreibt der Recorder inkrementell – ein Voll-Build je Zyklus ist unnötig.
+    """
+    today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    due = (
+        bool(db.kv_get("index_rebuild_needed"))
+        or not (index_dir / "relays.json").is_file()
+        or db.kv_get("index_full_build_day") != today
+    )
+    if not due:
+        return False
+    if remote_days is None:
+        remote_days = int((cfg.raw.get("retention") or {}).get("remote_days", 60))
+    try:
+        build_index(cfg)
+        n_enr = enrich_index_from_archive_window(cfg, index_dir, remote_days=remote_days)
+        if n_enr:
+            log(f"Index aus Archiv-Fenster: {n_enr} Dateien nachgezogen")
+            db.request_full_index_sync()
+    except Exception as exc:  # noqa: BLE001
+        log(f"Index-Build: {exc}")
+        return False
+    db.kv_del("index_rebuild_needed")
+    db.kv_set("index_full_build_day", today)
+    return True
+
+
+def _fs_index_sync(cfg: AppConfig, enabled: list[str], index_dir: Path) -> None:
+    """Index nach USB/NAS: nur geänderte Dateien (index_dirty), täglich Voll-Abgleich."""
+    if "usb" not in enabled and "nas" not in enabled:
+        return
+    try:
+        from player_sources import fs_roots, sync_index_to_fs
+    except Exception as exc:  # noqa: BLE001
+        log(f"Index -> USB/NAS: {exc}")
+        return
+    today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    now_ts = time.time()
+    for name, root in fs_roots(cfg.raw):
+        if name not in enabled:
+            continue
+        full = db.full_index_requested(name) or db.kv_get(f"index_fs_full_day:{name}") != today
+        dirty = [] if full else db.take_index_dirty(name, limit=20000)
+        if not full and not dirty:
+            continue
+        if now_ts - float(db.kv_get(f"index_fs_retry:{name}", 0) or 0) < FS_INDEX_RETRY_S:
+            continue
+        try:
+            if full:
+                before = db.take_index_dirty(name, limit=50000)
+                n = sync_index_to_fs(index_dir, root)
+                db.clear_index_dirty(name, before)
+                db.clear_full_index_request(name)
+                db.kv_set(f"index_fs_full_day:{name}", today)
+            else:
+                n = sync_index_to_fs(index_dir, root, rels=dirty)
+                db.clear_index_dirty(name, dirty)
+            if n:
+                log(f"Index -> {name}: {n} Dateien")
+        except Exception as exc:  # noqa: BLE001
+            db.kv_set(f"index_fs_retry:{name}", now_ts)
+            log(f"Index -> {name} fehlgeschlagen: {exc}")
+
+
+def _housekeeping(cfg: AppConfig) -> None:
+    """Sicherheitsnetz + Hintergrundmigration: nie schwer, höchstens alle 10 Min / in kleinen Chargen."""
+    now_ts = time.time()
+    root = Path(cfg.recordings_dir)
+    try:
+        if db.has_flat_rows():
+            n = db_migrate.move_flat_batch(root, limit=1500, max_seconds=6.0)
+            if n:
+                log(f"Layout: {n} Aufnahmen in relay/tag einsortiert")
+    except Exception as exc:  # noqa: BLE001
+        log(f"Layout-Migration: {exc}")
+    if now_ts - float(db.kv_get("db_backup_check_ts", 0) or 0) >= 300:
+        db.kv_set("db_backup_check_ts", now_ts)
+        try:
+            import db_backup
+
+            db_backup.maybe_backup(cfg.raw)
+        except Exception as exc:  # noqa: BLE001
+            log(f"DB-Sicherung: {exc}")
+    if now_ts - float(db.kv_get("archive_check_ts", 0) or 0) >= 300:
+        db.kv_set("archive_check_ts", now_ts)
+        try:
+            from storage_sync import ensure_archive_scanned
+
+            started = ensure_archive_scanned(cfg.raw)
+            if started:
+                log(f"Archiv-Katalog: Einlesen gestartet ({', '.join(started)})")
+        except Exception as exc:  # noqa: BLE001
+            log(f"Archiv-Katalog: {exc}")
+    if now_ts - float(db.kv_get("rescan_recent_ts", 0) or 0) >= HOUSEKEEPING_MIN_S:
+        db.kv_set("rescan_recent_ts", now_ts)
+        try:
+            n = db_migrate.rescan_recent(root)
+            if n:
+                log(f"Katalog: {n} nicht registrierte Aufnahmen nachgetragen")
+        except Exception as exc:  # noqa: BLE001
+            log(f"Katalog-Rescan: {exc}")
+
+
 def run_once(cfg: AppConfig, cred: dict) -> None:
     st = load_state()
     storage = get_storage(cfg.raw)
     enabled = enabled_targets(storage)
+    db.sync_enabled_targets(enabled)
     ret = cfg.raw.get("retention", {})
     local_days = int(ret.get("local_days", 7))
     remote_days = int(ret.get("remote_days", 60))
@@ -1559,10 +1784,12 @@ def run_once(cfg: AppConfig, cred: dict) -> None:
     except Exception as exc:  # noqa: BLE001
         log(f"Config-Backup: {exc}")
 
+    # Wartende Zustellungen aus der DB (indizierte Zählung – kein Scan)
+    ordered = None
     need_any = False
     pending_counts = {}
     for t in enabled:
-        n_pend = len(pending_for_target(cfg, st, t, enabled))
+        n_pend = db.pending_count(t)
         pending_counts[t] = n_pend
         if n_pend:
             need_any = True
@@ -1595,8 +1822,11 @@ def run_once(cfg: AppConfig, cred: dict) -> None:
     need_site = ftp_on and bool(site_files) and (
         bool(st.get("site_resync")) or site_hash_dirty or not st.get("site")
     )
-    index_dirty = ftp_on and tree_dirty(
-        index_dir, st.get("index") or {}, index_sig
+    today_utc = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    index_dirty = ftp_on and (
+        db.has_index_dirty("ftp")
+        or db.full_index_requested("ftp")
+        or st.get("index_full_verified_day") != today_utc
     )
     need_cleanup = ftp_on and (
         st.get("last_remote_cleanup") != datetime.now(timezone.utc).strftime("%Y-%m-%d")
@@ -1637,17 +1867,11 @@ def run_once(cfg: AppConfig, cred: dict) -> None:
         or need_archive_reup
         or need_window_reup
     ):
-        # USB/NAS-Retention trotzdem prüfen
-        try:
-            from day_restore import cleanup_fs_retention
-            from player_sources import fs_roots
-
-            for name, root in fs_roots(cfg.raw):
-                days = int((storage.get(name) or {}).get("retention_days") or 0)
-                if days > 0:
-                    cleanup_fs_retention(root, days, log=log)
-        except Exception as exc:  # noqa: BLE001
-            log(f"FS-Retention: {exc}")
+        # USB/NAS-Retention höchstens stündlich prüfen
+        _fs_retention_if_due(cfg, storage)
+        _maybe_build_index(cfg, index_dir)
+        _fs_index_sync(cfg, enabled, index_dir)
+        _housekeeping(cfg)
         save_state(st)  # Sig-Cache / Warm-Ups persistieren
         return
 
@@ -1671,7 +1895,7 @@ def run_once(cfg: AppConfig, cred: dict) -> None:
                 log(f"FTP nicht erreichbar: {exc} – USB/NAS werden trotzdem versucht")
                 rem = None
 
-        # 1) USB/HDD → 2) NAS → 3) FTP sofort (Index-Spiegel erst danach)
+        # 1) USB/HDD → 2) NAS → 3) FTP sofort (Abgleich + Index erst danach)
         fs_total = 0
         for batch in range(FS_CATCHUP_BATCHES):
             n_fs = deliver_fs_pending(cfg, st, enabled)
@@ -1681,46 +1905,41 @@ def run_once(cfg: AppConfig, cred: dict) -> None:
             if batch == 0 or (batch + 1) % 2 == 0:
                 log(f"USB/NAS-Batch {batch + 1}: {n_fs} Zustellungen (Summe {fs_total})")
 
-        # FTP direkt nach lokalem Speichern – nicht hinter Index→USB/NAS warten
         now_ts = time.time()
+        # Frische Uploads zuerst – Reconcile/MLSD darf die Queue nicht blockieren
+        n_ftp = deliver_ftp_pending(cfg, st, rem, enabled)
+        ftp_still = bool(rem is not None and db.any_open(["ftp"]))
+        if ftp_still:
+            n_ftp += deliver_ftp_pending(cfg, st, rem, enabled)
+            ftp_left = db.pending_count("ftp")
+            ftp_still = ftp_left > 0
+        else:
+            ftp_left = 0
+
+        # Bei FTP-Rückstau: kein Abgleich, kein Index/Seite – nächster Zyklus sofort
+        if ftp_still:
+            log(f"FTP-Rückstau ({ftp_left} offen) – Index/Seite/Abgleich im nächsten Durchgang")
+            save_state(st)
+            return
+
+        if n_ftp:
+            pending_counts["ftp"] = 0
+
+        # Remote-Missing-Abgleich nur bei leerer FTP-Queue (MLSD ist teuer)
         last_rec = float(st.get("last_ftp_reconcile_ts") or 0)
         if rem is not None and (now_ts - last_rec) >= FTP_RECONCILE_MIN_S:
             try:
-                reconcile_ftp_missing(cfg, st, rem)
+                n_rq = reconcile_ftp_missing(cfg, st, rem)
                 st["last_ftp_reconcile_ts"] = now_ts
                 save_state(st)
+                if n_rq:
+                    deliver_ftp_pending(cfg, st, rem, enabled)
             except Exception as exc:  # noqa: BLE001
                 log(f"FTP-Abgleich übersprungen: {exc}")
-        deliver_ftp_pending(cfg, st, rem, enabled)
-        if rem is not None and pending_for_target(cfg, st, "ftp", enabled):
-            deliver_ftp_pending(cfg, st, rem, enabled)
 
         if "usb" in enabled or "nas" in enabled:
-            open_fs = _fs_open_count(st, enabled)
-            last_idx = float(st.get("last_fs_index_ts") or 0)
-            # Rückstau: max. alle 5 Min; idle: max. alle ~90 s (nicht jeden Zyklus)
-            min_gap = FS_INDEX_SYNC_MIN_S if open_fs else FS_INDEX_SYNC_IDLE_S
-            due = (now_ts - last_idx) >= min_gap
-            if due:
-                try:
-                    build_index(cfg)
-                except Exception as exc:  # noqa: BLE001
-                    log(f"Index-Build: {exc}")
-                from player_sources import fs_roots, sync_index_to_fs
-
-                for name, root in fs_roots(cfg.raw):
-                    if name not in enabled:
-                        continue
-                    try:
-                        n = sync_index_to_fs(index_dir, root)
-                        if n:
-                            log(f"Index -> {name}: {n} Dateien")
-                    except Exception as exc:  # noqa: BLE001
-                        log(f"Index -> {name} fehlgeschlagen: {exc}")
-                st["last_fs_index_ts"] = now_ts
-                save_state(st)
-            elif open_fs:
-                log(f"Index→USB/NAS übersprungen (Rückstau offen={open_fs}, nächster Sync bald)")
+            _maybe_build_index(cfg, index_dir)
+            _fs_index_sync(cfg, enabled, index_dir)
 
         if rem is not None and need_site:
             reason = st.get("site_resync_reason") or ""
@@ -1760,37 +1979,18 @@ def run_once(cfg: AppConfig, cred: dict) -> None:
                 )
 
         if rem is not None:
-            if pending_for_target(cfg, st, "ftp", enabled):
+            if db.any_open(["ftp"]):
                 log("Neue FTP-Aufnahmen während des Uploads – Index im nächsten Durchgang")
             else:
-                build_index(cfg)
-                try:
-                    n_enr = enrich_index_from_archive_window(
-                        cfg, index_dir, remote_days=remote_days
-                    )
-                    if n_enr:
-                        log(f"Index aus Archiv-Fenster: {n_enr} Dateien nachgezogen")
-                except Exception as exc:  # noqa: BLE001
-                    log(f"Index-Archiv-Fenster: {exc}")
+                _maybe_build_index(cfg, index_dir, remote_days=remote_days)
                 n_idx = sync_public_index(rem, index_dir, st, cfg)
                 save_state(st)
                 if n_idx:
                     log(f"Index: {n_idx} Dateien aktualisiert")
                 cleanup_remote(rem, st, remote_days, max_files=max_files)
 
-            # USB/NAS Aufbewahrung (rollierend)
-            try:
-                from day_restore import cleanup_fs_retention
-                from player_sources import fs_roots
-
-                for name, root in fs_roots(cfg.raw):
-                    if name not in enabled:
-                        continue
-                    days = int((storage.get(name) or {}).get("retention_days") or 0)
-                    if days > 0:
-                        cleanup_fs_retention(root, days, log=log)
-            except Exception as exc:  # noqa: BLE001
-                log(f"FS-Retention: {exc}")
+            # USB/NAS Aufbewahrung (rollierend) – höchstens stündlich
+            _fs_retention_if_due(cfg, storage)
 
         # NAS↔USB Sync: auch bei Live-Betrieb (explizit vom Nutzer), Fortschritt in State-Datei
         live_open = sum(pending_counts.get(t, 0) for t in enabled)
@@ -1948,6 +2148,17 @@ def main() -> int:
             reupload_waveforms(rem, load_config(), load_state())
         return 0
     configure_logging("UPLOAD", load_config().raw)
+    try:
+        import db_backup
+
+        heal = db_backup.auto_heal(load_config())
+        if heal:
+            log(heal)
+        if db_migrate.migrate_if_needed(load_config()):
+            db_backup.backup_now(load_config().raw, tag="postmigrate")
+    except Exception as exc:  # noqa: BLE001
+        log(f"Datenbank-Start fehlgeschlagen: {exc}")
+        return 1
     storage0 = get_storage(load_config().raw)
     log(f"Aktive Speicherziele: {', '.join(enabled_targets(storage0)) or '(keine)'}")
     cred0 = load_cred()
@@ -1988,15 +2199,11 @@ def main() -> int:
             continue
         if args.once:
             return 0
-        # Bei offener Warteschlange (USB/NAS/FTP) kürzer warten
+        # Bei offener Warteschlange (USB/NAS/FTP) kürzer warten – nur State, kein Disk-Scan
         sleep_s = interval
         try:
-            st_quick = load_state()
             en_quick = enabled_targets(get_storage(cfg.raw))
-            open_any = _fs_open_count(st_quick, en_quick) > 0
-            if not open_any and "ftp" in en_quick:
-                open_any = len(pending_for_target(cfg, st_quick, "ftp", en_quick)) > 0
-            if open_any:
+            if db.any_open(en_quick):
                 sleep_s = min(interval, 5.0)
         except Exception:  # noqa: BLE001
             pass
