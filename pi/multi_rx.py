@@ -171,6 +171,8 @@ def build_runtime_channels(
     cfg: AppConfig,
     relay_channels: list[RelayChannel],
     center: float,
+    *,
+    recording_enabled: bool = True,
 ) -> list[RuntimeChannel]:
     audio_rate = int(cfg.audio_rate_hz)
     channels: list[RuntimeChannel] = []
@@ -209,7 +211,8 @@ def build_runtime_channels(
             squelch.start_calibration()
 
         recorder = None
-        if r.record:
+        # Ohne Speicherziel (FTP/USB/NAS) nur Live-Mithören – kein Mp3Recorder.
+        if r.record and recording_enabled:
             recorder = Mp3Recorder(
                 relay_id=r.id,
                 relay_name=r.name,
@@ -253,6 +256,7 @@ def run_receiver_pipeline(
     guard: SdGuard,
     stop: threading.Event,
     seconds: float,
+    recording_enabled: bool = True,
 ) -> None:
     """Ein Empfänger: IQ → Channelizer → Demod/Squelch/Rekorder."""
     log = get_logger("RECORDER")
@@ -282,7 +286,9 @@ def run_receiver_pipeline(
         else:
             log.info("[%s] %s", rid, w)
 
-    channels = build_runtime_channels(cfg, relay_channels, center)
+    channels = build_runtime_channels(
+        cfg, relay_channels, center, recording_enabled=recording_enabled
+    )
     try:
         sdr = open_sdr_from_config(rx, center, rate)
     except Exception as exc:
@@ -575,13 +581,14 @@ def main() -> int:
         )
 
     storage = get_storage(cfg.raw)
-    if not any_target_enabled(storage):
-        log.error(
-            "Kein Speicherziel aktiv (FTP/USB/NAS) – Empfang startet nicht. "
-            "Unter Speicher mindestens ein Ziel einschalten."
+    recording_enabled = any_target_enabled(storage)
+    if recording_enabled:
+        log.info("Speicherziele: %s", ", ".join(enabled_targets(storage)))
+    else:
+        log.info(
+            "Kein Speicherziel aktiv (FTP/USB/NAS) – Nur Live-Mithören "
+            "(Web/Display); Aufnahmen werden verworfen."
         )
-        return 1
-    log.info("Speicherziele: %s", ", ".join(enabled_targets(storage)))
 
     for w in cfg.validate_bandwidth():
         log.warning("%s", w)
@@ -593,7 +600,8 @@ def main() -> int:
             "Unter SDR einen Empfänger hinzufügen, dann Dienst neu starten."
         )
 
-    cfg.recordings_dir.mkdir(parents=True, exist_ok=True)
+    if recording_enabled:
+        cfg.recordings_dir.mkdir(parents=True, exist_ok=True)
 
     live = LiveHub(
         sample_rate=int(cfg.audio_rate_hz),
@@ -608,10 +616,11 @@ def main() -> int:
 
     guard = SdGuard(cfg.recordings_dir, cfg.raw)
     log.info(
-        "Empfang startet: %d Empfänger, %d Relais · %s",
+        "Empfang startet: %d Empfänger, %d Relais · %s%s",
         len(receivers),
         len(enabled),
         guard.status.message,
+        "" if recording_enabled else " · Nur Live",
     )
 
     pipelines: list[threading.Thread] = []
@@ -629,6 +638,7 @@ def main() -> int:
                 guard=guard,
                 stop=stop,
                 seconds=float(args.seconds or 0),
+                recording_enabled=recording_enabled,
             )
         except BaseException as exc:  # noqa: BLE001
             errors.append(exc)

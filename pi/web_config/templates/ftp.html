@@ -9,6 +9,9 @@
     {{ _('storage.targets_help') }}
     {{ _('storage.folder_logic') }}
   </p>
+  {% if live_only %}
+  <p class="flash warn" style="margin:0.6rem 0">{{ _('storage.live_only_banner') }}</p>
+  {% endif %}
   <form method="post" data-ajax="1">
     <input type="hidden" name="section" value="targets">
     <label class="row-check"><input type="checkbox" name="ftp_enabled" value="1" {% if storage.ftp.enabled %}checked{% endif %}> {{ _('storage.ftp') }}</label>

@@ -2351,6 +2351,7 @@ def ftp_settings():
             "ftp": public_view(),
             "nas": public_nas_view(),
             "storage": storage_now,
+            "live_only": not any_target_enabled(storage_now),
             "usb_status": usb_st,
             "retention": {
                 "remote_days": int(ret_now.get("remote_days", 60)),
@@ -2417,58 +2418,72 @@ def ftp_settings():
             storage["ignore_nas_if_ftp_ok"] = "ignore_nas_if_ftp_ok" in request.form
             raw["storage"] = storage
             raw.setdefault("upload", {})["enabled"] = storage["ftp"]["enabled"]
-            if not any_target_enabled(storage):
-                note("Mindestens ein Speicherziel muss aktiv sein.", "err")
-            else:
-                cfg.raw = raw
-                save_config(cfg, CONFIG_PATH)
-                note("Speicherziele gespeichert.", "ok")
-                log.info(
-                    "Speicherziele: ftp=%s usb=%s nas=%s",
-                    storage["ftp"]["enabled"],
-                    storage["usb"]["enabled"],
-                    storage["nas"]["enabled"],
+            was_recording = any_target_enabled(prev_storage)
+            now_recording = any_target_enabled(storage)
+            cfg.raw = raw
+            save_config(cfg, CONFIG_PATH)
+            note("Speicherziele gespeichert.", "ok")
+            if not now_recording:
+                note(
+                    i18n_t("storage.live_only_hint", getattr(g, "locale", "de")),
+                    "warn",
                 )
-                _mirror_storage_backup(raw, note)
-                # FTP neu/wieder an → Seite + Retention-Fenster
-                if storage["ftp"]["enabled"] and not was_ftp:
-                    try:
-                        from ftp_upload import (
-                            load_state,
-                            queue_ftp_retention_window,
-                            queue_site_resync,
-                            save_state,
-                        )
+            log.info(
+                "Speicherziele: ftp=%s usb=%s nas=%s",
+                storage["ftp"]["enabled"],
+                storage["usb"]["enabled"],
+                storage["nas"]["enabled"],
+            )
+            _mirror_storage_backup(raw, note)
+            # Aufnahme ↔ Nur-Live: Empfangsdienst neu starten (Recorder an/aus)
+            if was_recording != now_recording:
+                ok_rx, msg_rx = _restart_multi_rx()
+                if ok_rx:
+                    note(
+                        i18n_t("storage.live_only_restarted", getattr(g, "locale", "de")),
+                        "ok",
+                    )
+                else:
+                    note(msg_rx or "Empfangsdienst konnte nicht neu gestartet werden.", "warn")
+            # FTP neu/wieder an → Seite + Retention-Fenster
+            if storage["ftp"]["enabled"] and not was_ftp:
+                try:
+                    from ftp_upload import (
+                        load_state,
+                        queue_ftp_retention_window,
+                        queue_site_resync,
+                        save_state,
+                    )
 
-                        queue_site_resync(
-                            full=True,
-                            reason="FTP aktiviert – Seite wird hochgeladen",
-                        )
-                        st = load_state()
-                        remote_days = int((raw.get("retention") or {}).get("remote_days") or 60)
-                        nq = queue_ftp_retention_window(cfg, st, remote_days=remote_days)
-                        note(
-                            "Player-Seite und Aufnahmen der letzten "
-                            f"{remote_days} Tage werden hochgeladen"
-                            + (f" ({nq} lokal vorgemerkt)." if nq else "."),
-                            "ok",
-                        )
-                    except Exception as exc:  # noqa: BLE001
-                        note(f"FTP-Onboard: {exc}", "warn")
-                # Neues Plattenziel → Sync anbieten
-                ask = None
-                if storage["usb"]["enabled"] and not was_usb and storage["nas"]["enabled"]:
-                    ask = "nas->usb"
-                elif storage["nas"]["enabled"] and not was_nas and storage["usb"]["enabled"]:
-                    ask = "usb->nas"
-                if ask:
-                    if ajax:
-                        note(
-                            f"Bestand vom anderen Ziel kopieren? Unter Sicherung: {ask}",
-                            "warn",
-                        )
-                    else:
-                        return redirect(url_for("backup_page", ask_sync=ask))
+                    queue_site_resync(
+                        full=True,
+                        reason="FTP aktiviert – Seite wird hochgeladen",
+                    )
+                    st = load_state()
+                    remote_days = int((raw.get("retention") or {}).get("remote_days") or 60)
+                    nq = queue_ftp_retention_window(cfg, st, remote_days=remote_days)
+                    note(
+                        "Player-Seite und Aufnahmen der letzten "
+                        f"{remote_days} Tage werden hochgeladen"
+                        + (f" ({nq} lokal vorgemerkt)." if nq else "."),
+                        "ok",
+                    )
+                except Exception as exc:  # noqa: BLE001
+                    note(f"FTP-Onboard: {exc}", "warn")
+            # Neues Plattenziel → Sync anbieten
+            ask = None
+            if storage["usb"]["enabled"] and not was_usb and storage["nas"]["enabled"]:
+                ask = "nas->usb"
+            elif storage["nas"]["enabled"] and not was_nas and storage["usb"]["enabled"]:
+                ask = "usb->nas"
+            if ask:
+                if ajax:
+                    note(
+                        f"Bestand vom anderen Ziel kopieren? Unter Sicherung: {ask}",
+                        "warn",
+                    )
+                else:
+                    return redirect(url_for("backup_page", ask_sync=ask))
             return finish(redirect_now=True)
 
         if section == "usb" or action in (
@@ -2716,6 +2731,7 @@ def ftp_settings():
         ftp=public_view(),
         nas=public_nas_view(),
         storage=storage,
+        live_only=not any_target_enabled(storage),
         usb_status=status_for_config(storage["usb"]),
         retention={
             "remote_days": int(ret.get("remote_days", 60)),

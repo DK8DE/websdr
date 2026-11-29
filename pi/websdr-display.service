@@ -1,7 +1,6 @@
 [Unit]
 Description=WebSDR lokales Touchdisplay und USB-Live-Audio
-After=network-online.target sound.target
-Wants=network-online.target
+After=local-fs.target systemd-modules-load.service
 StartLimitIntervalSec=300
 StartLimitBurst=5
 

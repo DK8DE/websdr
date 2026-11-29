@@ -20,9 +20,10 @@ from . import widgets
 log = logging.getLogger("websdr.touchdisplay")
 
 try:
-    from PIL import Image
+    from PIL import Image, ImageDraw
 except Exception:
     Image = None  # type: ignore
+    ImageDraw = None  # type: ignore
 
 
 def _to_rgb565(img) -> bytes:
@@ -64,6 +65,8 @@ class DisplayApp:
         self._theme: Optional[Theme] = None
         self._hits: list[widgets.HitRect] = []
         self._scroll = 0
+        self._auto_scroll_to: Optional[float] = None
+        self._last_active_id = ""
         self._standby = False
         self._wake_t = 0.0
         self._wake_evt = threading.Event()
@@ -113,6 +116,8 @@ class DisplayApp:
             self._error = "Pillow fehlt"
             log.error(self._error)
             return False
+        player = self._raw_cfg.get("player") if isinstance(self._raw_cfg.get("player"), dict) else {}
+        self._theme = Theme(self.td.get("theme", "dark"), player)
         self._lcd = ST7796(
             width=int(self.td["width"]),
             height=int(self.td["height"]),
@@ -129,7 +134,15 @@ class DisplayApp:
         if not self._lcd.open():
             self._error = "ST7796 nicht erreichbar"
             return False
-        self._lcd.set_brightness(int(self.td.get("brightness", 80)))
+        # Zuerst bei ausgeschaltetem Backlight den alten GRAM-Inhalt löschen.
+        # Sonst blitzt beim Einschalten die Oberfläche vom vorherigen Prozess auf.
+        self._lcd.fill(self._theme.c565["bg"])
+        show_boot = self._claim_boot_screen()
+        boot_shown_at = 0.0
+        if show_boot:
+            self._render_boot_screen()
+            boot_shown_at = time.monotonic()
+            self._lcd.set_brightness(int(self.td.get("brightness", 80)))
         self._touch = FT6336U(
             i2c_bus=int(self.td["i2c_bus"]),
             i2c_addr=int(self.td["i2c_addr"]),
@@ -144,14 +157,71 @@ class DisplayApp:
         else:
             self._touch.set_callback(self._on_touch)
             self._touch.start()
-        player = self._raw_cfg.get("player") if isinstance(self._raw_cfg.get("player"), dict) else {}
-        self._theme = Theme(self.td.get("theme", "dark"), player)
+        if not show_boot:
+            # Bei Dienst-/Theme-Neustart die neue Oberfläche vollständig im
+            # Dunkeln rendern und erst danach das Backlight einschalten.
+            try:
+                self._render()
+            except Exception as e:
+                log.debug("Startbild rendern: %s", e)
+            self._lcd.set_brightness(int(self.td.get("brightness", 80)))
+        elif boot_shown_at:
+            # Bootanzeige mindestens drei Sekunden sichtbar lassen.
+            remaining = 3.0 - (time.monotonic() - boot_shown_at)
+            if remaining > 0:
+                time.sleep(remaining)
         self._ok = True
         self._last_activity = time.time()
         self._stop.clear()
         self._thread = threading.Thread(target=self._loop, name="touchdisplay", daemon=True)
         self._thread.start()
         return True
+
+    def _render_boot_screen(self) -> None:
+        if not self._lcd or not self._lcd.ok or self._theme is None or Image is None or ImageDraw is None:
+            return
+        try:
+            w, h = int(self.td["width"]), int(self.td["height"])
+            img = Image.new("RGB", (w, h), self._theme.rgb("bg"))
+            draw = ImageDraw.Draw(img)
+            title = "WebSDR booting"
+            callsign = str(self.td.get("callsign") or "DK8DE").strip() or "DK8DE"
+            subtitle = f"by {callsign}"
+            widgets.draw_text_centered(
+                draw, (20, h // 2 - 48, w - 20, h // 2),
+                title, self._theme.font_xl, self._theme.rgb("text"),
+            )
+            widgets.draw_text_centered(
+                draw, (20, h // 2 + 2, w - 20, h // 2 + 34),
+                subtitle, self._theme.font_md, self._theme.rgb("accent"),
+            )
+            self._lcd.update_rect(0, 0, w, h, _to_rgb565(img))
+            log.info("Bootanzeige sichtbar: %s / %s", title, subtitle)
+        except Exception as e:
+            log.debug("Bootanzeige: %s", e)
+
+    @staticmethod
+    def _claim_boot_screen(max_uptime_seconds: float = 180.0) -> bool:
+        """Pro Linux-Boot genau einmal anzeigen; Dienstneustarts überspringen."""
+        try:
+            with open("/proc/uptime", "r", encoding="ascii") as f:
+                uptime = float(f.read().split()[0])
+            if uptime > max_uptime_seconds:
+                return False
+            with open("/proc/sys/kernel/random/boot_id", "r", encoding="ascii") as f:
+                boot_id = f.read().strip()
+            marker = "/tmp/websdr-display-boot-id"
+            try:
+                with open(marker, "r", encoding="ascii") as f:
+                    if f.read().strip() == boot_id:
+                        return False
+            except OSError:
+                pass
+            with open(marker, "w", encoding="ascii") as f:
+                f.write(boot_id)
+            return True
+        except Exception:
+            return False
 
     def stop(self) -> None:
         self._stop.set()
@@ -219,6 +289,7 @@ class DisplayApp:
         if ev.kind == "down":
             self._vel = 0.0
             self._dragging = False
+            self._auto_scroll_to = None
             self._drag_x0, self._drag_y0 = ev.x, ev.y
             self._drag_last = ev.y
             self._samples = [(now, ev.y)]
@@ -229,6 +300,7 @@ class DisplayApp:
                 dx0 = ev.x - self._drag_x0
                 if abs(dy0) > 8 and abs(dy0) > abs(dx0):
                     self._dragging = True
+                    self._auto_scroll_to = None
             if self._dragging:
                 self._scroll -= ev.y - self._drag_last
                 self._drag_last = ev.y
@@ -372,6 +444,21 @@ class DisplayApp:
             )
         return extra
 
+    def _scroll_active_to_center(self, relays: list[dict], active_id: str, height: int) -> None:
+        """Scrollziel so setzen, dass die aktive Zeile mittig im Listenbereich liegt."""
+        idx = next((i for i, r in enumerate(relays) if str(r.get("id") or "") == active_id), -1)
+        if idx < 0:
+            return
+        list_h, max_scroll = widgets.list_metrics(height, len(relays))
+        if max_scroll <= 0:
+            self._auto_scroll_to = 0.0
+            return
+        # Zeilenmitte auf Listenmitte legen
+        target = idx * widgets.ROW_H - (list_h - widgets.ROW_H) / 2.0
+        self._auto_scroll_to = max(0.0, min(float(max_scroll), target))
+        self._vel = 0.0
+        self._dirty.set()
+
     def _render(self) -> None:
         if not self._lcd or not self._lcd.ok or self._theme is None or Image is None:
             return
@@ -389,13 +476,18 @@ class DisplayApp:
         clock = datetime.now().strftime("%H:%M")
         astat = self.audio.status() if self.audio else {}
         monitored = {str(x) for x in (astat.get("monitored_relays") or [])}
+        active_id = str(astat.get("relay_id") or "")
+        # Aktives Sprechen: Liste so scrollen, dass die Station mittig liegt
+        if active_id and active_id != self._last_active_id and not self._dragging:
+            self._scroll_active_to_center(relays, active_id, h)
+        self._last_active_id = active_id
         # Liste zuerst (angeschnittene Zeilen), dann Header/Footer darüber
         clamped = widgets.draw_relay_list(
             img,
             self._theme,
             relays=relays,
             scroll=int(self._scroll),
-            active_id=str(astat.get("relay_id") or ""),
+            active_id=active_id,
             monitored_ids=monitored,
             playing=bool(astat.get("playing")),
             hits=hits,
@@ -442,21 +534,36 @@ class DisplayApp:
                         continue
                 time.sleep(0.05)
                 continue
-            # Auslauf nach dem Wischen (Trägheit)
+            # Auslauf nach dem Wischen (Trägheit) bzw. Auto-Scroll zur aktiven Station
             now = time.time()
             dt = min(0.1, now - self._last_frame_t)
-            if self._vel and not self._dragging:
+            animating = False
+            if self._auto_scroll_to is not None and not self._dragging:
+                target = float(self._auto_scroll_to)
+                delta = target - float(self._scroll)
+                if abs(delta) < 1.5:
+                    self._scroll = target
+                    self._auto_scroll_to = None
+                else:
+                    # Weiches Annähern (~8×/s) – wirkt wie „Rutschen“
+                    step = delta * min(1.0, 8.0 * dt)
+                    if abs(step) < 2.0:
+                        step = 2.0 if delta > 0 else -2.0
+                    self._scroll += step
+                    animating = True
+            elif self._vel and not self._dragging:
                 self._scroll += self._vel * dt
                 self._vel *= math.exp(-3.5 * dt)
                 if abs(self._vel) < 25:
                     self._vel = 0.0
+                animating = abs(self._vel) >= 25
             self._last_frame_t = now
             try:
                 self._render()
             except Exception as e:
                 log.debug("render: %s", e)
-            # Bei Scroll/Auslauf sofort das nächste Bild, sonst ruhiger Takt für Uhr/Status
-            if self._vel or self._dragging:
+            # Bei Scroll/Auslauf/Auto-Zentrierung sofort das nächste Bild
+            if animating or self._dragging or self._auto_scroll_to is not None:
                 self._dirty.clear()
                 time.sleep(0.005)
             else:

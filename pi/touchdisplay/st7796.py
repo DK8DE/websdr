@@ -95,8 +95,9 @@ class ST7796:
             self._spi.lsbfirst = False
             self._hard_reset()
             self._init_panel()
-            self.set_brightness(self._brightness)
             self._ok = True
+            # Backlight bleibt absichtlich aus. Der Aufrufer schreibt zuerst
+            # Bootscreen bzw. GUI in den GRAM und schaltet es danach ein.
             log.info(
                 "ST7796 bereit (%dx%d rot=%d spi=%dHz led_active_low=%s)",
                 self.width,
