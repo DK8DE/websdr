@@ -125,6 +125,86 @@ def demodulate(ch: RuntimeChannel, bb: np.ndarray) -> np.ndarray:
     return fm_demod(ch, bb)
 
 
+# HF-Spektrum für den öffentlichen Player (Ausschnitte um die QRGs)
+# Leicht halten: FFT/HTTPS konkurrieren sonst mit dem Live-Encoder → Ton stockt.
+# Feinheit kommt vor allem aus der Browser-Interpolation (spectrum.js).
+_SPEC_NFFT = 4096
+_SPEC_BINS = 96
+_SPEC_EVERY_S = 0.4
+
+
+def _resample_spectrum_bins(region: np.ndarray, out_bins: int) -> list[int]:
+    """Region → feste Bin-Zahl: Downsample per Max, Upsample per Linear-Interp."""
+    if out_bins <= 0:
+        return []
+    if region.size <= 0:
+        return [0] * out_bins
+    if region.size == out_bins:
+        return [int(v) for v in region.tolist()]
+    if region.size > out_bins:
+        edges = np.linspace(0, region.size, out_bins + 1).astype(int)
+        return [
+            int(np.max(region[edges[k] : edges[k + 1]]))
+            for k in range(out_bins)
+        ]
+    x_old = np.linspace(0.0, 1.0, region.size, dtype=np.float64)
+    x_new = np.linspace(0.0, 1.0, out_bins, dtype=np.float64)
+    y = np.interp(x_new, x_old, region.astype(np.float64))
+    return [int(v) for v in np.clip(y, 0, 255)]
+
+
+def _spectrum_slices(
+    iq: np.ndarray,
+    channels: list[RuntimeChannel],
+    sample_rate: float,
+    *,
+    nfft: int = _SPEC_NFFT,
+    out_bins: int = _SPEC_BINS,
+) -> list[dict]:
+    """
+    FFT über einen IQ-Block → je Kanal ein quantisierter Ausschnitt (0..255).
+    Spanne je QRG ≈ 2 × bandwidth_hz, verdichtet/interpoliert auf out_bins.
+    """
+    if iq.size < 256 or sample_rate <= 0:
+        return []
+    n = min(nfft, int(2 ** int(math.floor(math.log2(max(256, iq.size))))))
+    if n < 256:
+        return []
+    chunk = np.asarray(iq[-n:], dtype=np.complex64)
+    win = np.hanning(n).astype(np.float32)
+    spec = np.fft.fftshift(np.fft.fft(chunk * win))
+    power = (spec.real * spec.real + spec.imag * spec.imag).astype(np.float64)
+    # dB, robust gegen Nullen
+    db = 10.0 * np.log10(np.maximum(power, 1e-20))
+    # relative Skala: Perzentile → 0..255 (Rauschteppich sichtbar, Peaks nicht geklippt)
+    floor = float(np.percentile(db, 15))
+    ceil = float(np.percentile(db, 99.5))
+    span = max(12.0, ceil - floor)
+    scaled = np.clip((db - floor) / span * 255.0, 0, 255).astype(np.uint8)
+
+    hz_per_bin = sample_rate / n
+    out: list[dict] = []
+    for ch in channels:
+        half = max(ch.bandwidth_hz, 5_000.0)  # Spanne ≈ 2×BW
+        f0 = ch.offset_hz - half
+        f1 = ch.offset_hz + half
+        i0 = int(round((f0 + sample_rate / 2) / hz_per_bin))
+        i1 = int(round((f1 + sample_rate / 2) / hz_per_bin))
+        i0 = max(0, min(n - 2, i0))
+        i1 = max(i0 + 2, min(n, i1))
+        region = scaled[i0:i1]
+        bins = _resample_spectrum_bins(region, out_bins)
+        out.append(
+            {
+                "relay": ch.relay_id,
+                "freq": float(ch.frequency_hz),
+                "bw": float(ch.bandwidth_hz),
+                "bins": bins,
+            }
+        )
+    return out
+
+
 def _choose_fft_params(
     rate_hz: float, audio_hz: float, decim: int
 ) -> tuple[int, int, float]:
@@ -404,9 +484,37 @@ def run_receiver_pipeline(
     t0 = time.time()
     t_end = t0 + seconds if seconds > 0 else None
     next_report = t0 + 5.0
+    next_spec = t0
     samples_total = 0
     calibrated = {ch.relay_id: False for ch in channels}
     guard_state = guard.status.state
+    rx_label = str(rx.get("name") or rx.get("serial") or sdr.device_label or rid)
+
+    # Spektrum-FFT auslagern: max. 1 ausstehender Auftrag, Demod bleibt flüssig
+    spec_jobs: Queue = Queue(maxsize=1)
+
+    def _spec_worker() -> None:
+        while not reader_stop.is_set() and not stop.is_set():
+            try:
+                chunk = spec_jobs.get(timeout=0.4)
+            except Empty:
+                continue
+            try:
+                slices = _spectrum_slices(chunk, channels, actual_rate)
+                if slices:
+                    live.publish_spectrum(
+                        rid,
+                        label=rx_label,
+                        center_hz=center,
+                        sample_rate_hz=actual_rate,
+                        channels=slices,
+                    )
+            except Exception:  # noqa: BLE001
+                pass
+
+    threading.Thread(
+        target=_spec_worker, name=f"spec-{rid}", daemon=True
+    ).start()
 
     try:
         while not reader_stop.is_set() and not stop.is_set():
@@ -421,6 +529,21 @@ def run_receiver_pipeline(
 
             samples_total += len(iq)
             now = time.time()
+
+            # HF-Spektrum für alle Kanäle dieses Empfängers, sobald jemand Spektrum will
+            if now >= next_spec and live.wants_spectrum():
+                next_spec = now + _SPEC_EVERY_S
+                try:
+                    n = min(_SPEC_NFFT, int(iq.size))
+                    if n >= 512:
+                        # copy=True: Worker parallel zur Demod-Runde
+                        spec_jobs.put_nowait(
+                            np.array(iq[-n:], dtype=np.complex64, copy=True)
+                        )
+                except Full:
+                    pass
+            elif now >= next_spec:
+                next_spec = now + _SPEC_EVERY_S
 
             gst = guard.check()
             if gst.state != guard_state:
@@ -617,7 +740,23 @@ def main() -> int:
         status_path=HOME / "live_status.json",
     )
     for ch in cfg.channels:
-        live.register_channel(ch.id, ch.name, ch.frequency_hz)
+        rid = cfg.resolve_receiver_id(ch)
+        rx = cfg.receiver_by_id(rid) or {}
+        chs = cfg.channels_for_receiver(rid)
+        center = cfg.center_freq_for(rx or cfg.sdr, chs) if chs else float(ch.frequency_hz)
+        rate = cfg.sample_rate_for(rx or cfg.sdr, chs) if chs else 0.0
+        label = str((rx or {}).get("name") or (rx or {}).get("serial") or rid)
+        live.register_channel(
+            ch.id,
+            ch.name,
+            ch.frequency_hz,
+            receiver_id=rid,
+            receiver_label=label,
+            bandwidth_hz=float(ch.bandwidth_hz or 12_500),
+            offset_hz=float(ch.frequency_hz) - float(center),
+            center_hz=float(center),
+            sample_rate_hz=float(rate),
+        )
     live.start()
 
     guard = SdGuard(cfg.recordings_dir, cfg.raw)

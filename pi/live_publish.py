@@ -1,0 +1,728 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+Öffentliches Live-Hören ohne offenen Pi-Port (Push-Architektur).
+
+Der Pi baut ausschließlich ausgehende HTTPS-Verbindungen zum Webspace auf:
+  - alle ~2 s ein Status-POST (Kanäle, Squelch, Pegel); die Antwort nennt die Kanäle,
+    die gerade jemand hören will ("want")
+  - für diese Kanäle läuft ein Encoder (lame, CBR, ohne Bit-Reservoir) und pusht ~1 s lange
+    MP3-Segmente (mit kurzem Preroll für sauberen Dekoder-Übergang) an live-ingest.php
+
+Besucher laden nur statische Dateien vom Webspace; ohne Zuhörer läuft kein Encoder.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import hmac
+import http.client
+import json
+import os
+import queue
+import secrets
+import socket
+import ssl
+import struct
+import subprocess
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from pathlib import Path
+from typing import Any, Optional
+
+from app_log import get_logger
+from runtime_home import HOME
+
+HUB_URL = os.environ.get("WEBSDR_LIVE_HUB", "http://127.0.0.1:8090")
+STATUS_EVERY_S = 2.0
+SPEC_EVERY_S = 0.55  # bewusst langsam – sonst konkurriert HTTPS mit Audio-Push
+PREROLL_FRAMES = 3
+_VALID_KBPS = (8, 16, 24, 32, 40, 48, 56, 64)
+SPEC_WANT_ID = "_spec"
+
+_BR_V1 = [0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320]
+_BR_V2 = [0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160]
+_SR = {3: (44100, 48000, 32000), 2: (22050, 24000, 16000), 0: (11025, 12000, 8000)}
+
+
+def _log(msg: str) -> None:
+    get_logger("LIVE").info(msg)
+
+
+def _warn(msg: str) -> None:
+    get_logger("LIVE").warning(msg)
+
+
+# ---------------------------------------------------------------- Dateien auf dem Webspace-Paket
+
+def new_secret() -> str:
+    return secrets.token_hex(24)
+
+
+def _site() -> Path:
+    return HOME / "site"
+
+
+def _write_if_changed(path: Path, text: str) -> bool:
+    try:
+        if path.is_file() and path.read_text(encoding="utf-8") == text:
+            return False
+    except OSError:
+        pass
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp.write_text(text, encoding="utf-8")
+    tmp.replace(path)
+    return True
+
+
+_LIVE_HTACCESS_OPEN = (
+    "# Live-Segmente: nie cachen, CORS erlauben (lokaler Player liest vom Webspace)\n"
+    "<IfModule mod_headers.c>\n"
+    '  Header set Cache-Control "no-store, max-age=0"\n'
+    '  Header set Access-Control-Allow-Origin "*"\n'
+    "</IfModule>\n"
+    "<IfModule mod_expires.c>\n"
+    "  ExpiresActive Off\n"
+    "</IfModule>\n"
+    '<FilesMatch "^\\.want-|^\\.stream-slot-|\\.tmp$">\n'
+    "  <IfModule mod_authz_core.c>\n"
+    "    Require all denied\n"
+    "  </IfModule>\n"
+    "  <IfModule !mod_authz_core.c>\n"
+    "    Order deny,allow\n"
+    "    Deny from all\n"
+    "  </IfModule>\n"
+    "</FilesMatch>\n"
+)
+
+
+def expand_live_relay_ids(player: dict[str, Any], cfg: Any = None) -> list[str]:
+    """
+    Öffentliche Live-Kanäle inkl. Eingaben: ist die Ausgabe freigegeben und
+    input_enabled, gehört auch ``<id>-in`` dazu.
+    """
+    base = [str(x) for x in (player.get("live_public_relays") or [])]
+    out: list[str] = []
+    seen: set[str] = set()
+    relays_by_id: dict[str, Any] = {}
+    if cfg is not None:
+        for r in getattr(cfg, "relays", None) or []:
+            relays_by_id[str(r.id)] = r
+    for rid in base:
+        if rid in seen:
+            continue
+        seen.add(rid)
+        out.append(rid)
+        r = relays_by_id.get(rid)
+        if r is not None and getattr(r, "input_enabled", False) and getattr(r, "enabled", True):
+            iid = f"{rid}-in"
+            if iid not in seen:
+                seen.add(iid)
+                out.append(iid)
+    return out
+
+
+def write_live_site_files(player: dict[str, Any], *, protected: bool, raw: Optional[dict] = None) -> bool:
+    """live-auth.php + live/.htaccess unter ~/site erzeugen (Rückgabe: etwas geändert)."""
+    site = _site()
+    enabled = bool(player.get("live_public_enabled")) and bool(player.get("live_secret"))
+    cfg = None
+    try:
+        from config_loader import load_config
+
+        cfg = load_config()
+    except Exception:  # noqa: BLE001
+        cfg = None
+    relays = ",".join(expand_live_relay_ids(player, cfg))
+    seg_s = float(player.get("live_segment_s") or 1.0)
+    keep = max(8, int(round(14.0 / max(0.5, seg_s))))
+    php = (
+        "<?php\n"
+        "// Auto-generiert – nicht öffentlich abrufen (HTTP gesperrt)\n"
+        "declare(strict_types=1);\n"
+        f"define('WEBSDR_LIVE_ENABLED', {'true' if enabled else 'false'});\n"
+        f"define('WEBSDR_LIVE_SECRET', '{player.get('live_secret') or ''}');\n"
+        f"define('WEBSDR_LIVE_RELAYS', '{relays}');\n"
+        f"define('WEBSDR_LIVE_KEEP', {keep});\n"
+        f"define('WEBSDR_LIVE_STREAM_MAX', {int(player.get('live_max_streams') or 3) + 1});\n"
+    )
+    changed = _write_if_changed(site / "live-auth.php", php)
+    if protected:
+        from player_access import DENY_HTACCESS
+
+        ht = DENY_HTACCESS
+    else:
+        ht = _LIVE_HTACCESS_OPEN
+    changed |= _write_if_changed(site / "live" / ".htaccess", ht)
+    # Auth-Dateien-Sperre in site/.htaccess muss live-auth.php kennen
+    try:
+        hp = site / ".htaccess"
+        if not hp.is_file() or "live-auth" not in hp.read_text(encoding="utf-8"):
+            from player_access import update_htaccess_auth_files
+
+            update_htaccess_auth_files(enabled=True)
+            changed = True
+    except OSError:
+        pass
+    # branding.json trägt das Flag live_enabled für den öffentlichen Player
+    try:
+        from player_branding import write_branding_json
+
+        write_branding_json(player, raw)
+    except Exception:  # noqa: BLE001
+        pass
+    # Skripte aus dem Paket (falls das Paket neuer ist)
+    try:
+        from player_access import _ensure_auth_php_scripts
+
+        _ensure_auth_php_scripts(site)
+    except Exception:  # noqa: BLE001
+        pass
+    return changed
+
+
+# ---------------------------------------------------------------- MP3-Frames
+
+def _parse_frame(b: bytes, i: int) -> Optional[tuple[int, int, int]]:
+    """(Länge, Samples, Samplerate) oder None."""
+    if i + 4 > len(b) or b[i] != 0xFF or (b[i + 1] & 0xE0) != 0xE0:
+        return None
+    ver = (b[i + 1] >> 3) & 3
+    layer = (b[i + 1] >> 1) & 3
+    if ver == 1 or layer != 1:  # reserviert / nicht Layer III
+        return None
+    br_idx = (b[i + 2] >> 4) & 0xF
+    sr_idx = (b[i + 2] >> 2) & 3
+    if br_idx in (0, 15) or sr_idx == 3:
+        return None
+    pad = (b[i + 2] >> 1) & 1
+    sr = _SR[ver][sr_idx]
+    if ver == 3:
+        kbps = _BR_V1[br_idx]
+        return (144 * kbps * 1000 // sr + pad, 1152, sr)
+    kbps = _BR_V2[br_idx]
+    return (72 * kbps * 1000 // sr + pad, 576, sr)
+
+
+def _sign(secret: str, ts: int, act: str, relay: str, seq: str, body: bytes) -> str:
+    msg = f"{ts}|{act}|{relay}|{seq}|{hashlib.sha256(body).hexdigest()}"
+    return hmac.new(secret.encode("utf-8"), msg.encode("utf-8"), hashlib.sha256).hexdigest()
+
+
+class _HttpError(Exception):
+    def __init__(self, code: int):
+        super().__init__(f"HTTP {code}")
+        self.code = code
+
+
+class _Session:
+    """HTTPS-Verbindung mit Keep-Alive (TLS-Handshake kostet auf dem Pi ~0,8 s)."""
+
+    def __init__(self, base: str, secret: str):
+        u = urllib.parse.urlsplit(base)
+        self.https = u.scheme == "https"
+        self.host = u.hostname or ""
+        self.port = u.port or (443 if self.https else 80)
+        self.path = u.path.rstrip("/")
+        self.secret = secret
+        self.conn: Optional[http.client.HTTPConnection] = None
+
+    def close(self) -> None:
+        if self.conn is not None:
+            try:
+                self.conn.close()
+            except Exception:  # noqa: BLE001
+                pass
+            self.conn = None
+
+    def post(self, act: str, relay: str, seq: str, body: bytes,
+             params: Optional[dict] = None, timeout: float = 8.0) -> dict[str, Any]:
+        q = {"act": act}
+        if relay:
+            q["relay"] = relay
+        if seq:
+            q["seq"] = seq
+        if params:
+            q.update({k: str(v) for k, v in params.items()})
+        target = f"{self.path}/live-ingest.php?{urllib.parse.urlencode(q)}"
+        ts = int(time.time())
+        headers = {
+            "Content-Type": "application/octet-stream",
+            "X-Live-Ts": str(ts),
+            "X-Live-Sig": _sign(self.secret, ts, act, relay, seq, body),
+            "User-Agent": "websdr-live/1",
+            "Connection": "keep-alive",
+        }
+        last_exc: Optional[BaseException] = None
+        for _attempt in (0, 1):
+            try:
+                if self.conn is None:
+                    if self.https:
+                        self.conn = http.client.HTTPSConnection(
+                            self.host, self.port, timeout=timeout, context=ssl.create_default_context()
+                        )
+                    else:
+                        self.conn = http.client.HTTPConnection(self.host, self.port, timeout=timeout)
+                self.conn.request("POST", target, body=body, headers=headers)
+                resp = self.conn.getresponse()
+                raw = resp.read(65536).decode("utf-8", errors="replace")
+                if resp.status >= 400:
+                    raise _HttpError(resp.status)
+                try:
+                    return json.loads(raw)
+                except ValueError:
+                    return {"ok": False, "error": "bad response"}
+            except _HttpError:
+                raise
+            except (OSError, http.client.HTTPException) as exc:
+                last_exc = exc
+                self.close()
+        raise last_exc if last_exc else RuntimeError("post failed")
+
+# ---------------------------------------------------------------- Kanal-Worker
+
+class _RelayWorker:
+    """Hub-WAV → lame → MP3-Segmente → HTTPS-Push (ein Thread-Satz je Kanal)."""
+
+    def __init__(self, relay_id: str, base: str, secret: str, kbps: int, seg_s: float, *, force: bool = False):
+        self.relay_id = relay_id
+        self.base = base
+        self.secret = secret
+        self.kbps = kbps
+        self.seg_s = seg_s
+        self.force = bool(force)  # True = Rauschen inkl. (ohne Rauschsperre)
+        self._stop = threading.Event()
+        self._q: "queue.Queue[tuple[int, bytes, dict]]" = queue.Queue(maxsize=8)
+        self._seq = int(time.time() * 10)
+        self._proc: Optional[subprocess.Popen] = None
+        self._threads: list[threading.Thread] = []
+        self.alive_since = time.time()
+        self.push_ms = 0.0
+        self._slow_log = 0.0
+        self.session = _Session(base, secret)
+
+    def start(self) -> None:
+        for fn, name in ((self._encode_loop, "enc"), (self._push_loop, "push")):
+            t = threading.Thread(target=fn, name=f"live-{name}-{self.relay_id}", daemon=True)
+            t.start()
+            self._threads.append(t)
+
+    def stop(self) -> None:
+        self._stop.set()
+        self.session.close()
+        p = self._proc
+        if p is not None:
+            try:
+                p.kill()
+            except OSError:
+                pass
+
+    # ---- Encoder
+    def _encode_loop(self) -> None:
+        while not self._stop.is_set():
+            try:
+                self._encode_once()
+            except Exception as exc:  # noqa: BLE001
+                _warn(f"{self.relay_id}: Encoder-Fehler: {exc}")
+            if not self._stop.wait(2.0):
+                continue
+
+    def _encode_once(self) -> None:
+        force = "1" if self.force else "0"
+        url = f"{HUB_URL}/live/{urllib.parse.quote(self.relay_id)}.wav?force={force}"
+        with urllib.request.urlopen(url, timeout=10) as src:  # noqa: S310
+            hdr = src.read(44)
+            if len(hdr) < 44:
+                return
+            sr = struct.unpack("<I", hdr[24:28])[0] or 16000
+            cmd = [
+                "lame", "--quiet", "--nores", "-q", "7", "-t", "-r", "-s", f"{sr / 1000:g}",
+                "--signed", "--little-endian", "--bitwidth", "16", "-m", "m",
+                "-b", str(self.kbps), "--cbr", "-", "-",
+            ]
+            self._proc = proc = subprocess.Popen(
+                cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, bufsize=0
+            )
+            feeder = threading.Thread(target=self._feed, args=(src, proc), daemon=True)
+            feeder.start()
+            try:
+                self._cut(proc, sr)
+            finally:
+                try:
+                    proc.kill()
+                except OSError:
+                    pass
+                self._proc = None
+
+    def _feed(self, src, proc: subprocess.Popen) -> None:
+        try:
+            while not self._stop.is_set():
+                chunk = src.read(3200)
+                if not chunk:
+                    break
+                proc.stdin.write(chunk)  # type: ignore[union-attr]
+        except Exception:  # noqa: BLE001
+            pass
+        finally:
+            try:
+                proc.stdin.close()  # type: ignore[union-attr]
+            except Exception:  # noqa: BLE001
+                pass
+
+    def _cut(self, proc: subprocess.Popen, sr: int) -> None:
+        """lame-Ausgabe in Frames zerlegen und alle seg_s Sekunden ein Segment bilden."""
+        buf = b""
+        frames: list[bytes] = []  # Frames des aktuellen Segments (neu)
+        pre: list[bytes] = []  # Preroll aus dem vorherigen Segment
+        samples = 0
+        frame_samples = 576
+        target_samples = None
+        out = proc.stdout
+        assert out is not None
+        while not self._stop.is_set():
+            data = out.read(512)
+            if not data:
+                return
+            buf += data
+            while True:
+                fr = _parse_frame(buf, 0)
+                if fr is None:
+                    # Sync verloren / Müll am Anfang: bis zum nächsten Syncwort verwerfen
+                    j = buf.find(b"\xff", 1)
+                    if j < 0:
+                        buf = b""
+                    elif j > 0:
+                        buf = buf[j:]
+                    else:
+                        buf = buf[1:]
+                    break
+                flen, fsamp, fsr = fr
+                if len(buf) < flen:
+                    break
+                frame = buf[:flen]
+                buf = buf[flen:]
+                frame_samples = fsamp
+                if target_samples is None:
+                    target_samples = max(frame_samples, int(self.seg_s * fsr))
+                frames.append(frame)
+                samples += fsamp
+                if samples >= target_samples:
+                    self._emit(pre, frames, fsamp, fsr)
+                    pre = frames[-PREROLL_FRAMES:]
+                    frames = []
+                    samples = 0
+
+    def _emit(self, pre: list[bytes], frames: list[bytes], fsamp: int, sr: int) -> None:
+        body = b"".join(pre) + b"".join(frames)
+        meta = {
+            "pre": len(pre),
+            "pb": sum(len(f) for f in pre),
+            "dur": round(len(frames) * fsamp / sr, 4),
+            "fs": round(fsamp / sr, 6),
+            "sr": sr,
+        }
+        self._seq += 1
+        try:
+            self._q.put_nowait((self._seq, body, meta))
+        except queue.Full:
+            try:
+                self._q.get_nowait()
+            except queue.Empty:
+                pass
+            try:
+                self._q.put_nowait((self._seq, body, meta))
+            except queue.Full:
+                pass
+
+    # ---- Push
+    def _push_loop(self) -> None:
+        fails = 0
+        while not self._stop.is_set():
+            try:
+                seq, body, meta = self._q.get(timeout=0.5)
+            except queue.Empty:
+                continue
+            # Stau abbauen: nur das neueste Segment senden, wenn sich mehrere angesammelt haben
+            while self._q.qsize() > 2 and not self._stop.is_set():
+                try:
+                    seq, body, meta = self._q.get_nowait()
+                except queue.Empty:
+                    break
+            try:
+                t0 = time.time()
+                self.session.post("push", self.relay_id, str(seq), body, meta, timeout=6.0)
+                fails = 0
+                dt = time.time() - t0
+                self.push_ms = 0.8 * self.push_ms + 0.2 * dt * 1000 if self.push_ms else dt * 1000
+                if dt > 1.5 and time.time() - self._slow_log > 30:
+                    self._slow_log = time.time()
+                    _warn(f"{self.relay_id}: Push langsam ({dt:.1f} s, Ø {self.push_ms:.0f} ms)")
+            except Exception as exc:  # noqa: BLE001
+                fails += 1
+                if fails in (1, 5) or fails % 30 == 0:
+                    _warn(f"{self.relay_id}: Push fehlgeschlagen ({fails}×): {exc}")
+                self._stop.wait(min(2.0, 0.3 * fails))
+
+
+# ---------------------------------------------------------------- Publisher
+
+class LivePublisher:
+    def __init__(self) -> None:
+        self._stop = threading.Event()
+        self._workers: dict[str, _RelayWorker] = {}
+        self._last_err = 0.0
+        self._files_sig = ""
+        self._status_session: Optional[_Session] = None
+        self._status_key: Optional[tuple] = None
+        self._want_spec = False
+        self._want_listen: set[str] = set()
+        self._allowed: set[str] = set()
+        self._spec_session: Optional[_Session] = None
+        self._spec_key: Optional[tuple] = None
+        self.last_status: dict[str, Any] = {"ok": False, "error": "not started"}
+
+    def stop_all(self) -> None:
+        for w in self._workers.values():
+            w.stop()
+        self._workers.clear()
+        self._want_spec = False
+        if self._spec_session is not None:
+            self._spec_session.close()
+            self._spec_session = None
+            self._spec_key = None
+
+    def _hub_status(self) -> dict[str, Any]:
+        with urllib.request.urlopen(f"{HUB_URL}/status", timeout=2) as r:  # noqa: S310
+            return json.loads(r.read().decode("utf-8", errors="replace"))
+
+    def _hub_spectrum(self) -> dict[str, Any]:
+        with urllib.request.urlopen(f"{HUB_URL}/spectrum", timeout=2) as r:  # noqa: S310
+            return json.loads(r.read().decode("utf-8", errors="replace"))
+
+    def run(self) -> None:
+        _log("Live-Publisher gestartet (wartet auf Freigabe in den Webplayer-Einstellungen)")
+        threading.Thread(target=self._spec_loop, name="live-spec", daemon=True).start()
+        while not self._stop.is_set():
+            t0 = time.time()
+            try:
+                self._tick()
+            except Exception as exc:  # noqa: BLE001
+                if time.time() - self._last_err > 60:
+                    _warn(f"Live-Publisher: {exc}")
+                    self._last_err = time.time()
+            self._stop.wait(max(0.3, STATUS_EVERY_S - (time.time() - t0)))
+
+    def _spec_loop(self) -> None:
+        """Schneller Spektrum-Push getrennt vom Status-Tick (~5 Hz bei Bedarf)."""
+        fails = 0
+        while not self._stop.is_set():
+            if not self._want_spec or self._status_key is None:
+                if self._spec_session is not None:
+                    self._spec_session.close()
+                    self._spec_session = None
+                    self._spec_key = None
+                self._stop.wait(0.5)
+                continue
+            try:
+                # Eigene Keep-Alive-Session (Status-Thread nutzt parallel _status_session)
+                if self._spec_key != self._status_key or self._spec_session is None:
+                    if self._spec_session is not None:
+                        self._spec_session.close()
+                    base, secret = self._status_key
+                    self._spec_session = _Session(base, secret)
+                    self._spec_key = self._status_key
+                # Alle öffentlichen Kanäle pushen (Browser filtert auf Mithören)
+                allowed = self._allowed
+                if not allowed:
+                    self._stop.wait(SPEC_EVERY_S)
+                    continue
+                # Audio hat Vorrang: bei stockendem MP3-Push Spektrum pausieren
+                if any(w.push_ms > 1500 for w in self._workers.values()):
+                    self._stop.wait(SPEC_EVERY_S)
+                    continue
+                hub = self._hub_spectrum()
+                groups = []
+                for rx in hub.get("rx") or []:
+                    chs = []
+                    for c in rx.get("ch") or []:
+                        rid = str(c.get("relay") or "")
+                        if rid not in allowed:
+                            continue
+                        bins = c.get("bins") or []
+                        if not isinstance(bins, list) or len(bins) > 256:
+                            continue
+                        clean = [max(0, min(255, int(b))) for b in bins[:96]]
+                        chs.append({
+                            "relay": rid,
+                            "name": str(c.get("name") or rid)[:80],
+                            "freq": float(c.get("freq") or 0),
+                            "bw": float(c.get("bw") or 0),
+                            "open": bool(c.get("open")),
+                            "level": round(float(c.get("level") or 0), 4),
+                            "bins": clean,
+                        })
+                    if not chs:
+                        continue
+                    groups.append({
+                        "id": str(rx.get("id") or "")[:64],
+                        "label": str(rx.get("label") or rx.get("id") or "")[:80],
+                        "center": float(rx.get("center") or 0),
+                        "rate": float(rx.get("rate") or 0),
+                        "ch": chs,
+                    })
+                if not groups:
+                    self._stop.wait(SPEC_EVERY_S)
+                    continue
+                body = json.dumps({"rx": groups, "ts": time.time()}, ensure_ascii=False).encode("utf-8")
+                self._spec_session.post("spec", "", "", body, timeout=4.0)
+                fails = 0
+            except Exception as exc:  # noqa: BLE001
+                fails += 1
+                if fails in (1, 5) or fails % 40 == 0:
+                    _warn(f"Spektrum-Push: {exc}")
+                if self._spec_session is not None:
+                    self._spec_session.close()
+                    self._spec_session = None
+                self._stop.wait(min(2.0, 0.2 * fails))
+                continue
+            self._stop.wait(SPEC_EVERY_S)
+
+    def _tick(self) -> None:
+        from config_loader import load_config
+        from player_access import access_protection_active
+        from player_sources import get_player_cfg
+
+        cfg = load_config()
+        pl = get_player_cfg(cfg.raw)
+        base = str(pl.get("public_https_base") or "").strip().rstrip("/")
+        allowed_ids = expand_live_relay_ids(pl, cfg)
+        allowed_cfg = set(allowed_ids)
+        # Ausgaben + freigegebene Eingaben (id-in)
+        channels = {
+            str(c.id): c
+            for c in (cfg.channels or [])
+            if getattr(c, "enabled", True) and str(c.id) in allowed_cfg
+        }
+        if not (pl.get("live_public_enabled") and pl.get("live_secret") and base.startswith("https://") and channels):
+            if self._workers or self._want_spec:
+                _log("Live deaktiviert – Encoder beendet")
+                self.stop_all()
+            self._want_spec = False
+            self.last_status = {"ok": False, "error": "disabled"}
+            # Dateien nur anpassen, wenn Live gerade aus ist (Sperre in live-auth.php)
+            sig = "off:" + str(pl.get("live_public_enabled"))
+            if sig != self._files_sig:
+                write_live_site_files(pl, protected=access_protection_active(pl), raw=cfg.raw)
+                self._files_sig = sig
+            self._stop.wait(3.0)
+            return
+
+        sig = json.dumps(
+            [pl.get("live_secret"), sorted(allowed_cfg), pl.get("live_segment_s"), pl.get("live_max_streams"),
+             access_protection_active(pl)]
+        )
+        if sig != self._files_sig:
+            write_live_site_files(pl, protected=access_protection_active(pl), raw=cfg.raw)
+            self._files_sig = sig
+
+        try:
+            hub = self._hub_status()
+        except Exception as exc:  # noqa: BLE001
+            self.last_status = {"ok": False, "error": f"hub: {exc}"}
+            raise
+        chans = hub.get("channels") or {}
+        payload: dict[str, Any] = {}
+        for rid, r in channels.items():
+            c = chans.get(rid)
+            if not c:
+                continue
+            payload[rid] = {
+                "name": str(c.get("name") or r.name or rid),
+                "freq": float(c.get("frequency_hz") or r.frequency_hz or 0),
+                "open": bool(c.get("open")),
+                "level": float(c.get("level") or 0.0),
+                "thr": float(c.get("threshold") or 0.0),
+                "rec": bool(c.get("recording")),
+                "idle": float(c.get("idle_level") or 0.0),
+                "kind": str(getattr(r, "kind", "") or ""),
+                "parent": str(getattr(r, "parent_id", "") or ""),
+            }
+        body = json.dumps({"relays": payload}, ensure_ascii=False).encode("utf-8")
+        try:
+            skey = (base, str(pl["live_secret"]))
+            if self._status_key != skey:
+                if self._status_session is not None:
+                    self._status_session.close()
+                self._status_session = _Session(*skey)
+                self._status_key = skey
+            resp = self._status_session.post("status", "", "", body, timeout=6.0)
+        except _HttpError as exc:
+            self.last_status = {"ok": False, "error": f"HTTP {exc.code}"}
+            raise RuntimeError(f"Status-Push HTTP {exc.code} (live-ingest.php/live-auth.php schon hochgeladen?)")
+        except (urllib.error.URLError, socket.timeout, OSError, http.client.HTTPException) as exc:
+            self.last_status = {"ok": False, "error": str(exc)}
+            raise
+        want_raw = list(resp.get("want") or [])
+        self._allowed = set(payload.keys())
+        # Spektrum sobald jemand mithört – nicht erst auf separaten _spec-Heartbeat warten
+        want_listen = [w for w in want_raw if w in payload]
+        self._want_spec = SPEC_WANT_ID in want_raw or bool(want_listen)
+        self.last_status = {
+            "ok": bool(resp.get("ok")),
+            "t": time.time(),
+            "want": want_raw,
+            "spec": self._want_spec,
+        }
+
+        # Sobald jemand mithört/Spektrum will: alle öffentlichen Kanäle encodieren,
+        # damit Einschalten sofort Audio+Wasserfall hat (kein Nachstarten einzelner Streams).
+        hot = bool(want_listen) or self._want_spec
+        want = list(payload.keys()) if hot else []
+        max_streams = max(len(payload), int(pl.get("live_max_streams") or 3))
+        if len(want) > max_streams:
+            # Config-Limit: zuerst die aktiv angeforderten, dann Rest
+            ordered = want_listen + [w for w in want if w not in want_listen]
+            want = ordered[:max_streams]
+        noise_want = set(resp.get("noise") or [])
+        self._want_listen = set(want_listen)
+        kbps = int(pl.get("live_bitrate_kbps") or 32)
+        kbps = min(_VALID_KBPS, key=lambda v: abs(v - kbps))
+        seg_s = float(pl.get("live_segment_s") or 1.0)
+        for rid in list(self._workers):
+            w = self._workers[rid]
+            force = rid in noise_want
+            same = (w.kbps, w.seg_s, w.base, w.secret, w.force) == (
+                kbps, seg_s, base, pl["live_secret"], force
+            )
+            if rid not in want or not same:
+                w.stop()
+                del self._workers[rid]
+                _log(f"{rid}: Live-Encoder beendet")
+        for rid in want:
+            if rid not in self._workers:
+                force = rid in noise_want
+                w = _RelayWorker(rid, base, str(pl["live_secret"]), kbps, seg_s, force=force)
+                self._workers[rid] = w
+                w.start()
+                mode = "mit Rauschen" if force else "Rauschsperre"
+                _log(f"{rid}: Live-Encoder gestartet ({kbps} kbit/s, {seg_s:g}-s-Segmente, {mode})")
+
+
+_PUB: Optional[LivePublisher] = None
+
+
+def start_publisher() -> None:
+    """Als Daemon-Thread im Upload-Dienst starten (idempotent)."""
+    global _PUB
+    if _PUB is not None:
+        return
+    _PUB = LivePublisher()
+    threading.Thread(target=_PUB.run, name="live-publisher", daemon=True).start()
+
+
+def publisher_status() -> dict[str, Any]:
+    return dict(_PUB.last_status) if _PUB else {"ok": False, "error": "not running"}

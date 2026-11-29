@@ -7,8 +7,9 @@
 <title>WebSDR</title>
 <link rel="icon" href="favicon.ico" type="image/x-icon">
 <!-- ?v= bei jeder Änderung an player.css/player.js hochzählen (Browser-Cache) -->
-<link rel="stylesheet" href="player.css?v=45">
+<link rel="stylesheet" href="player.css?v=49">
 <link rel="stylesheet" href="theme-colors.css?v=1">
+<link rel="stylesheet" href="live.css?v=14">
 <script src="consent.js?v=1"></script>
 <script src="lang.js?v=3"></script>
 <script src="theme.js?v=4"></script>
@@ -33,6 +34,8 @@
   </div>
 </header>
 
+<section id="live-panel" class="live-panel" hidden></section>
+
 <main id="players"><p class="loading" data-i18n="player.loading">Lade Relais …</p></main>
 
 <section class="help">
@@ -52,6 +55,11 @@
       <span class="p-freq"></span>
       <span class="p-kind"></span>
       <span class="p-sound" hidden></span>
+      <label class="p-vol" data-i18n-title="player.volume" title="Lautstärke">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 9v6h4l5 4V5L7 9zm13.5 3a4.5 4.5 0 0 0-2.5-4v8a4.5 4.5 0 0 0 2.5-4z"/></svg>
+        <input type="range" class="p-vol-range" min="0" max="1" step="0.01" value="0.9"
+          data-i18n-aria="player.volume" aria-label="Lautstärke">
+      </label>
     </header>
     <div class="player-body">
       <!-- nur auf dem Handy sichtbar: klappt den Kalender über der Zeitleiste auf/zu -->
@@ -67,6 +75,7 @@
           <button type="button" class="cal-next" data-i18n-title="player.next_month" data-i18n-aria="player.next_month" title="Nächster Monat" aria-label="Nächster Monat">›</button>
         </div>
         <div class="cal-grid"></div>
+        <div class="cal-legend"><span data-i18n="player.heat_legend">Aktivität</span><i></i></div>
       </div>
       <div class="main">
         <div class="tl-info">
@@ -100,6 +109,9 @@
             <svg viewBox="0 0 24 24"><path d="M6 3h12a1 1 0 0 1 1 1v17l-7-4-7 4V4a1 1 0 0 1 1-1z"/></svg>
             <span class="mark-label" data-i18n="player.mark">Markieren</span>
           </button>
+          <button type="button" class="btn btn-spec" data-i18n-title="player.spec_toggle" data-i18n-aria="player.spec_toggle" title="Spektrum ein/aus" aria-label="Spektrum ein/aus" aria-pressed="false">
+            <svg viewBox="0 0 24 24"><path d="M4 14h2v6H4zM8 8h2v12H8zM12 4h2v16h-2zM16 10h2v10h-2zM20 13h2v7h-2z" transform="translate(-1 0)"/></svg>
+          </button>
           <span class="rec-info"></span>
           <span class="zoom" data-i18n-title="player.zoom_help" title="Zoom: Strg + Mausrad oder zwei Finger">
             <button type="button" class="btn btn-zoom-out" data-i18n-title="player.zoom_out_title" data-i18n-aria="player.zoom_out" title="Mehr Zeit anzeigen (bis 24 h)" aria-label="Herauszoomen">
@@ -111,6 +123,7 @@
             </button>
           </span>
         </div>
+        <canvas class="p-spec" aria-hidden="true"></canvas>
       </div>
     </div>
   </section>
@@ -119,6 +132,8 @@
 <footer class="site-footer"><span id="site-footer-copy">2026 (C) DK8DE</span></footer>
 
 <script src="marks-store.js?v=2"></script>
-<script src="player.js?v=45"></script>
+<script src="player.js?v=50"></script>
+<script src="spectrum.js?v=11"></script>
+<script src="live.js?v=16"></script>
 </body>
 </html>

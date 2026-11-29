@@ -411,8 +411,31 @@ def _build_index_unlocked(
         cutoff,
         keep={relay_id: set(days.keys()) for relay_id, days in tree.items()},
     )
+    try:
+        write_activity_json(index_dir)
+    except Exception:  # noqa: BLE001
+        pass
 
     return index_dir
+
+
+def write_activity_json(index_dir: Path) -> bool:
+    """
+    activity.json für die Kalender-Heatmap des Players:
+    {"relays": {relay: {"YYYY-MM-DD": [Anzahl, Sekunden]}}} aus dem DB-Katalog
+    (enthält auch bereits vom Pi gelöschte Archiv-Tage).
+    """
+    import db
+
+    rows = db.get_conn().execute(
+        "SELECT relay, day, COUNT(*), COALESCE(SUM(duration_s), 0) FROM recordings GROUP BY relay, day"
+    ).fetchall()
+    relays: dict[str, dict[str, list[int]]] = {}
+    for relay, day, n, secs in rows:
+        relays.setdefault(str(relay), {})[str(day)] = [int(n), int(round(float(secs or 0)))]
+    body = {"relays": {k: dict(sorted(v.items())) for k, v in sorted(relays.items())}}
+    text = json.dumps(body, ensure_ascii=False, separators=(",", ":")) + "\n"
+    return _write_text_if_changed(index_dir / "activity.json", text, index_dir)
 
 
 _DAY_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")

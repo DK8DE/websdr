@@ -120,6 +120,62 @@
     <p class="muted">{{ _('storage.player_day_restore_help') }}</p>
     <p class="muted">{{ _('storage.player_day_restore_https') }}</p>
 
+    <h3 style="margin-top:1.2rem">{{ _('storage.player_live_h') }}</h3>
+    <p class="muted">{{ _('storage.player_live_help') }}</p>
+    <label class="row-check">
+      <input type="checkbox" name="player_live_enabled" value="1" {% if player.live_public_enabled %}checked{% endif %}>
+      {{ _('storage.player_live_enable') }}
+    </label>
+    <p class="muted" style="margin-bottom:.2rem">{{ _('storage.player_live_channels') }}</p>
+    {% for er in embed_relays %}
+    <label class="row-check">
+      <input type="checkbox" name="player_live_relay" value="{{ er.id }}" {% if er.id in player.live_public_relays %}checked{% endif %}>
+      {{ er.name }} <span class="muted">({{ er.id }})</span>
+      {% if player.public_https_base %}<a class="muted" href="{{ player.public_https_base }}/live-stream.php?relay={{ er.id }}" target="_blank" rel="noopener" title="{{ _('storage.player_live_stream_url') }}">MP3-Stream</a>{% endif %}
+    </label>
+    {% endfor %}
+    <div class="grid2">
+      <div>
+        <label for="player_live_kbps">{{ _('storage.player_live_kbps') }}</label>
+        <select id="player_live_kbps" name="player_live_kbps">
+          {% for v in (16, 24, 32, 40, 48, 64) %}<option value="{{ v }}" {% if player.live_bitrate_kbps == v %}selected{% endif %}>{{ v }} kbit/s</option>{% endfor %}
+        </select>
+      </div>
+      <div>
+        <label for="player_live_segment">{{ _('storage.player_live_segment') }}</label>
+        <select id="player_live_segment" name="player_live_segment">
+          {% for v in (0.5, 1.0, 1.5, 2.0) %}<option value="{{ v }}" {% if player.live_segment_s == v %}selected{% endif %}>{{ v }} s</option>{% endfor %}
+        </select>
+      </div>
+      <div>
+        <label for="player_live_max">{{ _('storage.player_live_max') }}</label>
+        <select id="player_live_max" name="player_live_max">
+          {% for v in range(1, 13) %}<option value="{{ v }}" {% if player.live_max_streams == v %}selected{% endif %}>{{ v }}</option>{% endfor %}
+        </select>
+      </div>
+    </div>
+    <label class="row-check">
+      <input type="checkbox" name="player_live_newsecret" value="1">
+      {{ _('storage.player_live_newsecret') }}
+    </label>
+    <p class="muted" id="live-status-line" data-base="{{ player.public_https_base }}">{{ _('storage.player_live_status_unknown') }}</p>
+    <script>
+    (function(){
+      var el = document.getElementById('live-status-line');
+      if (!el || !el.dataset.base) return;
+      fetch(el.dataset.base.replace(/\/$/, '') + '/live/status.json?t=' + Date.now(), {cache: 'no-store'})
+        .then(function(r){ if (!r.ok) throw new Error(r.status); return r.json(); })
+        .then(function(j){
+          var age = Math.round(Date.now()/1000 - (j.updated || 0));
+          var n = Object.keys(j.relays || {}).length;
+          el.textContent = age < 20
+            ? {{ _('storage.player_live_status_ok')|tojson }}.replace('{n}', n).replace('{s}', age)
+            : {{ _('storage.player_live_status_old')|tojson }}.replace('{s}', age);
+        })
+        .catch(function(){ el.textContent = {{ _('storage.player_live_status_none')|tojson }}; });
+    })();
+    </script>
+
     <h3 style="margin-top:1.2rem">{{ _('storage.player_access_h') }}</h3>
     <p class="muted">{{ _('storage.player_access_help') }}</p>
     <label class="row-check">

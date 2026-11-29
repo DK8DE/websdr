@@ -133,6 +133,10 @@ def _station_meta() -> tuple[str, str, dict]:
         brand["callsign"] = call
         # Lokaler /player/ nutzt Config-Login, nicht Online-Kennwort / media.php
         brand["access_password_enabled"] = False
+        # Lokaler Player liest Live-Segmente vom öffentlichen Webspace (Pi-Port nie nötig)
+        brand["live_base"] = str(pl.get("public_https_base") or "").rstrip("/") + "/"
+        if bool(pl.get("access_password_enabled")) and str(pl.get("access_password_hash") or "").strip():
+            brand["live_enabled"] = False  # Token-Login nur im öffentlichen Player
         return call, str(pl.get("default_lang") or "de"), brand
     except Exception:
         return "", "de", {

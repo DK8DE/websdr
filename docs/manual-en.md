@@ -461,6 +461,33 @@ See [Backup](#14-backup) (especially “Backup and restore at a glance” and �
 | Colours | Appearance |
 | Save | Apply |
 
+### Live listening in the public player
+
+Visitors of your website can **listen live** to selected channels – **without opening any port on the Raspberry Pi's router**. The Pi only connects **outbound** (HTTPS) and pushes short MP3 snippets to your web space; the player on the website fetches them there and plays them gaplessly. While nobody listens, no encoder runs on the Pi.
+
+Requirements: a public **HTTPS base URL**, FTP/web space with **PHP** (as for the password protection) and at least one channel selected.
+
+| Element | Effect |
+|---|---|
+| Offer live in the public player | Turns the feature on (**Live** card in the player) |
+| Channels | Only these channels may be heard publicly |
+| MP3 bitrate | 16–64 kbit/s; 32 kbit/s is enough for speech |
+| Segment length | Smaller = less delay but more requests (typically 1 s) |
+| Max. simultaneous live channels | Limits load on the Pi (each channel being heard needs an encoder) |
+| Generate new secret | Renews the Pi ↔ web space signature (wait for the site sync afterwards) |
+| Status line | Shows whether the Pi is currently sending data to the web space |
+| MP3 stream (link per channel) | Continuous (Icecast-like) stream for VLC, radio apps or `<audio>` – depends on the host (long PHP run time needed) |
+
+**In the player (visitors):**
+
+- **Active now** shows which channels currently have a carrier.
+- **Listen** starts a channel; several channels at once form a **mix** (adjustable volume).
+- The **RF spectrum** shows the published channels as slices at their frequencies (bars or a **waterfall** scrolling top→bottom). Active channels light up, with a blue fog between them. Each receiver (SDR) gets its own panel – useful when frequencies are in different bands. Without RF data the player falls back to the audio-mix spectrum. Archive recordings still have a spectrum button next to “Mark” (audio there).
+- With an online password set, live is only audible after login. The local player at `/player/` cannot use live while a password is set.
+- Typical delay: about 2–4 seconds.
+
+The player's **calendar** is a **heat map**: the more recordings on a day, the stronger the colour (tooltip: count and minutes).
+
 ---
 
 ## 10. Display
@@ -550,6 +577,29 @@ Table per service (reception, upload, web, display):
 | Start / Stop / Restart | Immediate control |
 
 Reception ends recordings cleanly (SIGTERM). Stopping web disconnects your config page.
+
+### Fault alerts via Telegram
+
+Below the services table is the **Fault alerts via Telegram** card: the Pi sends a message to your phone when something fails. It only connects outbound to Telegram – nothing is opened on your router.
+
+**Phone setup (once):**
+
+1. In Telegram search for **@BotFather** (blue check), open the chat and send `/newbot`.
+2. Choose a name and a username for the bot (username must end in `bot`). BotFather replies with the **token** (e.g. `123456789:AAH…`) – paste it here.
+3. Search for your new bot in Telegram, open it and tap **Start** (or send `/start`). Without this step it may not write to you.
+4. Press **Find chat ID** here – the number is filled in automatically. (For a group: add the bot to the group, write something there, then find the ID.)
+5. Tick **Enable Telegram alerts**, **Save**, then **Send test message** – it appears on your phone immediately.
+
+| Alert on … | Meaning |
+|---|---|
+| Reception fault | Reception service stopped or the SDR delivers no data |
+| Upload/config web stopped | Service not running |
+| Storage target unreachable | USB/NAS/FTP: recordings pile up longer than configured |
+| Database | Integrity problem or outdated backup |
+| Disk space low | SD guard reports warning/stop |
+| Temperature | CPU above the configured limit |
+
+You can set the **delay** (default 3 min – avoids false alarms on restarts), **reminder** (default every 6 h), the **backlog time** for storage targets and the **temperature limit**. When everything is fine again an optional **all-clear** is sent. The token is stored in its own file on the Pi (`telegram.json`, readable only by the user) and is not part of the normal configuration backup.
 
 The table also contains a **Database (SQLite)** row. It is not a separate systemd service but an embedded database running inside the upload service, so there is no start/stop. It shows state, size, recordings and the age of the last backup; buttons: **Check** (full integrity check), **Back up now** (snapshot) and **Manage** (Backup page, chapter 14).
 
@@ -777,7 +827,7 @@ View/export service journals – useful for reception, upload or display faults.
 
 ## 18. Public player
 
-Timeline, marks, live if enabled, language/theme. Locally often `/player/`, publicly via the HTTPS base URL from Web player settings.
+Timeline, marks, calendar heat map, spectrum, **Live card** (Active now, listen, mix – see chapter 9), language/theme. Locally often `/player/`, publicly via the HTTPS base URL from Web player settings.
 
 ---
 
@@ -811,6 +861,9 @@ Listen selection, volume and mute are saved and restored automatically after eve
 | After stick change nothing stored | Re-pick USB UUID, mount, sync |
 | USB/NAS/FTP unreachable, queue growing | Chapter 14 → “When storage targets are unreachable”; watch the SD guard and free SD space |
 | Database “damaged” message / recordings missing in catalog | Chapter 14 → “Restore – how it proceeds” |
+| Live card shows "offline" | Chapter 9 → status line; upload service running? HTTPS base URL, PHP and site sync (live-ingest.php) present? |
+| Live stutters or drops | Raise segment length to 1.5–2 s; lower bitrate; check the Pi's upstream |
+| No Telegram message | Chapter 11 → test message; did you press "Start" in the bot chat? Chat ID correct? |
 | No network after change | 120 s confirm / rollback |
 
 Deeper technical notes: `DOKU.md`. Short install also in `README.md`.

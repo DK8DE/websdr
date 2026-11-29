@@ -76,6 +76,13 @@ DEFAULT_PLAYER: dict[str, Any] = {
     "day_restore_token": "",
     "access_password_enabled": False,
     "access_password_hash": "",
+    # Öffentliches Live (Pi pusht MP3-Segmente per HTTPS an live-ingest.php; kein Port am Pi)
+    "live_public_enabled": False,
+    "live_public_relays": [],
+    "live_secret": "",
+    "live_bitrate_kbps": 32,
+    "live_segment_s": 1.0,
+    "live_max_streams": 8,
 }
 
 HOUR_RE = re.compile(r"^\d{2}$")
@@ -133,6 +140,28 @@ def get_player_cfg(raw: dict[str, Any]) -> dict[str, Any]:
         out["access_password_hash"].strip()
     )
     out["access_password_set"] = bool(out["access_password_hash"].strip())
+    # Öffentliches Live
+    out["live_public_enabled"] = bool(src.get("live_public_enabled"))
+    rel_in = src.get("live_public_relays")
+    if isinstance(rel_in, str):
+        rel_in = [x for x in re.split(r"[,\s]+", rel_in) if x]
+    out["live_public_relays"] = [
+        str(x) for x in (rel_in or []) if re.fullmatch(r"[A-Za-z0-9_-]{1,64}", str(x))
+    ]
+    out["live_secret"] = re.sub(r"[^A-Fa-f0-9]", "", str(src.get("live_secret") or ""))[:128]
+    try:
+        out["live_bitrate_kbps"] = min(64, max(16, int(src.get("live_bitrate_kbps", 32))))
+    except (TypeError, ValueError):
+        out["live_bitrate_kbps"] = 32
+    try:
+        out["live_segment_s"] = min(3.0, max(0.5, float(src.get("live_segment_s", 1.0))))
+    except (TypeError, ValueError):
+        out["live_segment_s"] = 1.0
+    try:
+        # Genug für Ausgaben + Eingaben (öffentliche Live-Kanäle)
+        out["live_max_streams"] = min(12, max(1, int(src.get("live_max_streams", 8))))
+    except (TypeError, ValueError):
+        out["live_max_streams"] = 8
     try:
         from player_branding import logo_files_present
 

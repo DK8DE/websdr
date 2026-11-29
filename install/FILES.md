@@ -24,6 +24,11 @@ Diese Dateien müssen im Git und im Release-`tar.gz` liegen:
 | `pi/local_panel.py` | Optional: Touchdisplay + USB-Live-Audio |
 | `pi/touchdisplay/` | ST7796 / FT6336U / GUI |
 | `pi/local_audio/` | ALSA Live-Wiedergabe |
+| `pi/live_publish.py` | Öffentlicher Live-Push (Pi → Webspace, nur ausgehend; Encoder `lame`) |
+| `pi/notify_telegram.py` | Telegram-Störungsmeldungen (Monitor, Setup-Hilfen) |
+| `site/live-ingest.php`, `site/live-stream.php`, `site/live/.htaccess` | Webspace-Seite des Live-Push (Annahme, Dauerstream, Schutz) |
+| `site/live.js`, `site/spectrum.js`, `site/live.css` | Player: Live, Mix, Spektrum |
+| `docs/ideen-failover-zwilling.md`, `docs/ideen-transkript.md` | Ideen-Notizen (nicht implementiert) |
 | `.github/workflows/release.yml` | Release-CI |
 | `docs/manual-de.md` | Bedienungsanleitung DE (Markdown) |
 | `docs/manual-en.md` | User manual EN (Markdown) |

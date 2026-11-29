@@ -247,6 +247,9 @@ def branding_from_player(player: dict[str, Any], raw: Optional[dict[str, Any]] =
         # Nur Flag für den Client – Hash nie in branding.json
         "access_password_enabled": bool(player.get("access_password_enabled"))
         and bool(str(player.get("access_password_hash") or "").strip()),
+        "live_enabled": bool(player.get("live_public_enabled"))
+        and bool(player.get("live_secret"))
+        and bool(player.get("live_public_relays")),
     }
 
 

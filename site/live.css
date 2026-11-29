@@ -1,0 +1,156 @@
+/* Live-Panel, Spektrum, Kalender-Heatmap (ergänzt player.css) */
+
+.live-panel {
+  max-width: 1200px; margin: 0 auto 1rem;
+  background: var(--card); border: 1px solid var(--line); border-radius: 10px;
+  padding: .75rem .9rem .8rem;
+  box-shadow: 0 1px 0 rgba(255,255,255,.03) inset;
+}
+.live-panel[hidden] { display: none; }
+.live-head { display: flex; align-items: center; gap: .7rem; flex-wrap: wrap; }
+.live-head h2 { margin: 0; font-size: 1.05rem; display: flex; align-items: center; gap: .5rem; }
+.live-dot {
+  width: .6rem; height: .6rem; border-radius: 50%; background: var(--brand-light);
+  box-shadow: 0 0 0 0 color-mix(in srgb, var(--brand-light) 60%, transparent);
+  animation: live-pulse 2s infinite;
+}
+.live-panel.offline .live-dot { background: var(--muted); animation: none; }
+@keyframes live-pulse {
+  0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--brand-light) 55%, transparent); }
+  70% { box-shadow: 0 0 0 8px transparent; }
+  100% { box-shadow: 0 0 0 0 transparent; }
+}
+.live-sub { color: var(--muted); font-size: .82rem; }
+.live-master { margin-left: auto; display: flex; align-items: center; gap: .7rem; }
+.live-stop {
+  background: var(--ctl); color: var(--text); border: 1px solid var(--line);
+  border-radius: 999px; padding: .25rem .8rem; font-size: .82rem; cursor: pointer;
+}
+.live-stop:hover { border-color: var(--marker); color: var(--marker); }
+.live-vol { display: inline-flex; align-items: center; gap: .35rem; }
+.live-vol svg { width: 1.1rem; height: 1.1rem; fill: var(--muted); }
+.live-vol input { width: 7rem; accent-color: var(--brand-light); }
+
+.live-now {
+  margin: .55rem 0 .45rem; padding: .45rem .7rem; border-radius: 8px; font-size: .9rem;
+  border: 1px solid var(--line); background: var(--help-bg); color: var(--muted);
+  display: flex; align-items: center; gap: .5rem; flex-wrap: wrap;
+}
+.live-now.active {
+  color: var(--text);
+  border-color: color-mix(in srgb, var(--brand-light) 55%, var(--line));
+  background: color-mix(in srgb, var(--brand) 14%, var(--help-bg));
+}
+.live-now .muted { color: var(--muted); font-size: .85em; }
+.live-now .pulse {
+  width: .55rem; height: .55rem; border-radius: 50%; background: var(--marker);
+  animation: live-pulse-red 1.1s infinite;
+}
+@keyframes live-pulse-red {
+  0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--marker) 70%, transparent); }
+  80% { box-shadow: 0 0 0 7px transparent; }
+  100% { box-shadow: 0 0 0 0 transparent; }
+}
+
+.live-spec-tog {
+  background: var(--ctl); color: var(--text); border: 1px solid var(--line);
+  border-radius: 999px; padding: .25rem .75rem; font-size: .82rem; cursor: pointer;
+}
+.live-spec-tog.on { border-color: var(--accent); color: var(--accent); }
+.live-spec-tog:disabled { opacity: .45; cursor: default; }
+
+.live-spec-wrap { position: relative; margin: .2rem 0 .6rem; }
+.live-spec-wrap[hidden] { display: none; }
+.live-spec-host { display: flex; flex-direction: column; gap: .45rem; }
+.live-spec-panel {
+  position: relative; border-radius: 8px; overflow: hidden;
+  border: 1px solid #16263a; background: #050a14;
+}
+.live-spec-title {
+  font-size: .72rem; color: var(--muted); padding: .25rem .55rem 0; pointer-events: none;
+}
+.live-spec-title[hidden] { display: none; }
+.live-spec-labels {
+  display: flex; gap: 2px; padding: .15rem .35rem 0; font-size: .7rem;
+  color: rgba(160,185,210,.85); pointer-events: none;
+}
+.live-spec-labels span {
+  flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  padding: 0 .2rem;
+}
+.live-spec-labels span.open { color: rgba(230,245,255,.95); }
+.live-spec-panel canvas { display: block; width: 100%; height: 168px; background: #070e1c; }
+@media (min-width: 900px) {
+  .live-spec-host:has(.live-spec-panel:nth-child(2)) {
+    display: grid; grid-template-columns: 1fr 1fr; gap: .45rem;
+  }
+  .live-spec-host:has(.live-spec-panel:nth-child(2)) .live-spec-panel canvas { height: 160px; }
+}
+
+.live-list { display: flex; flex-direction: column; gap: .3rem; }
+.live-row {
+  display: grid; grid-template-columns: .7rem minmax(7rem, 1fr) 5.5rem 5.5rem auto auto;
+  align-items: center; gap: .55rem;
+  padding: .35rem .55rem; border-radius: 8px;
+  border: 1px solid transparent; background: color-mix(in srgb, var(--help-bg) 70%, transparent);
+}
+.live-row.open { border-color: color-mix(in srgb, var(--brand-light) 45%, var(--line)); }
+.live-row.listening { background: color-mix(in srgb, var(--ctl-active) 70%, var(--card)); }
+.live-row .dot {
+  width: .6rem; height: .6rem; border-radius: 50%;
+  background: var(--brand-light);
+  box-shadow: 0 0 6px color-mix(in srgb, var(--brand-light) 55%, transparent);
+}
+/* Rot nur beim Mithören, wenn die Rauschsperre aufgeht */
+.live-row.listening.open .dot {
+  background: var(--marker);
+  box-shadow: 0 0 8px var(--marker);
+}
+.live-row .nm { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.live-row.input .nm { padding-left: .6rem; }
+.live-row .kind {
+  display: inline-block; font-size: .68rem; padding: .05rem .35rem; border-radius: 4px;
+  margin-right: .35rem; background: #17331f; color: #7fd88f; vertical-align: middle;
+}
+.live-row.input .kind { background: #3a2f17; color: #f0c674; }
+.live-row .kind[hidden] { display: none; }
+.live-row .fq { color: var(--muted); font-size: .82rem; margin-left: .3rem; }
+.live-row .vu { height: .4rem; border-radius: 99px; background: var(--line); overflow: hidden; }
+.live-row .vu i { display: block; height: 100%; width: 0; background: linear-gradient(90deg, var(--brand-light), var(--accent)); transition: width .35s; }
+.live-row .st { font-size: .76rem; color: var(--muted); }
+.live-row.listening .st { color: var(--brand-light); }
+.live-row .live-squelch {
+  display: inline-flex; align-items: center; gap: .3rem;
+  font-size: .78rem; color: var(--muted); cursor: pointer; user-select: none;
+  white-space: nowrap; justify-self: end;
+}
+.live-row .live-squelch input { accent-color: var(--brand-light); cursor: pointer; }
+.live-row button.listen {
+  background: var(--ctl); color: var(--text); border: 1px solid var(--line);
+  border-radius: 999px; padding: .25rem .9rem; font-size: .82rem; cursor: pointer; min-width: 6rem;
+}
+.live-row button.listen:hover { border-color: var(--brand-light); }
+.live-row button.listen.on { background: var(--play-on-bg, var(--brand)); color: #fff; border-color: transparent; }
+.live-row button.listen:disabled { opacity: .45; cursor: default; }
+@media (max-width: 640px) {
+  .live-row { grid-template-columns: .7rem 1fr auto auto; }
+  .live-row .vu, .live-row .st { display: none; }
+  .live-row .live-squelch-lab { display: none; }
+  .live-vol input { width: 5rem; }
+}
+
+/* Mini-Spektrum im Archiv-Player */
+.p-spec { display: block; width: 100%; height: 0; border-radius: 6px; margin-top: .4rem; background: #050a14; transition: height .25s; }
+.player.spec-on .p-spec { height: 72px; }
+.btn-spec.on { border-color: var(--accent); color: var(--accent); }
+
+/* Kalender-Heatmap: Intensität über --heat (0..1) = belegte Stunden des Tages */
+.cal-grid button.has.heat {
+  background: color-mix(in srgb, var(--has) calc(30% + var(--heat, 0) * 70%), var(--seg));
+  color: color-mix(in srgb, #fff calc(var(--heat, 0) * 100%), var(--text));
+}
+.cal-legend { display: flex; align-items: center; gap: .4rem; margin-top: .35rem; color: var(--muted); font-size: .7rem; }
+.cal-legend i { display: block; height: .5rem; width: 4.5rem; border-radius: 99px; border: 1px solid var(--line);
+  background: linear-gradient(90deg, color-mix(in srgb, var(--has) 30%, var(--seg)), var(--has)); }
+/* kind-swap-v13 */
+

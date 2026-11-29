@@ -80,4 +80,71 @@
     </tbody>
   </table>
 </div>
+
+<div class="card" id="notify">
+  <h2>{{ _('notify.h') }}</h2>
+  <p class="muted">{{ _('notify.help') }}</p>
+  <details style="margin:.4rem 0 .9rem">
+    <summary><strong>{{ _('notify.setup_h') }}</strong></summary>
+    <ol class="muted" style="line-height:1.6;margin:.5rem 0 0 1.1rem">
+      <li>{{ _('notify.step1') }}</li>
+      <li>{{ _('notify.step2') }}</li>
+      <li>{{ _('notify.step3') }}</li>
+      <li>{{ _('notify.step4') }}</li>
+      <li>{{ _('notify.step5') }}</li>
+    </ol>
+  </details>
+  <form method="post" action="{{ url_for('notifications_save') }}">
+    <input type="hidden" name="csrf" value="{{ csrf_token }}">
+    <label class="row-check">
+      <input type="checkbox" name="tg_enabled" value="1" {% if notify.telegram_enabled %}checked{% endif %}>
+      {{ _('notify.enable') }}
+    </label>
+    <div class="grid2">
+      <div>
+        <label for="tg_token">{{ _('notify.token') }}</label>
+        <input id="tg_token" name="tg_token" type="password" autocomplete="off" maxlength="120"
+               placeholder="{{ '••••••••••  (' ~ _('notify.token_saved') ~ ')' if notify_token_set else '123456789:AA…' }}">
+      </div>
+      <div>
+        <label for="tg_chat">{{ _('notify.chat') }}</label>
+        <input id="tg_chat" name="tg_chat" type="text" value="{{ notify_chat_id }}" maxlength="40" placeholder="123456789">
+      </div>
+    </div>
+    <p class="muted" style="margin:.5rem 0 .2rem">{{ _('notify.events_h') }}</p>
+    {% for k in notify_event_keys %}
+    <label class="row-check">
+      <input type="checkbox" name="tg_ev_{{ k }}" value="1" {% if notify.events[k] %}checked{% endif %}>
+      {{ _('notify.ev_' ~ k) }}
+    </label>
+    {% endfor %}
+    <div class="grid2">
+      <div>
+        <label for="tg_delay">{{ _('notify.delay') }}</label>
+        <input id="tg_delay" name="tg_delay" type="number" min="1" max="120" value="{{ notify.delay_min }}">
+      </div>
+      <div>
+        <label for="tg_reminder">{{ _('notify.reminder') }}</label>
+        <input id="tg_reminder" name="tg_reminder" type="number" min="0" max="168" value="{{ notify.reminder_h }}">
+      </div>
+      <div>
+        <label for="tg_pending">{{ _('notify.pending') }}</label>
+        <input id="tg_pending" name="tg_pending" type="number" min="5" max="720" value="{{ notify.pending_min }}">
+      </div>
+      <div>
+        <label for="tg_temp">{{ _('notify.temp') }}</label>
+        <input id="tg_temp" name="tg_temp" type="number" min="60" max="95" value="{{ notify.temp_c }}">
+      </div>
+    </div>
+    <label class="row-check">
+      <input type="checkbox" name="tg_recovery" value="1" {% if notify.recovery %}checked{% endif %}>
+      {{ _('notify.recovery') }}
+    </label>
+    <div class="actions" style="margin-top:.8rem">
+      <button class="btn" type="submit" name="action" value="save">{{ _('common.save') }}</button>
+      <button class="btn secondary" type="submit" name="action" value="discover">{{ _('notify.discover') }}</button>
+      <button class="btn secondary" type="submit" name="action" value="test">{{ _('notify.test') }}</button>
+    </div>
+  </form>
+</div>
 {% endblock %}

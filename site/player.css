@@ -331,7 +331,7 @@ html.consent-open body { padding-bottom: 7.5rem; }
   margin-bottom: 1rem;
 }
 
-.player-head { display: flex; align-items: baseline; gap: .7rem; margin-bottom: .7rem; flex-wrap: wrap; }
+.player-head { display: flex; align-items: center; gap: .7rem; margin-bottom: .7rem; flex-wrap: wrap; }
 .player-head h2 { font-size: 1.15rem; margin: 0; }
 .p-freq { color: var(--muted); font-variant-numeric: tabular-nums; }
 .p-kind {
@@ -341,7 +341,7 @@ html.consent-open body { padding-bottom: 7.5rem; }
 .p-kind.out { background: #17331f; color: #7fd88f; }
 .p-kind:empty { display: none; }
 .p-sound {
-  margin-left: auto; font-size: .75rem; padding: .05rem .5rem; border-radius: 4px;
+  font-size: .75rem; padding: .05rem .5rem; border-radius: 4px;
   background: #0f5a2f; color: #fff;
 }
 .p-sound[hidden] { display: none; }
@@ -564,6 +564,15 @@ html.consent-open body { padding-bottom: 7.5rem; }
 /* ---------- Bedienelemente ---------- */
 
 .controls { display: flex; align-items: center; gap: .45rem; margin-top: .6rem; flex-wrap: wrap; }
+
+/* Lautstärke oben rechts in der Kopfzeile */
+.player-head .p-vol { margin-left: auto; }
+.p-vol { display: inline-flex; align-items: center; gap: .35rem; margin: 0; flex-shrink: 0; }
+.p-vol svg { width: 1.15rem; height: 1.15rem; fill: var(--muted); flex-shrink: 0; }
+.p-vol input { width: 7rem; accent-color: var(--brand-light); cursor: pointer; }
+@media (max-width: 640px) {
+  .p-vol input { width: 5rem; }
+}
 
 .btn {
   display: inline-flex; align-items: center; gap: .35rem;

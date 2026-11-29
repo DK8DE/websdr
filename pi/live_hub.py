@@ -76,18 +76,40 @@ class LiveHub:
         # relay_id -> list of client queues; each item is (queue, force: bool)
         self._clients: dict[str, list[tuple[Queue, bool]]] = {}
         self._status: dict[str, dict[str, Any]] = {}
+        # receiver_id -> Spektrum-Snapshot (Bins je Kanal)
+        self._spectrum: dict[str, dict[str, Any]] = {}
+        # Spektrum-FFT nur rechnen, solange jemand /spectrum abfragt
+        self._spectrum_want_until = 0.0
         self._header = wav_header(self.sample_rate)
         self._server: Optional[ThreadingHTTPServer] = None
         self._thread: Optional[threading.Thread] = None
         self._last_status_write = 0.0
 
-    def register_channel(self, relay_id: str, name: str, frequency_hz: float) -> None:
+    def register_channel(
+        self,
+        relay_id: str,
+        name: str,
+        frequency_hz: float,
+        *,
+        receiver_id: str = "",
+        receiver_label: str = "",
+        bandwidth_hz: float = 12_500.0,
+        offset_hz: float = 0.0,
+        center_hz: float = 0.0,
+        sample_rate_hz: float = 0.0,
+    ) -> None:
         with self._lock:
             self._clients.setdefault(relay_id, [])
             self._status[relay_id] = {
                 "id": relay_id,
                 "name": name,
                 "frequency_hz": frequency_hz,
+                "receiver_id": receiver_id or "",
+                "receiver_label": receiver_label or receiver_id or "",
+                "bandwidth_hz": float(bandwidth_hz),
+                "offset_hz": float(offset_hz),
+                "center_hz": float(center_hz),
+                "sample_rate_hz": float(sample_rate_hz),
                 "open": False,
                 "recording": False,
                 "level": 0.0,
@@ -96,6 +118,48 @@ class LiveHub:
                 "listeners": 0,
                 "ts": time.time(),
             }
+
+    def wants_spectrum(self) -> bool:
+        """True bei Spektrum-Abfrage oder sobald jemand Live-Audio abnimmt."""
+        with self._lock:
+            if time.time() < self._spectrum_want_until:
+                return True
+            # Encoder hängt schon → Spektrum sofort mitrechnen (kein Warten auf _spec)
+            return any(bool(v) for v in self._clients.values())
+
+    def publish_spectrum(
+        self,
+        receiver_id: str,
+        *,
+        label: str,
+        center_hz: float,
+        sample_rate_hz: float,
+        channels: list[dict[str, Any]],
+    ) -> None:
+        """HF-Ausschnitte eines Empfängers ablegen (channels: relay/freq/bw/open/bins)."""
+        with self._lock:
+            self._spectrum[receiver_id] = {
+                "id": receiver_id,
+                "label": label,
+                "center": float(center_hz),
+                "rate": float(sample_rate_hz),
+                "ch": channels,
+                "ts": time.time(),
+            }
+
+    def spectrum_snapshot(self) -> dict[str, Any]:
+        with self._lock:
+            self._spectrum_want_until = time.time() + 3.0
+            rx = [dict(v) for v in self._spectrum.values()]
+            # offene Kanäle aus dem Live-Status anreichern
+            for group in rx:
+                for ch in group.get("ch") or []:
+                    st = self._status.get(str(ch.get("relay") or ""))
+                    if st:
+                        ch["open"] = bool(st.get("open"))
+                        ch["name"] = str(st.get("name") or ch.get("relay") or "")
+                        ch["level"] = float(st.get("level") or 0.0)
+            return {"ok": True, "rx": rx, "ts": time.time()}
 
     def has_listeners(self, relay_id: str) -> bool:
         with self._lock:
@@ -206,6 +270,16 @@ class LiveHub:
 
                 if path in ("/status", "/live/status"):
                     body = json.dumps(hub.status_snapshot()).encode("utf-8")
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Cache-Control", "no-cache")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                    return
+
+                if path in ("/spectrum", "/live/spectrum"):
+                    body = json.dumps(hub.spectrum_snapshot()).encode("utf-8")
                     self.send_response(200)
                     self.send_header("Content-Type", "application/json")
                     self.send_header("Cache-Control", "no-cache")

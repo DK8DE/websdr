@@ -1,0 +1,11 @@
+# Live-Segmente: nie cachen, CORS erlauben (lokaler Player /player/ liest vom Webspace)
+<IfModule mod_headers.c>
+  Header set Cache-Control "no-store, max-age=0"
+  Header set Access-Control-Allow-Origin "*"
+</IfModule>
+<IfModule mod_expires.c>
+  ExpiresActive Off
+</IfModule>
+<FilesMatch "^\.want-|^\.stream-slot-|\.tmp$">
+  Require all denied
+</FilesMatch>

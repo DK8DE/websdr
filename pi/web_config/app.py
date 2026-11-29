@@ -128,7 +128,7 @@ from time_ctl import (  # noqa: E402
     time_status,
 )
 from player_embeds import embed_filename, iframe_snippet  # noqa: E402
-from player_sources import get_player_cfg  # noqa: E402
+from player_sources import DEFAULT_PLAYER, get_player_cfg  # noqa: E402
 from services_ctl import (  # noqa: E402
     all_statuses,
     clear_restart_needed,
@@ -1821,11 +1821,72 @@ def services_page():
         if nxt.startswith("/") and not nxt.startswith("//"):
             return redirect(nxt)
         return redirect(url_for("services_page"))
+    import notify_telegram as _nt
+
+    ncfg = _nt.get_notify_cfg(load_config().raw)
+    cred = _nt.load_cred()
     return render_template(
         "services.html",
         services=all_statuses(),
         db_svc=_db_service_row(getattr(g, "locale", "de")),
+        notify=ncfg,
+        notify_token_set=bool(cred["bot_token"]),
+        notify_chat_id=cred["chat_id"],
+        notify_event_keys=_nt.EVENT_KEYS,
     )
+
+
+@app.route("/notifications", methods=["POST"])
+@login_required
+def notifications_save():
+    """Telegram-Meldungen: speichern, Chat-ID ermitteln, Test senden."""
+    import notify_telegram as nt
+
+    loc = getattr(g, "locale", "de")
+    if not check_csrf(session, request.form.get("csrf")):
+        _flash("flash.csrf", "err")
+        return redirect(url_for("services_page") + "#notify")
+    action = (request.form.get("action") or "save").strip()
+    token_in = (request.form.get("tg_token") or "").strip()
+    chat_in = (request.form.get("tg_chat") or "").strip()
+    cfg = _cfg()
+    raw = deepcopy(cfg.raw)
+    n = raw.setdefault("notify", {})
+    n["telegram_enabled"] = "tg_enabled" in request.form
+    n["events"] = {k: (f"tg_ev_{k}" in request.form) for k in nt.EVENT_KEYS}
+    n["recovery"] = "tg_recovery" in request.form
+    for key, form_key in (("delay_min", "tg_delay"), ("reminder_h", "tg_reminder"), ("temp_c", "tg_temp"), ("pending_min", "tg_pending")):
+        try:
+            n[key] = int(request.form.get(form_key) or n.get(key) or nt.DEFAULT_NOTIFY[key])
+        except (TypeError, ValueError):
+            n[key] = nt.DEFAULT_NOTIFY[key]
+    raw["notify"] = nt.get_notify_cfg(raw)
+    cfg.raw = raw
+    save_config(cfg, CONFIG_PATH)
+    nt.save_cred(bot_token=token_in or None, chat_id=chat_in)
+    cred = nt.load_cred()
+
+    if action == "discover":
+        if not cred["bot_token"]:
+            flash(i18n_t("notify.need_token", loc), "err")
+        else:
+            cid, info = nt.discover_chat_id(cred["bot_token"])
+            if cid:
+                nt.save_cred(chat_id=cid)
+                flash(i18n_t("notify.chat_found", loc, name=info, chat=cid), "ok")
+            else:
+                flash(info, "err")
+    elif action == "test":
+        ok, msg = nt.send(i18n_t("notify.test_text", loc, station=nt._station_label(raw)))
+        flash(i18n_t("notify.test_ok", loc) if ok else i18n_t("notify.test_err", loc, err=msg), "ok" if ok else "err")
+    else:
+        if cred["bot_token"]:
+            ok, who = nt.bot_info(cred["bot_token"])
+            flash(i18n_t("notify.saved_bot", loc, bot=who) if ok else i18n_t("notify.bad_token", loc, err=who), "ok" if ok else "err")
+        else:
+            flash(i18n_t("notify.saved", loc), "ok")
+    get_logger("WEB").info("Telegram-Meldungen: action=%s enabled=%s", action, n["telegram_enabled"])
+    return redirect(url_for("services_page") + "#notify")
 
 
 @app.route("/network", methods=["GET", "POST"])
@@ -2106,6 +2167,36 @@ def _apply_player_form(raw: dict, cfg, note, log) -> dict:
         pl["day_restore_token"] = str(
             (raw.get("player") or {}).get("day_restore_token") or pl.get("day_restore_token") or ""
         )
+    # Öffentliches Live (Push per HTTPS an live-ingest.php; kein Pi-Port)
+    prev_pl = raw.get("player") or {}
+    live_prev = (
+        bool(prev_pl.get("live_public_enabled")),
+        tuple(prev_pl.get("live_public_relays") or []),
+    )
+    pl["live_public_enabled"] = "player_live_enabled" in request.form
+    pl["live_public_relays"] = [
+        x for x in request.form.getlist("player_live_relay") if re.fullmatch(r"[A-Za-z0-9_-]{1,64}", x or "")
+    ]
+    sec = re.sub(r"[^A-Fa-f0-9]", "", str(prev_pl.get("live_secret") or pl.get("live_secret") or ""))
+    if "player_live_newsecret" in request.form or (pl["live_public_enabled"] and not sec):
+        from live_publish import new_secret
+
+        sec = new_secret()
+        if "player_live_newsecret" in request.form:
+            note("Live: neues Geheimnis erzeugt – wird mit dem nächsten Site-Sync hochgeladen.", "warn")
+    pl["live_secret"] = sec
+    for key, form_key, cast in (
+        ("live_bitrate_kbps", "player_live_kbps", int),
+        ("live_segment_s", "player_live_segment", float),
+        ("live_max_streams", "player_live_max", int),
+    ):
+        try:
+            pl[key] = cast(request.form.get(form_key))
+        except (TypeError, ValueError):
+            pl[key] = prev_pl.get(key, DEFAULT_PLAYER.get(key))
+    live_changed = live_prev != (pl["live_public_enabled"], tuple(pl["live_public_relays"])) or (
+        "player_live_newsecret" in request.form
+    )
     # Online-Player-Kennwort (Hash lokal; PHP auf dem Webspace)
     from player_access import hash_player_password
 
@@ -2169,6 +2260,23 @@ def _apply_player_form(raw: dict, cfg, note, log) -> dict:
     except Exception as exc:  # noqa: BLE001
         note(f"Branding site/: {exc}", "warn")
     try:
+        from live_publish import write_live_site_files
+        from player_access import access_protection_active
+
+        write_live_site_files(raw["player"], protected=access_protection_active(raw["player"]))
+        if raw["player"].get("live_public_enabled"):
+            if not str(raw["player"].get("public_https_base") or "").startswith("https://"):
+                note("Live: HTTPS-Basis-URL des Webspace fehlt (https://…).", "err")
+            elif not raw["player"].get("live_public_relays"):
+                note("Live: bitte mindestens einen Kanal zum öffentlichen Hören wählen.", "warn")
+            elif live_changed:
+                note(
+                    "Live aktiv – live-ingest.php/live-auth.php werden hochgeladen; der Pi sendet nur ausgehend.",
+                    "ok",
+                )
+    except Exception as exc:  # noqa: BLE001
+        note(f"Live-Dateien: {exc}", "warn")
+    try:
         from day_restore import (
             ensure_restore_token,
             write_restore_meta_local,
@@ -2218,7 +2326,8 @@ def _apply_player_form(raw: dict, cfg, note, log) -> dict:
     logos_changed = any(("aktualisiert" in n) or ("gelöscht" in n) for n in logo_notes)
     # Kennwortschutz / Auth-Dateien: voller Site-Sync, damit FTP login.php/media.php/auth bekommt
     auth_touch = bool(
-        "player_access_enabled" in request.form
+        live_changed
+        or "player_access_enabled" in request.form
         or "player_access_clear" in request.form
         or (request.form.get("player_access_password") or "").strip()
         or (raw.get("player") or {}).get("access_password_enabled")

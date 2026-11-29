@@ -56,7 +56,7 @@ if ($rel === '' || strpos($rel, '..') !== false || strpos($rel, "\0") !== false)
     http_response_code(400);
     exit;
 }
-if (!preg_match('#^(data|rec)/[A-Za-z0-9._/-]+$#', $rel)) {
+if (!preg_match('#^(data|rec|live)/[A-Za-z0-9._/-]+$#', $rel)) {
     http_response_code(400);
     exit;
 }
@@ -117,7 +117,7 @@ $length = $end - $start + 1;
 header('Accept-Ranges: bytes');
 header('Content-Type: ' . $mime);
 header('Content-Length: ' . $length);
-if ($ext === 'json') {
+if ($ext === 'json' || strpos($rel, 'live/') === 0) {
     header('Cache-Control: no-store');
 } else {
     header('Cache-Control: private, max-age=3600');

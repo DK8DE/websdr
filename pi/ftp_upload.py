@@ -2159,6 +2159,18 @@ def main() -> int:
     except Exception as exc:  # noqa: BLE001
         log(f"Datenbank-Start fehlgeschlagen: {exc}")
         return 1
+    try:
+        from live_publish import start_publisher
+
+        start_publisher()
+    except Exception as exc:  # noqa: BLE001
+        log(f"Live-Publisher nicht gestartet: {exc}")
+    try:
+        from notify_telegram import start_monitor
+
+        start_monitor()
+    except Exception as exc:  # noqa: BLE001
+        log(f"Benachrichtigungs-Wächter nicht gestartet: {exc}")
     storage0 = get_storage(load_config().raw)
     log(f"Aktive Speicherziele: {', '.join(enabled_targets(storage0)) or '(keine)'}")
     cred0 = load_cred()
@@ -2170,6 +2182,7 @@ def main() -> int:
         )
 
     backoff = 0
+    last_activity = 0.0
     while True:
         cfg = load_config()
         cred = load_cred()
@@ -2183,6 +2196,15 @@ def main() -> int:
                 return 0
             time.sleep(interval)
             continue
+        if time.time() - last_activity > 600:
+            last_activity = time.time()
+            try:
+                from json_index import write_activity_json
+                from player_sources import local_index_dir
+
+                write_activity_json(local_index_dir(cfg))
+            except Exception as exc:  # noqa: BLE001
+                log(f"activity.json: {exc}")
         try:
             fcntl.flock(lock_fh, fcntl.LOCK_EX)
             try:

@@ -48,6 +48,24 @@ function setPlayerAuthToken(tok) {
   } catch (_) { /* ignore – Token bleibt im RAM */ }
 }
 
+function volumeKey(relayId) {
+  return "websdr.player_volume." + String(relayId || "");
+}
+
+function loadPlayerVolume(relayId) {
+  try {
+    const v = parseFloat(localStorage.getItem(volumeKey(relayId)));
+    if (Number.isFinite(v)) return Math.min(1, Math.max(0, v));
+  } catch (_) { /* ignore */ }
+  return 0.9;
+}
+
+function savePlayerVolume(relayId, v) {
+  try {
+    localStorage.setItem(volumeKey(relayId), String(Math.min(1, Math.max(0, Number(v) || 0))));
+  } catch (_) { /* ignore */ }
+}
+
 /** data/… und rec/… bei Schutz über media.php?f=…&auth=… */
 function mediaUrl(path) {
   if (!path || !accessProtected()) return path;
@@ -110,6 +128,17 @@ const WHEEL_FACTOR = 0.3;         // Mausrad/Touchpad-Empfindlichkeit
 const REFRESH_MS = 15_000;        // Index + aktuelle Stunde neu laden (neue Aufnahmen)
 const LIVE_HOUR_MAX_AGE = 12_000; // Stunden-Dateien der letzten Zeit öfter neu laden
 const LIVE_KEEP_MS = 2 * HOUR;    // so lange nach Stundenende noch auf Nachzügler prüfen
+
+// Aktivität je Tag (data/activity.json) – einmal für alle Player laden
+let _activityCache = null;
+let _activityAt = 0;
+async function loadActivity() {
+  if (_activityCache && Date.now() - _activityAt < 120000) return _activityCache;
+  const j = await fetchJson("data/activity.json", { bust: true });
+  _activityCache = (j && j.relays) || {};
+  _activityAt = Date.now();
+  return _activityCache;
+}
 
 function monthName(m) { return t(`player.month.${m}`); }
 function weekdayName(i) { return t(`player.wd.${i}`); }
@@ -345,6 +374,7 @@ class RelayPlayer {
 
     this.audio = new Audio();
     this.audio.preload = "none";  // MP3 erst beim Abspielen laden
+    this.audio.volume = loadPlayerVolume(this.id);
     this.audio.addEventListener("ended", () => this.onEnded());
     // Pause/Play von außen (Medientasten, Headset, Browser-/Windows-Mediensteuerung)
     // übernehmen, sonst startet das nächste Verschieben die Wiedergabe wieder
@@ -404,6 +434,20 @@ class RelayPlayer {
     if (this.el.live) this.el.live.addEventListener("click", () => this.jumpLive());
     this.el.dl.addEventListener("click", () => this.download());
     this.el.mark.addEventListener("click", () => this.toggleMark());
+    this.el.specBtn = q(".btn-spec");
+    this.el.spec = q(".p-spec");
+    if (this.el.specBtn && this.el.spec) {
+      this.el.specBtn.addEventListener("click", () => this.toggleSpec());
+    }
+    this.el.vol = q(".p-vol-range");
+    if (this.el.vol) {
+      this.el.vol.value = String(this.audio.volume);
+      this.el.vol.addEventListener("input", e => {
+        const v = Math.min(1, Math.max(0, parseFloat(e.target.value) || 0));
+        this.audio.volume = v;
+        savePlayerVolume(this.id, v);
+      });
+    }
 
     // Zeitleiste ziehen (Maus, Touch, Stift)
     const tl = this.el.tl;
@@ -414,6 +458,41 @@ class RelayPlayer {
     tl.addEventListener("wheel", e => this.onWheel(e), { passive: false });
 
     new ResizeObserver(() => this.resize()).observe(tl);
+  }
+
+  /** Mini-Spektrum zur Archiv-Wiedergabe (Web Audio, nur gleiche Herkunft). */
+  toggleSpec() {
+    const on = !this.root.classList.contains("spec-on");
+    this.root.classList.toggle("spec-on", on);
+    this.el.specBtn.classList.toggle("on", on);
+    this.el.specBtn.setAttribute("aria-pressed", String(on));
+    if (!on) {
+      if (this.spectrum) this.spectrum.stop();
+      return;
+    }
+    if (!this.specCtx) {
+      try {
+        const AC = window.AudioContext || window.webkitAudioContext;
+        this.specCtx = new AC();
+        const src = this.specCtx.createMediaElementSource(this.audio);
+        this.analyser = this.specCtx.createAnalyser();
+        this.analyser.fftSize = 1024;
+        this.analyser.smoothingTimeConstant = 0.6;
+        this.analyser.minDecibels = -95;
+        this.analyser.maxDecibels = -28;
+        src.connect(this.analyser);
+        this.analyser.connect(this.specCtx.destination);
+      } catch (_) {
+        this.root.classList.remove("spec-on");
+        this.el.specBtn.classList.remove("on");
+        return;
+      }
+    }
+    if (this.specCtx.state === "suspended") this.specCtx.resume();
+    if (!this.spectrum && window.WebsdrSpectrum) {
+      this.spectrum = WebsdrSpectrum.create(this.el.spec, () => (this.playing ? this.analyser : null), { mode: "bars" });
+    }
+    if (this.spectrum) this.spectrum.start();
   }
 
   applyStaticI18n() {
@@ -486,6 +565,14 @@ class RelayPlayer {
     this.hourSet = new Set(hs);
     // Ortszeit-Offsets sind ganze Stunden → jede UTC-Stunde liegt in genau einem Ortstag
     this.localDays = new Set(hs.map(dayKey));
+    // Kalender-Heatmap: belegte Stunden je Ortstag
+    this.dayHours = new Map();
+    for (const h of hs) { const k = dayKey(h); this.dayHours.set(k, (this.dayHours.get(k) || 0) + 1); }
+    // Kalender-Heatmap: Aufnahmen je Tag aus data/activity.json (falls vorhanden)
+    const act = await loadActivity();
+    this.activity = act[this.id] || null;
+    this.actMax = 0;
+    if (this.activity) for (const v of Object.values(this.activity)) this.actMax = Math.max(this.actMax, v[0] || 0);
     await this.loadArchiveMeta();
     this.renderCalendar();
     this.dirty = true;
@@ -1269,8 +1356,16 @@ class RelayPlayer {
         b.classList.add("restored");
         b.title = t("player.restored_day");
       } else if (this.localDays.has(key)) {
-        b.classList.add("has");
-        b.title = t("player.has_recordings");
+        b.classList.add("has", "heat");
+        const a = this.activity && this.activity[key];
+        if (a && this.actMax > 0) {
+          b.style.setProperty("--heat", (Math.log1p(a[0]) / Math.log1p(this.actMax)).toFixed(2));
+          b.title = t("player.heat_title", { n: a[0], min: Math.max(1, Math.round(a[1] / 60)) });
+        } else {
+          const hn = (this.dayHours && this.dayHours.get(key)) || 1;
+          b.style.setProperty("--heat", Math.min(1, hn / 24).toFixed(2));
+          b.title = `${t("player.has_recordings")} · ${hn} h`;
+        }
       } else if (this.archiveDays.has(key)) {
         b.classList.add("archive");
         b.title = t("player.archive_day");

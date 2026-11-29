@@ -112,7 +112,7 @@ def write_deny_htaccess(directory: Path, *, enabled: bool) -> None:
 def _auth_files_block() -> str:
     return (
         f"{AUTH_FILES_BEGIN}\n"
-        "<FilesMatch \"^(player-auth|restore-config)\\.php$\">\n"
+        "<FilesMatch \"^(player-auth|restore-config|live-auth)\\.php$\">\n"
         "  <IfModule mod_authz_core.c>\n"
         "    Require all denied\n"
         "  </IfModule>\n"

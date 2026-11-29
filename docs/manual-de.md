@@ -461,6 +461,33 @@ Siehe ausführlich [Sicherung](#14-sicherung) (insbesondere „Backup und Wieder
 | Farben | Darstellung |
 | Speichern | Übernehmen |
 
+### Live hören im öffentlichen Player
+
+Besucher deiner Webseite können ausgewählte Kanäle **live mithören** – ohne dass am Raspberry Pi ein Port am Router freigegeben werden muss. Das funktioniert so: Der Pi sendet **nur ausgehend** (HTTPS) kurze MP3‑Häppchen an deinen Webspace; der Player auf der Webseite holt sie von dort ab und spielt sie lückenlos ab. Solange niemand zuhört, läuft am Pi kein Encoder.
+
+Voraussetzungen: öffentliche **HTTPS‑Basis‑URL** eingetragen, FTP/Webspace mit **PHP** (wie beim Kennwortschutz), mindestens ein Kanal ausgewählt.
+
+| Element | Wirkung |
+|---|---|
+| Live im öffentlichen Player anbieten | Schaltet die Funktion ein (Karte **Live** im Player) |
+| Kanäle | Nur diese Kanäle dürfen öffentlich gehört werden |
+| MP3‑Bitrate | 16–64 kbit/s; 32 kbit/s reicht für Sprache |
+| Segmentlänge | Kleiner = weniger Verzögerung, aber mehr Anfragen (typisch 1 s) |
+| Max. gleichzeitige Live‑Kanäle | Begrenzt die Last am Pi (jeder gehörte Kanal braucht einen Encoder) |
+| Neues Geheimnis erzeugen | Erneuert die Signatur zwischen Pi und Webspace (danach Site‑Sync abwarten) |
+| Statuszeile | Zeigt, ob der Pi gerade Daten zum Webspace schickt |
+| MP3‑Stream (Link je Kanal) | Dauerstream (Icecast‑ähnlich) für VLC, Radio‑Apps oder `<audio>` – hängt vom Hoster ab (lange PHP‑Laufzeit nötig) |
+
+**Im Player (Besucher):**
+
+- **Gerade aktiv** zeigt, auf welchen Kanälen im Moment ein Träger anliegt.
+- **Mithören** startet einen Kanal; mehrere Kanäle gleichzeitig ergeben einen **Mix** (Lautstärke regelbar).
+- Das **HF‑Spektrum** zeigt die freigegebenen Kanäle als Ausschnitte an ihrer QRG (Balken oder **Wasserfall** von oben nach unten). Aktive Kanäle leuchten hell, dazwischen liegt ein blauer Nebel. Jeder Empfänger (SDR) bekommt ein eigenes Panel – sinnvoll, wenn QRGs in verschiedenen Bändern liegen. Ohne Spektrumdaten fällt der Player auf das Audio‑Mix‑Spektrum zurück. Auch bei Archiv‑Aufnahmen gibt es einen Spektrum‑Knopf neben „Markieren“ (dort Audio).
+- Ist ein Online‑Kennwort gesetzt, ist auch Live nur nach der Anmeldung hörbar. Der lokale Player unter `/player/` kann Live bei gesetztem Kennwort nicht nutzen.
+- Typische Verzögerung: etwa 2–4 Sekunden.
+
+Der **Kalender** im Player ist als **Heatmap** eingefärbt: Je mehr Aufnahmen an einem Tag, desto kräftiger die Farbe (Tooltip: Anzahl und Minuten).
+
 ---
 
 ## 10. Display
@@ -550,6 +577,29 @@ Tabelle je Dienst (Empfang, Upload, Web, Display):
 | Start / Stop / Restart | Sofort steuern |
 
 Empfang stoppt Aufnahmen sauber (SIGTERM). Web-Stopp trennt deine Config-Seite.
+
+### Störungsmeldungen per Telegram
+
+Unter der Dienste‑Tabelle gibt es die Karte **Störungsmeldungen per Telegram**: Der Pi schreibt dir aufs Handy, wenn etwas ausfällt. Er sendet nur ausgehend an Telegram – am Router wird nichts freigegeben.
+
+**Einrichtung am Handy (einmalig):**
+
+1. In Telegram nach **@BotFather** suchen (blauer Haken), Chat öffnen und `/newbot` senden.
+2. Name und Benutzername für den Bot vergeben (Benutzername muss auf `bot` enden). BotFather antwortet mit dem **Token** (z. B. `123456789:AAH…`) – hier einfügen.
+3. Den neuen Bot in Telegram suchen, öffnen und auf **Start** tippen (oder `/start` senden). Ohne diesen Schritt darf er dir nicht schreiben.
+4. Hier **Chat‑ID ermitteln** drücken – die Nummer wird automatisch eingetragen. (Für eine Gruppe: Bot zur Gruppe hinzufügen, dort etwas schreiben, dann ermitteln.)
+5. **Telegram‑Meldungen aktivieren** anhaken, **Speichern**, dann **Testnachricht senden** – sie erscheint sofort auf dem Handy.
+
+| Meldung bei … | Bedeutung |
+|---|---|
+| Empfang gestört | Empfangsdienst gestoppt oder SDR liefert keine Daten mehr |
+| Upload/Config‑Web gestoppt | Dienst läuft nicht |
+| Speicherziel nicht erreichbar | USB/NAS/FTP: Aufnahmen stauen sich länger als eingestellt |
+| Datenbank | Integritätsproblem oder Sicherung veraltet |
+| Speicherplatz knapp | SD‑Wache meldet Warnung/Stopp |
+| Temperatur | CPU über der eingestellten Grenze |
+
+Einstellbar sind **Wartezeit** (Standard 3 min – verhindert Fehlalarme beim Neustart), **Erinnerung** (Standard alle 6 h), die **Rückstau‑Zeit** für Speicherziele und die **Temperaturgrenze**. Wenn alles wieder in Ordnung ist, kommt optional eine **Entwarnung**. Der Token liegt in einer eigenen Datei auf dem Pi (`telegram.json`, nur für den Benutzer lesbar) und ist nicht Teil der normalen Konfigurationssicherung.
 
 Zusätzlich steht in der Tabelle die Zeile **Datenbank (SQLite)**. Sie ist kein eigener systemd-Dienst, sondern eine eingebettete Datenbank, die mit dem Upload-Dienst läuft – deshalb gibt es kein Start/Stop. Angezeigt werden Zustand, Größe, Aufnahmen und Alter der letzten Sicherung; Schaltflächen: **Prüfen** (vollständige Integritätsprüfung), **Jetzt sichern** (Snapshot) und **Verwalten** (Seite Sicherung, Kapitel 14).
 
@@ -777,7 +827,7 @@ Journal der Dienste anzeigen/exportieren – bei Fehlern an Empfang, Upload oder
 
 ## 18. Öffentlicher Player
 
-Zeitleiste, Markierungen, Live falls freigeschaltet, Sprache/Theme. Lokal oft `/player/`, öffentlich über die HTTPS-Basis-URL aus den Webplayer-Einstellungen.
+Zeitleiste, Markierungen, Kalender‑Heatmap, Spektrum, **Live‑Karte** (Gerade aktiv, Mithören, Mix – siehe Kapitel 9), Sprache/Theme. Lokal oft `/player/`, öffentlich über die HTTPS-Basis-URL aus den Webplayer-Einstellungen.
 
 ---
 
@@ -812,5 +862,8 @@ Mithör-Auswahl, Lautstärke und Mute werden gespeichert und nach jedem Neustart
 | USB/NAS/FTP nicht erreichbar, Warteschlange wächst | Kapitel 14 → „Wenn Speicherziele nicht erreichbar sind“; SD-Wache und freien SD-Platz im Blick behalten |
 | Datenbank-Meldung „defekt“ / Aufnahmen fehlen im Katalog | Kapitel 14 → „Wiederherstellung – so läuft sie ab“ |
 | Kein Netz nach Änderung | 120‑s-Bestätigung / Rollback |
+| Live‑Karte zeigt „offline“ | Kapitel 9 → Statuszeile; Upload‑Dienst läuft? HTTPS‑Basis‑URL, PHP und Site‑Sync (live-ingest.php) vorhanden? |
+| Live ruckelt oder bricht ab | Segmentlänge auf 1,5–2 s erhöhen; Bitrate senken; Upstream des Pi prüfen |
+| Keine Telegram‑Nachricht | Kapitel 11 → Testnachricht; bei dem Bot „Start“ gedrückt? Chat‑ID richtig? |
 
 Technische Vertiefung: `DOKU.md`. Kurzinstallation auch in `README.md`.
