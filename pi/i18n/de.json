@@ -113,6 +113,7 @@
   "update.up_to_date": "Aktuell",
   "update.check_btn": "Erneut prüfen",
   "update.notes_h": "Release-Hinweise",
+  "update.changelog": "Changelog",
   "update.asset_h": "Paket",
   "update.wait_title": "Update / Neustart",
   "update.wait_body": "Bitte warten – Pakete werden geladen. Das kann einige Minuten dauern. Die Seite lädt danach automatisch neu.",

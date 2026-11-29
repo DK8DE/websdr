@@ -82,6 +82,8 @@ def check_update(*, timeout: float = 12.0) -> dict[str, Any]:
         "asset_url": None,
         "asset_name": None,
         "notes": "",
+        "release_url": None,
+        "changelog_url": None,
         "error": None,
     }
     if not repo or "/" not in repo:
@@ -90,6 +92,7 @@ def check_update(*, timeout: float = 12.0) -> dict[str, Any]:
             "Kein GitHub-Repo konfiguriert (WEBSDR_GITHUB_REPO=owner/websdr)."
         )
         return out
+    out["changelog_url"] = f"https://github.com/{repo}/releases"
     try:
         data = _http_json(
             f"https://api.github.com/repos/{repo}/releases/latest",
@@ -112,6 +115,9 @@ def check_update(*, timeout: float = 12.0) -> dict[str, Any]:
     out["latest"] = tag
     out["notes"] = (data.get("body") or "")[:2000]
     out["newer"] = bool(tag and is_newer(tag, local))
+    html_url = str(data.get("html_url") or "").strip()
+    out["release_url"] = html_url or None
+    out["changelog_url"] = html_url or f"https://github.com/{repo}/releases"
 
     assets = data.get("assets") or []
     chosen = None

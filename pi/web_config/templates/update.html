@@ -29,6 +29,14 @@
         {% endif %}
       </div>
     </div>
+    {% if update_check.changelog_url or update_check.release_url %}
+    <div class="status-item">
+      <div class="k">{{ _('update.changelog') }}</div>
+      <div class="v">
+        <a href="{{ update_check.changelog_url or update_check.release_url }}" target="_blank" rel="noopener">{{ update_check.changelog_url or update_check.release_url }}</a>
+      </div>
+    </div>
+    {% endif %}
   </div>
   <form method="post" class="actions" style="margin-top:1rem" id="update-form">
     <input type="hidden" name="csrf" value="{{ csrf_token }}">

@@ -113,6 +113,7 @@
   "update.up_to_date": "Up to date",
   "update.check_btn": "Check again",
   "update.notes_h": "Release notes",
+  "update.changelog": "Changelog",
   "update.asset_h": "Package",
   "update.wait_title": "Update / restart",
   "update.wait_body": "Please wait – packages are being installed. This can take several minutes. The page will reload automatically afterwards.",

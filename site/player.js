@@ -26,7 +26,8 @@ function isLocalPlayer() {
 
 function accessProtected() {
   if (isLocalPlayer()) return false;
-  return !!(brandOpt().access_password_enabled);
+  // Branding-Flag ODER Server-Status (login.php) – sonst leere Seite bei veraltetem branding.json
+  return !!(brandOpt().access_password_enabled || window.__websdrAuthEnabled);
 }
 
 /** Auth-Token nur im Speicher (kein Cookie, keine Consent-Pflicht). */
@@ -186,8 +187,10 @@ function fetchJson(url, { bust = false } = {}) {
   if (bust) u = `${u}${u.includes("?") ? "&" : "?"}_=${Date.now()}`;
   return fetch(u, fetchOpts({ cache: bust ? "no-store" : "no-cache" }))
     .then(r => {
-      if (r.status === 401) {
+      // Deny-.htaccess liefert 403; media.php ohne Token eher 401
+      if (r.status === 401 || r.status === 403) {
         window.__websdrNeedLogin = true;
+        window.__websdrAuthEnabled = true;
         return null;
       }
       return r.ok ? r.json() : null;
@@ -196,7 +199,7 @@ function fetchJson(url, { bust = false } = {}) {
 }
 
 async function authStatus() {
-  if (!accessProtected()) return { ok: true, enabled: false, authed: true };
+  if (isLocalPlayer()) return { ok: true, enabled: false, authed: true };
   try {
     const body = _playerAuthToken ? JSON.stringify({ token: _playerAuthToken }) : undefined;
     const r = await fetch(
@@ -209,8 +212,16 @@ async function authStatus() {
       })
     );
     const j = await r.json();
+    if (j && j.enabled) {
+      window.__websdrAuthEnabled = true;
+      if (window.WEBSDR_BRANDING) window.WEBSDR_BRANDING.access_password_enabled = true;
+    }
+    if (!accessProtected() && !(j && j.enabled)) {
+      return { ok: true, enabled: false, authed: true };
+    }
     return j && j.ok ? j : { ok: false, enabled: true, authed: false };
   } catch (_) {
+    if (!accessProtected()) return { ok: true, enabled: false, authed: true };
     return { ok: false, enabled: true, authed: false };
   }
 }
@@ -288,8 +299,10 @@ function showLoginOverlay() {
 }
 
 async function ensurePlayerAccess() {
-  if (!accessProtected()) return true;
+  if (isLocalPlayer()) return true;
+  // Immer login.php fragen – auch wenn branding.json das Flag noch nicht hat
   const st = await authStatus();
+  if (!st.enabled) return true;
   if (st.authed) {
     ensureLogoutButton();
     return true;

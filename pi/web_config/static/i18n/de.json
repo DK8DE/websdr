@@ -110,6 +110,7 @@
   "update.up_to_date": "Aktuell",
   "update.check_btn": "Erneut prüfen",
   "update.notes_h": "Release-Hinweise",
+  "update.changelog": "Changelog",
   "update.asset_h": "Paket",
   "flash.update_checked": "Update-Prüfung abgeschlossen.",
   "flash.update_ok": "Update eingespielt ({ver}). Dienste wurden neu gestartet.",

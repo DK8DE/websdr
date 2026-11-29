@@ -110,6 +110,7 @@
   "update.up_to_date": "Up to date",
   "update.check_btn": "Check again",
   "update.notes_h": "Release notes",
+  "update.changelog": "Changelog",
   "update.asset_h": "Package",
   "flash.update_checked": "Update check finished.",
   "flash.update_ok": "Update applied ({ver}). Services were restarted.",
