@@ -209,7 +209,7 @@ Danach Dienste laufen lassen; Status und Player über die UI prüfen.
 
 ### Hauptmenü
 
-Status · SDR · Relais · Speicher · Webplayer · Display · Dienste · Netzwerk · Uhrzeit · Sicherung · Update · Player · Protokolle · Konto
+Status · SDR · Relais · Speicher · Webplayer · Display · Dienste · Netzwerk · Uhrzeit · Sicherung · Player · Protokolle · Update · Konto
 
 **Player** öffnet den Abspieler in einem neuen Tab.
 

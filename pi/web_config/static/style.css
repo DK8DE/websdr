@@ -280,17 +280,28 @@ nav {
   padding-top: 0.35rem;
 }
 nav a {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
   color: var(--ink);
   font-weight: 600;
   font-size: 0.9rem;
   padding: 0.3rem 0.55rem;
   border-radius: 6px;
 }
+nav a .nav-ico {
+  width: 0.95rem;
+  height: 0.95rem;
+  flex: none;
+  opacity: 0.85;
+}
 nav a:hover, nav a.active {
   background: var(--nav-hover);
   color: var(--ok);
   text-decoration: none;
 }
+nav a:hover .nav-ico,
+nav a.active .nav-ico { opacity: 1; }
 
 /* Runder Menü-Button (Handy): drei Striche → X */
 .nav-toggle {
@@ -1006,6 +1017,10 @@ html[data-theme="dark"] .level-wrap { background: #2a3848; }
     font-size: 0.95rem;
     padding: 0.55rem 0.65rem;
     border-radius: 8px;
+  }
+  header.app nav a .nav-ico {
+    width: 1.05rem;
+    height: 1.05rem;
   }
   .live-row { grid-template-columns: 1fr; }
   .live-controls { justify-content: flex-start; }

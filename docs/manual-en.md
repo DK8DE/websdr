@@ -209,7 +209,7 @@ Then keep services running; check Status and the player.
 
 ### Main menu
 
-Status · SDR · Relays · Storage · Web player · Display · Services · Network · Time · Backup · Update · Player · Logs · Account
+Status · SDR · Relays · Storage · Web player · Display · Services · Network · Time · Backup · Player · Logs · Update · Account
 
 **Player** opens the player in a new tab.
 

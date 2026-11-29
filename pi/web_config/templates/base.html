@@ -53,21 +53,38 @@
           </div>
         </form>
       </dialog>
+      {# Lucide-ähnliche Outline-Icons (wie Theme/Power), Sprite einmalig #}
+      <svg xmlns="http://www.w3.org/2000/svg" width="0" height="0" style="position:absolute;overflow:hidden" aria-hidden="true">
+        <symbol id="nav-i-status" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="9" rx="1"/><rect x="14" y="3" width="7" height="5" rx="1"/><rect x="14" y="12" width="7" height="9" rx="1"/><rect x="3" y="16" width="7" height="5" rx="1"/></symbol>
+        <symbol id="nav-i-sdr" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4.9 19.1C1 15.2 1 8.8 4.9 4.9"/><path d="M7.8 16.2c-2.3-2.3-2.3-6.1 0-8.5"/><circle cx="12" cy="12" r="2"/><path d="M16.2 7.8c2.3 2.3 2.3 6.1 0 8.5"/><path d="M19.1 4.9C23 8.8 23 15.1 19.1 19"/></symbol>
+        <symbol id="nav-i-relays" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><path d="M8.6 13.5l6.8 4"/><path d="M15.4 6.5l-6.8 4"/></symbol>
+        <symbol id="nav-i-storage" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="22" y1="12" x2="2" y2="12"/><path d="M5.45 5.11L2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/><line x1="6" y1="16" x2="6.01" y2="16"/><line x1="10" y1="16" x2="10.01" y2="16"/></symbol>
+        <symbol id="nav-i-webplayer" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></symbol>
+        <symbol id="nav-i-display" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></symbol>
+        <symbol id="nav-i-services" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="2" width="20" height="8" rx="2"/><rect x="2" y="14" width="20" height="8" rx="2"/><line x1="6" y1="6" x2="6.01" y2="6"/><line x1="6" y1="18" x2="6.01" y2="18"/></symbol>
+        <symbol id="nav-i-network" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.55a11 11 0 0 1 14.08 0"/><path d="M1.42 9a16 16 0 0 1 21.16 0"/><path d="M8.53 16.11a6 6 0 0 1 6.95 0"/><circle cx="12" cy="20" r="1"/></symbol>
+        <symbol id="nav-i-time" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></symbol>
+        <symbol id="nav-i-backup" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 8v13H3V8"/><path d="M1 3h22v5H1z"/><path d="M10 12h4"/></symbol>
+        <symbol id="nav-i-player" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><polygon points="10 8 16 12 10 16 10 8" fill="currentColor" stroke="none"/></symbol>
+        <symbol id="nav-i-logs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/><line x1="10" y1="9" x2="8" y2="9"/></symbol>
+        <symbol id="nav-i-update" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></symbol>
+        <symbol id="nav-i-account" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></symbol>
+      </svg>
       <nav id="app-nav">
-        <a href="{{ url_for('dashboard') }}" class="{% if request.endpoint == 'dashboard' %}active{% endif %}">{{ _('nav.status') }}</a>
-        <a href="{{ url_for('sdr_settings') }}" class="{% if request.endpoint == 'sdr_settings' %}active{% endif %}">{{ _('nav.sdr') }}</a>
-        <a href="{{ url_for('relays') }}" class="{% if request.endpoint in ('relays','relay_edit','relay_new') %}active{% endif %}">{{ _('nav.relays') }}</a>
-        <a href="{{ url_for('ftp_settings') }}" class="{% if request.endpoint == 'ftp_settings' %}active{% endif %}">{{ _('nav.storage') }}</a>
-        <a href="{{ url_for('webplayer_settings') }}" class="{% if request.endpoint == 'webplayer_settings' %}active{% endif %}">{{ _('nav.webplayer') }}</a>
-        <a href="{{ url_for('display_settings') }}" class="{% if request.endpoint == 'display_settings' %}active{% endif %}">{{ _('nav.display') }}</a>
-        <a href="{{ url_for('services_page') }}" class="{% if request.endpoint == 'services_page' %}active{% endif %}">{{ _('nav.services') }}</a>
-        <a href="{{ url_for('network_page') }}" class="{% if request.endpoint == 'network_page' %}active{% endif %}">{{ _('nav.network') }}</a>
-        <a href="{{ url_for('time_page') }}" class="{% if request.endpoint == 'time_page' %}active{% endif %}">{{ _('nav.time') }}</a>
-        <a href="{{ url_for('backup_page') }}" class="{% if request.endpoint == 'backup_page' %}active{% endif %}">{{ _('nav.backup') }}</a>
-        <a href="{{ url_for('update_page') }}" class="{% if request.endpoint == 'update_page' %}active{% endif %}">{{ _('nav.update') }}</a>
-        <a href="{{ url_for('player.index') }}" target="_blank" rel="noopener">{{ _('nav.player') }}</a>
-        <a href="{{ url_for('logs_view') }}" class="{% if request.endpoint == 'logs_view' %}active{% endif %}">{{ _('nav.logs') }}</a>
-        <a href="{{ url_for('account') }}" class="{% if request.endpoint == 'account' %}active{% endif %}">{{ _('nav.account') }}</a>
+        <a href="{{ url_for('dashboard') }}" class="{% if request.endpoint == 'dashboard' %}active{% endif %}"><svg class="nav-ico" aria-hidden="true"><use href="#nav-i-status"/></svg>{{ _('nav.status') }}</a>
+        <a href="{{ url_for('sdr_settings') }}" class="{% if request.endpoint == 'sdr_settings' %}active{% endif %}"><svg class="nav-ico" aria-hidden="true"><use href="#nav-i-sdr"/></svg>{{ _('nav.sdr') }}</a>
+        <a href="{{ url_for('relays') }}" class="{% if request.endpoint in ('relays','relay_edit','relay_new') %}active{% endif %}"><svg class="nav-ico" aria-hidden="true"><use href="#nav-i-relays"/></svg>{{ _('nav.relays') }}</a>
+        <a href="{{ url_for('ftp_settings') }}" class="{% if request.endpoint == 'ftp_settings' %}active{% endif %}"><svg class="nav-ico" aria-hidden="true"><use href="#nav-i-storage"/></svg>{{ _('nav.storage') }}</a>
+        <a href="{{ url_for('webplayer_settings') }}" class="{% if request.endpoint == 'webplayer_settings' %}active{% endif %}"><svg class="nav-ico" aria-hidden="true"><use href="#nav-i-webplayer"/></svg>{{ _('nav.webplayer') }}</a>
+        <a href="{{ url_for('display_settings') }}" class="{% if request.endpoint == 'display_settings' %}active{% endif %}"><svg class="nav-ico" aria-hidden="true"><use href="#nav-i-display"/></svg>{{ _('nav.display') }}</a>
+        <a href="{{ url_for('services_page') }}" class="{% if request.endpoint == 'services_page' %}active{% endif %}"><svg class="nav-ico" aria-hidden="true"><use href="#nav-i-services"/></svg>{{ _('nav.services') }}</a>
+        <a href="{{ url_for('network_page') }}" class="{% if request.endpoint == 'network_page' %}active{% endif %}"><svg class="nav-ico" aria-hidden="true"><use href="#nav-i-network"/></svg>{{ _('nav.network') }}</a>
+        <a href="{{ url_for('time_page') }}" class="{% if request.endpoint == 'time_page' %}active{% endif %}"><svg class="nav-ico" aria-hidden="true"><use href="#nav-i-time"/></svg>{{ _('nav.time') }}</a>
+        <a href="{{ url_for('backup_page') }}" class="{% if request.endpoint == 'backup_page' %}active{% endif %}"><svg class="nav-ico" aria-hidden="true"><use href="#nav-i-backup"/></svg>{{ _('nav.backup') }}</a>
+        <a href="{{ url_for('player.index') }}" target="_blank" rel="noopener"><svg class="nav-ico" aria-hidden="true"><use href="#nav-i-player"/></svg>{{ _('nav.player') }}</a>
+        <a href="{{ url_for('logs_view') }}" class="{% if request.endpoint == 'logs_view' %}active{% endif %}"><svg class="nav-ico" aria-hidden="true"><use href="#nav-i-logs"/></svg>{{ _('nav.logs') }}</a>
+        <a href="{{ url_for('update_page') }}" class="{% if request.endpoint == 'update_page' %}active{% endif %}"><svg class="nav-ico" aria-hidden="true"><use href="#nav-i-update"/></svg>{{ _('nav.update') }}</a>
+        <a href="{{ url_for('account') }}" class="{% if request.endpoint == 'account' %}active{% endif %}"><svg class="nav-ico" aria-hidden="true"><use href="#nav-i-account"/></svg>{{ _('nav.account') }}</a>
       </nav>
     </header>
     {% else %}
