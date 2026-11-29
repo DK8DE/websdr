@@ -372,6 +372,71 @@ def connections(cfg) -> dict[str, Any]:
     return _CONN_CACHE.get(key, lambda: _connections(cfg, loc))
 
 
+def probe_local_panel(cfg=None, timeout: float = 0.6) -> dict[str, Any]:
+    """Kurzstatus von local_panel (8091): Display/Audio ohne Flask-Abhängigkeit."""
+    import urllib.request
+
+    from touchdisplay.display_config import get_local_audio_cfg, get_touchdisplay_cfg, panel_wanted
+
+    raw = getattr(cfg, "raw", None) if cfg is not None else {}
+    if not isinstance(raw, dict):
+        raw = {}
+    la_cfg = get_local_audio_cfg(raw)
+    td_cfg = get_touchdisplay_cfg(raw)
+    out: dict[str, Any] = {
+        "reachable": False,
+        "service_wanted": panel_wanted(raw),
+        "display_ok": False,
+        "display_standby": False,
+        "audio_ok": False,
+        "audio_enabled": bool(la_cfg.get("enabled")),
+        "display_enabled": bool(td_cfg.get("enabled")),
+        "state_key": "off",  # active | standby | off | disabled
+        "error": "",
+    }
+    if not out["service_wanted"]:
+        out["state_key"] = "disabled"
+        return out
+    try:
+        req = urllib.request.Request(
+            "http://127.0.0.1:8091/status",
+            headers={"Accept": "application/json"},
+            method="GET",
+        )
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            data = json.loads(resp.read().decode("utf-8", errors="replace"))
+    except Exception as e:
+        out["error"] = str(e)
+        out["state_key"] = "off"
+        return out
+    if not isinstance(data, dict):
+        out["state_key"] = "off"
+        return out
+    out["reachable"] = True
+    la = data.get("local_audio") if isinstance(data.get("local_audio"), dict) else {}
+    td = data.get("touchdisplay") if isinstance(data.get("touchdisplay"), dict) else {}
+    la_rt = la.get("runtime") if isinstance(la.get("runtime"), dict) else {}
+    td_rt = td.get("runtime") if isinstance(td.get("runtime"), dict) else {}
+    out["audio_enabled"] = bool(la.get("enabled", out["audio_enabled"]))
+    out["display_enabled"] = bool(td.get("enabled", out["display_enabled"]))
+    out["service_wanted"] = bool(data.get("wanted", out["service_wanted"]))
+    out["audio_ok"] = bool(la_rt.get("device_ok"))
+    out["display_ok"] = bool(td_rt.get("ok"))
+    out["display_standby"] = bool(td_rt.get("standby"))
+    err = data.get("error") or la_rt.get("error") or td_rt.get("error") or ""
+    out["error"] = str(err) if err else ""
+    if out["display_ok"] and out["display_standby"]:
+        out["state_key"] = "standby"
+    elif out["display_ok"]:
+        out["state_key"] = "active"
+    elif out["reachable"] and out["audio_enabled"] and not out["display_enabled"]:
+        # Nur Audio ohne Touchdisplay
+        out["state_key"] = "active" if out["audio_ok"] else "off"
+    else:
+        out["state_key"] = "off"
+    return out
+
+
 def _connections(cfg, loc: str = "de") -> dict[str, Any]:
     storage = get_storage(cfg.raw)
     player = get_player_cfg(cfg.raw)
@@ -503,6 +568,35 @@ def _connections(cfg, loc: str = "de") -> dict[str, Any]:
         ntp_detail = f"{ntp_servers or '—'} · {sync_lab}"
         ntp_ok = ntp_sync
 
+    panel = probe_local_panel(cfg)
+    disp_svc = _svc("display")
+    if not panel.get("service_wanted"):
+        display_conn = _conn(False, True, i18n_t("conn.display_off", loc))
+        audio_conn = _conn(False, True, i18n_t("conn.audio_off", loc))
+    else:
+        if panel.get("display_enabled"):
+            if panel.get("display_ok") and panel.get("display_standby"):
+                d_detail = i18n_t("display.state_standby", loc)
+                d_ok = True
+            elif panel.get("display_ok"):
+                d_detail = i18n_t("display.state_active", loc)
+                d_ok = True
+            else:
+                d_detail = panel.get("error") or i18n_t("display.state_off", loc)
+                d_ok = False
+            display_conn = _conn(True, d_ok and disp_svc.get("active"), d_detail)
+        else:
+            display_conn = _conn(False, True, i18n_t("conn.display_off", loc))
+        if panel.get("audio_enabled"):
+            a_detail = (
+                i18n_t("conn.audio_ok", loc)
+                if panel.get("audio_ok")
+                else (panel.get("error") or i18n_t("conn.audio_bad", loc))
+            )
+            audio_conn = _conn(True, bool(panel.get("audio_ok")) and disp_svc.get("active"), a_detail)
+        else:
+            audio_conn = _conn(False, True, i18n_t("conn.audio_off", loc))
+
     return {
         "sdr": _conn(True, sdr_ok and rx_active, sdr_label, disabled_ok=False),
         "usb": _conn(
@@ -522,10 +616,13 @@ def _connections(cfg, loc: str = "de") -> dict[str, Any]:
             if player.get("enabled")
             else {"state": "disabled", "ok": True, "detail": "deaktiviert"}
         ),
+        "display": display_conn,
+        "local_audio": audio_conn,
         "services": {
             "multi-rx": _svc("multi-rx"),
             "upload": _svc("upload"),
             "web": _svc("web"),
+            "display": disp_svc,
         },
     }
 
@@ -678,17 +775,19 @@ def build_dashboard(cfg, *, heavy: bool = True) -> dict[str, Any]:
     # Teure Teile parallel – cold start sonst Summe aus systemctl/NTP/SD-Scan
     from concurrent.futures import ThreadPoolExecutor
 
-    with ThreadPoolExecutor(max_workers=5) as pool:
+    with ThreadPoolExecutor(max_workers=6) as pool:
         f_store = pool.submit(storage_snapshot, cfg)
         f_conn = pool.submit(connections, cfg)
         f_stats = pool.submit(recording_stats, cfg, heavy=heavy)
         f_svcs = pool.submit(all_statuses)
         f_sys = pool.submit(system_info)
+        f_panel = pool.submit(probe_local_panel, cfg)
         store = f_store.result()
         conn = f_conn.result()
         stats = f_stats.result()
         svcs = f_svcs.result()
         system = f_sys.result()
+        panel = f_panel.result()
 
     multi = next((s for s in svcs if s["key"] == "multi-rx"), {})
 
@@ -706,6 +805,49 @@ def build_dashboard(cfg, *, heavy: bool = True) -> dict[str, Any]:
         relay_parts.append(i18n_t("dash.outputs", loc, n=active_outputs))
     if not relay_parts:
         relay_parts.append(i18n_t("common.none", loc))
+
+    sk = str(panel.get("state_key") or "off")
+    if sk == "standby":
+        display_label = i18n_t("display.state_standby", loc)
+    elif sk == "active":
+        display_label = i18n_t("display.state_active", loc)
+    elif sk == "disabled":
+        display_label = i18n_t("common.off", loc)
+    else:
+        display_label = i18n_t("display.state_off", loc)
+
+    # Frischen Panel-Status in Verbindungen spiegeln (Cache von connections sonst bis 20 s alt)
+    try:
+        disp_svc = (conn.get("services") or {}).get("display") or {}
+        if not panel.get("service_wanted"):
+            conn["display"] = {"state": "disabled", "ok": True, "detail": i18n_t("conn.display_off", loc)}
+            conn["local_audio"] = {"state": "disabled", "ok": True, "detail": i18n_t("conn.audio_off", loc)}
+        else:
+            if panel.get("display_enabled"):
+                if panel.get("display_ok") and panel.get("display_standby"):
+                    d_detail, d_ok = i18n_t("display.state_standby", loc), True
+                elif panel.get("display_ok"):
+                    d_detail, d_ok = i18n_t("display.state_active", loc), True
+                else:
+                    d_detail, d_ok = (panel.get("error") or i18n_t("display.state_off", loc)), False
+                conn["display"] = {
+                    "state": "ok" if d_ok and disp_svc.get("active") else "error",
+                    "ok": bool(d_ok and disp_svc.get("active")),
+                    "detail": d_detail,
+                }
+            else:
+                conn["display"] = {"state": "disabled", "ok": True, "detail": i18n_t("conn.display_off", loc)}
+            if panel.get("audio_enabled"):
+                a_ok = bool(panel.get("audio_ok")) and bool(disp_svc.get("active"))
+                conn["local_audio"] = {
+                    "state": "ok" if a_ok else "error",
+                    "ok": a_ok,
+                    "detail": i18n_t("conn.audio_ok", loc) if panel.get("audio_ok") else (panel.get("error") or i18n_t("conn.audio_bad", loc)),
+                }
+            else:
+                conn["local_audio"] = {"state": "disabled", "ok": True, "detail": i18n_t("conn.audio_off", loc)}
+    except Exception:
+        pass
 
     return {
         "ts": time.time(),
@@ -730,4 +872,11 @@ def build_dashboard(cfg, *, heavy: bool = True) -> dict[str, Any]:
         "connections": conn,
         "stats": stats,
         "services": svcs,
+        "display": {
+            "state_key": sk,
+            "label": display_label,
+            "standby": bool(panel.get("display_standby")),
+            "ok": bool(panel.get("display_ok")),
+            "audio_ok": bool(panel.get("audio_ok")),
+        },
     }

@@ -1,0 +1,701 @@
+# WebSDR – Bedienungsanleitung
+
+Für Einsteiger: vom ersten Start bis zur täglichen Nutzung. Jede Seite der Config-Oberfläche, jedes Häkchen und jedes Eingabefeld wird erklärt.
+
+Copyright © DK8DE und Mitwirkende · Apache License 2.0
+
+---
+
+## Inhaltsverzeichnis
+
+1. [Was ist WebSDR?](#1-was-ist-websdr)
+2. [Einrichtung (Installation)](#2-einrichtung-installation)
+3. [Erste Anmeldung und Oberfläche](#3-erste-anmeldung-und-oberfläche)
+4. [Empfohlene Reihenfolge beim ersten Mal](#4-empfohlene-reihenfolge-beim-ersten-mal)
+5. [Status](#5-status)
+6. [SDR](#6-sdr)
+7. [Relais](#7-relais)
+8. [Speicher](#8-speicher)
+9. [Webplayer](#9-webplayer)
+10. [Display](#10-display) (inkl. [Hardware / Kauf-Links](#empfohlenes-display-hardware))
+11. [Dienste](#11-dienste)
+12. [Netzwerk](#12-netzwerk)
+13. [Uhrzeit](#13-uhrzeit)
+14. [Sicherung](#14-sicherung)
+15. [Update](#15-update)
+16. [Protokolle](#16-protokolle)
+17. [Konto](#17-konto)
+18. [Öffentlicher Player](#18-öffentlicher-player)
+19. [Touchdisplay bedienen](#19-touchdisplay-bedienen)
+20. [Tipps & Störungen](#20-tipps--störungen)
+
+---
+
+## 1. Was ist WebSDR?
+
+WebSDR ist eine Software für den Raspberry Pi (oder einen Linux-PC), die Amateurfunk-Relais über SDR-Sticks empfängt.
+
+Sie kann:
+
+- **aufzeichnen** (MP3), wenn jemand spricht (Rauschsperre / Squelch)
+- **live mithören** im Browser oder am lokalen USB-Lautsprecher / Touchdisplay
+- Aufnahmen auf **USB-Stick**, **NAS** und/oder **FTP-Server** legen
+- einen **Player** im Web anbieten
+
+### Wichtig für Einsteiger: Mithören ohne Speicherziel
+
+Du brauchst **kein** USB, NAS oder FTP, um live mitzuhören.
+
+- Ohne Speicherziel läuft der Empfang im **Nur-Live-Modus**: Web und Display können mithören, es werden aber **keine Aufnahmen** gespeichert.
+- Sobald du mindestens ein Speicherziel aktivierst, werden Aufnahmen wieder abgelegt und weitergereicht.
+
+Das steht auch unter **Speicher** als Hinweis, wenn gerade kein Ziel aktiv ist.
+
+### Warum mehrere SDR-Sticks?
+
+Ein einzelner RTL-SDR deckt nur einen begrenzten Frequenzbereich um seine Centerfrequenz ab (abhängig von der Abtastrate).
+
+Beispiele:
+
+| Situation | Lösung |
+|---|---|
+| 2‑m- und 70‑cm-Relais **gleichzeitig** aufnehmen | Zwei Sticks: einer auf ~145 MHz, einer auf ~430 MHz |
+| Viele Kanäle weit auseinander | Mehrere Empfänger, Relais dem passenden Stick zuweisen |
+| Zwei gleiche RTL-Sticks | Geht – Zuordnung über Treiber und Geräteindex |
+
+Unter **SDR** legst du Empfänger an, unter **Relais** wählst du pro Kanal den Empfänger.
+
+---
+
+## 2. Einrichtung (Installation)
+
+Dieser Abschnitt entspricht der Installationsanleitung in der `README.md`.
+
+Läuft **im Prinzip auf jedem Linux-PC mit Debian/Ubuntu** (apt), nicht nur auf dem Raspberry Pi. Empfohlen und getestet: **Raspberry Pi ab Modell 3B** mit Raspberry Pi OS.
+
+### Voraussetzungen (Raspberry Pi)
+
+| | |
+|---|---|
+| Hardware | Raspberry Pi **3B oder neuer** (4 / 5 geeignet), microSD (mind. 8 GB, besser 16 GB+), Netzteil, SDR-Stick (z. B. RTL-SDR) |
+| Betriebssystem | **Raspberry Pi OS (Legacy) Lite** (64-bit oder 32-bit), ohne Desktop |
+| Netzwerk | LAN und/oder WLAN, damit der Pi erreichbar ist |
+| PC zum Einrichten | Windows/macOS/Linux zum Schreiben der SD-Karte |
+
+Auf einem normalen Debian-/Ubuntu-PC entfallen die Schritte mit Image und Rufus – dort reicht ein aktuelles System mit `apt`, dann ab Abschnitt [Software installieren](#24-software-installieren).
+
+### 2.1 Betriebssystem herunterladen
+
+1. Öffne die offizielle Download-Seite:  
+   [https://www.raspberrypi.com/software/operating-systems/](https://www.raspberrypi.com/software/operating-systems/)
+2. Wähle **Raspberry Pi OS (Legacy) Lite** (ohne Desktop – schlank und stabil für Dauerbetrieb).
+3. Lade das Image herunter (`.img.xz` / `.zip`).
+
+### 2.2 Image auf die microSD schreiben
+
+1. Lade **Rufus** (Windows): [https://rufus.ie/de/](https://rufus.ie/de/)  
+   (Alternativen: Raspberry Pi Imager, balenaEtcher.)
+2. Stecke die microSD in den PC.
+3. Starte Rufus:
+   - **Gerät:** deine microSD wählen
+   - **Boot-Auswahl / Image:** die heruntergeladene Raspberry-Pi-OS-Datei auswählen
+4. Start → Image schreiben (alle Daten auf der Karte gehen verloren).
+5. Karte auswerfen und in den Raspberry Pi stecken.
+
+### 2.3 Raspberry Pi einrichten (Netzwerk & Zugang)
+
+1. Pi einschalten (Netzteil + ggf. Ethernet).
+2. Beim **ersten Start** ggf. Benutzer anlegen (wie vom Image vorgegeben).
+3. Mit Monitor/Tastatur **oder** per SSH auf den Pi gehen.
+4. Netzwerk einrichten mit:
+
+```bash
+sudo raspi-config
+```
+
+Unter **System Options** bzw. **Network Options**:
+
+- **LAN (Ethernet):** oft reicht Stecken des Kabels; ggf. Hostname setzen.
+- **WLAN:** SSID und Passwort eintragen.
+
+IP-Adresse merken bzw. anzeigen:
+
+```bash
+hostname -I
+```
+
+Beispiel: `192.168.0.41` – diese Adresse brauchst du später im Browser.
+
+Optional: feste IP im Router (DHCP-Reservierung) oder in `raspi-config` / NetworkManager setzen, damit die Adresse stabil bleibt.
+
+### 2.4 Software installieren
+
+Auf dem Pi (SSH oder Terminal), **aktuelle Release-Version** laden, entpacken und Installer starten:
+
+```bash
+# Neueste Versionsnummer von GitHub holen
+VER=$(curl -sL https://api.github.com/repos/DK8DE/websdr/releases/latest | grep -o '"tag_name": *"v[^"]*"' | head -1 | sed 's/.*"v//;s/"//')
+echo "Installiere WebSDR ${VER} …"
+
+# Paket herunterladen
+wget "https://github.com/DK8DE/websdr/releases/latest/download/websdr-${VER}.tar.gz"
+
+# Entpacken
+tar xzf "websdr-${VER}.tar.gz"
+cd "websdr-${VER}"
+
+# Installer ausführbar machen und starten
+chmod +x install/install.sh
+sudo ./install/install.sh
+```
+
+Manuell (Version auf der [Releases-Seite](https://github.com/DK8DE/websdr/releases) nachschauen):
+
+```bash
+wget https://github.com/DK8DE/websdr/releases/latest/download/websdr-1.2.10.tar.gz
+tar xzf websdr-1.2.10.tar.gz
+cd websdr-1.2.10
+chmod +x install/install.sh
+sudo ./install/install.sh
+```
+
+Der Installer richtet u. a. ein:
+
+- apt-Pakete (Python, RTL-SDR, HackRF/SoapySDR, …)
+- udev-Regeln und RTL-Kernel-Blacklist
+- Benutzergruppen, Mount-Punkte, journald-Limit
+- Python-venv unter `~/websdr/`
+- systemd-Dienste und sudoers
+- bei Bedarf `ftp.json` / `nas.json` aus den Beispielen
+
+Am Ende erscheint die URL der Config-UI, z. B. `http://192.168.0.41:8088/`.
+
+### 2.5 Webseite aufrufen und einrichten
+
+1. Im Browser öffnen: **`http://<IP-des-Pi>:8088/`**  
+   (HTTP, nicht HTTPS.)
+2. Login zunächst: **Admin** / **Admin** – **Passwort sofort ändern** (Konto).
+3. Nacheinander konfigurieren (Details in den folgenden Kapiteln):
+
+| Tab | Was tun |
+|-----|---------|
+| **SDR** | Angeschlossene Empfänger wählen, Gain usw. setzen, speichern |
+| **Speicher** | USB und/oder NAS/FTP – oder bewusst ohne Ziel nur Live mithören |
+| **Relais** | Relais/Kanäle anlegen |
+| **Konto** | Rufzeichen, Passwort, ggf. Sprache |
+
+Danach Dienste laufen lassen; Status und Player über die UI prüfen.
+
+---
+
+## 3. Erste Anmeldung und Oberfläche
+
+### Login
+
+| Element | Wirkung |
+|---|---|
+| Benutzername / Passwort | Standard nach Installation: **Admin** / **Admin** |
+| Anmelden | Öffnet die Config-UI |
+
+### Kopfzeile (eingeloggt)
+
+| Element | Wirkung |
+|---|---|
+| Logo / Marke | Zurück zur Status-Seite |
+| **DE \| EN** | Sprache der Oberfläche |
+| Sonnen-/Mond-Symbol | Design: Auto → Hell → Dunkel |
+| Power-Taste | Dialog: Abbrechen / Neustart / Ausschalten des Raspberry Pi |
+| Menü-Button (Handy) | Öffnet/schließt das Hauptmenü |
+
+### Hauptmenü
+
+Status · SDR · Relais · Speicher · Webplayer · Display · Dienste · Netzwerk · Uhrzeit · Sicherung · Update · Player · Protokolle · Konto
+
+**Player** öffnet den Abspieler in einem neuen Tab.
+
+Gelber Banner „Neustart nötig“: Empfang noch mit alten Werten – Button startet den Empfangsdienst neu.
+
+---
+
+## 4. Empfohlene Reihenfolge beim ersten Mal
+
+1. **Konto** – Passwort ändern, Rufzeichen setzen  
+2. **Uhrzeit** – Zeitzone + NTP (für korrekte Dateinamen)  
+3. **SDR** – Stick(s) hinzufügen und aktivieren  
+4. **Relais** – Kanäle anlegen, Empfänger zuweisen  
+5. **Speicher** – Ziel(e) oder bewusst nur Live  
+6. **Dienste** – Empfang starten, Autostart prüfen  
+7. **Status** – Live-Mithören testen  
+8. optional Display, Webplayer, Netzwerk, Sicherung  
+
+---
+
+## 5. Status
+
+Die Seite aktualisiert sich von selbst (ohne Reload).
+
+### Betrieb (Kacheln)
+
+| Anzeige | Bedeutung |
+|---|---|
+| Multi-RX / Empfang | Zustand des Empfangsdienstes (`active` = läuft) |
+| Aktive Relais | Anzahl Ein-/Ausgänge |
+| Aufnahmen gesamt / heute | Anzahl MP3s |
+| SD frei | Freier / gesamter Platz auf der System-SD |
+| USB / NAS frei | Nur sichtbar, wenn das Ziel aktiv ist |
+| SD-Wache | OK, Warnung oder Speicherstopp |
+| Display | **Aktiv**, **Standby** oder aus |
+| Center / Abtastrate | Aktuelle Empfangsparameter |
+
+### Live-Mithören
+
+Pro Relais eine Zeile:
+
+| Element | Wirkung |
+|---|---|
+| Name / Frequenz / ID | Welcher Kanal |
+| Badge OPEN/CLOSE | Träger gerade da? (Live ohne Hang) |
+| Pegelbalken | Signalstärke relativ zur Schwelle |
+| Haken **Rauschsperre** | **An:** nur hörbar bei offenem Träger (sofort stumm, wenn Träger weg). **Aus:** auch Rauschen durchgehend |
+| Button **Mithören** / **Stopp** | Stream im Browser starten/stoppen |
+
+Live funktioniert auch **ohne** USB/NAS/FTP.
+
+### Raspberry Pi
+
+| Anzeige | Bedeutung |
+|---|---|
+| Last 1/5/15 min | CPU-Last (Balken) |
+| CPU-Temperatur | °C |
+| RAM | Frei / gesamt und Belegung |
+| Laufzeit | Seit Boot |
+| Netzteil | OK / nicht OK (Unterspannung) |
+| Zeitsync | Badge OK oder „nein“ – Link zu Uhrzeit |
+| IP / OS / Software | Identifikation |
+
+### Speicher & Warteschlange
+
+Schwellen der SD-Wache, freier Platz USB/NAS, letzte Aufnahme, Tabelle offener Upload-Jobs (USB/NAS/FTP).
+
+### Verbindungen
+
+| Zeile | Bedeutung |
+|---|---|
+| SDR, USB, NAS, FTP, Zeitserver, Player | Ziel/Funktion: OK / aus / Fehler + Detail |
+| Display | Touchdisplay angebunden? Aktiv/Standby/Fehler |
+| Lokal-Audio | USB-Soundkarte bereit? |
+| Dienst Empfang / Upload / Web / Display | systemd: läuft? Autostart an/aus? |
+
+---
+
+## 6. SDR
+
+Hier verwaltest du die Empfänger-Hardware.
+
+### Warum mehrere Empfänger?
+
+Siehe [Abschnitt 1](#1-was-ist-websdr): z. B. **2 m und 70 cm gleichzeitig**. Jeder Stick hat eine Centerfrequenz und eine Bandbreite; Relais weit außerhalb fallen raus. Mit zwei Sticks teilst du die Bänder auf.
+
+### Pro Empfänger
+
+| Element | Wirkung |
+|---|---|
+| Haken **Aktiv** | Empfänger wird benutzt |
+| **Gerät** | Auswahl aus erkannten Sticks (Treiber, Index, Seriennummer) |
+| **Hardware-Offset** (kHz) | Korrektur, wenn das Gerät frequenzmäßig verschoben ist |
+| **PPM** | Feinkorrektur des Quarzfehlers |
+| **Gain** (dB) | Gesamtempfindlichkeit (RTL u. ä.) |
+| **LNA / VGA / Amp** | Gain-Stufen bei HackRF u. ä. |
+| **Abtastrate** (Hz) | IQ-Rate – bestimmt die nutzbare Bandbreite um die Centerfrequenz |
+| **Blocklänge** (ms) | Verarbeitungsblock |
+| **Center-Modus** | **Automatisch** aus den Relais dieses Empfängers, oder **Manuell** |
+| **Center manuell** (MHz) | Nur bei manuellem Modus |
+| **Speichern** | In Config schreiben |
+| **Empfänger löschen** | Entfernen (mit Nachfrage) |
+
+### Empfänger hinzufügen
+
+| Element | Wirkung |
+|---|---|
+| Gerät wählen | Nur noch freie / erkannte Geräte |
+| Hinzufügen | Neuen Empfänger-Block anlegen |
+
+Wenn der Empfang läuft, kann das Hinzufügen gesperrt sein – Empfang kurz stoppen.
+
+### Audio / Aufnahme-Qualität (unten)
+
+| Element | Wirkung |
+|---|---|
+| Audio-Abtastrate | Abtastrate der NF (typisch 16000) |
+| MP3-Bitrate | Qualität/Größe der Aufnahmen |
+| Haken **Rausch-only verwerfen** | Clips ohne echtes Signal nicht speichern |
+| Speichern / Speichern & Empfang neu starten | Config schreiben; zweiter Button wendet sofort an |
+
+---
+
+## 7. Relais
+
+Liste aller Kanäle; **Neu** öffnet die Bearbeitung.
+
+### Relais bearbeiten – Stammdaten
+
+| Element | Wirkung |
+|---|---|
+| **ID** | Technische Kennung (nach dem Anlegen fest) |
+| **Name** | Anzeigename |
+| **Frequenz** (MHz) | Empfangsfrequenz |
+| **Empfänger** | Welcher SDR – leer = erster aktiver. Hier ordnest du z. B. 70‑cm-Kanäle dem 70‑cm-Stick zu |
+| **Modulation** | NFM (Relais typisch), WFM, USB, LSB |
+| **Bandbreite** (kHz) | Kanalfilter; leer = automatisch |
+| **Kommentar** | Freitext |
+| Haken **Aktiv** | Kanal wird empfangen |
+| Haken **Aufzeichnen** | Bei Squelch-Open wird eine MP3 geschrieben (braucht Speicherziel) |
+
+### Eingabe (optional)
+
+| Element | Wirkung |
+|---|---|
+| Haken **Eingabe mit aufzeichnen** | Zweiter virtueller Kanal (Shift) |
+| **Shift** (kHz) | Versatz der Eingabe gegenüber der Relaisfrequenz |
+
+### Rauschsperre (Aufnahme)
+
+| Element | Wirkung |
+|---|---|
+| **Schwellwert** | 0 = automatisch über Idle-Pegel; sonst fester Wert |
+| **Open-Ratio** | Wie weit das Signal vom Idle entfernt sein muss zum Öffnen |
+| **Hang** (s) | Wie lange die Aufnahme nach Signalende noch „offen“ bleibt (Warten auf Fortsetzung) |
+| **Tail** (s) | Zusätzlicher Nachlauf am Ende |
+| **Prebuffer** (s) | Audio kurz vor dem Öffnen mit in die Datei |
+
+**Hinweis:** Hang/Tail gelten für die **Aufnahme**. Live-Mithören (Status/Display) wird beim Trägerende **sofort** stumm – kein Nachlaufen.
+
+### Filter
+
+| Element | Wirkung |
+|---|---|
+| Hochpass / Tiefpass (Hz) | NF-Band begrenzen |
+| Notch (Hz, kommagetrennt) | Störpfeifen unterdrücken |
+
+### Buttons
+
+| Button | Wirkung |
+|---|---|
+| Speichern | Config schreiben |
+| Speichern & Empfang neu starten | Sofort anwenden |
+| Löschen | Relais entfernen |
+| Zurück | Zur Liste |
+
+---
+
+## 8. Speicher
+
+### Speicherziele (Haken oben)
+
+| Haken | Wirkung |
+|---|---|
+| **FTP** | Aufnahmen/Index per FTP/FTPS hochladen |
+| **USB** | Auf USB-Datenträger schreiben |
+| **NAS** | Auf Netzwerkfreigabe (CIFS) schreiben |
+| **NAS ignorieren wenn FTP ok** | NAS-Warteschlange entlasten, wenn FTP funktioniert |
+| **Ziele speichern** | Haken übernehmen |
+
+**Kein Haken gesetzt:** Nur-Live-Modus – Mithören ja, Aufnahmen nein. Gelber Hinweis auf der Seite.
+
+### FTP
+
+| Element | Wirkung |
+|---|---|
+| Host, Port, Benutzer, Passwort | Zugangsdaten |
+| Remote-Verzeichnis | Zielordner auf dem Server |
+| Haken **FTPS** | Verschlüsselung |
+| Haken **TLS prüfen** | Zertifikat strikt prüfen |
+| Haken **Passiv** | Passiveiver FTP-Modus (meist nötig hinter NAT) |
+| Max. Dateien / Tage remote | Aufräumen auf dem Server |
+| Speichern / Testen / Speichern & Testen | Speichern und Verbindung prüfen |
+
+### USB
+
+| Element | Wirkung |
+|---|---|
+| Statuszeile | Gemountet? Dateisystem? Frei? |
+| UUID wählen | Partition des Sticks |
+| Mountpunkt / Unterordner | Wohin geschrieben wird |
+| Aufräumen ab … GB frei | Alte Dateien löschen, wenn Platz knapp |
+| Speichern / Mounten | Einstellungen; Stick einhängen |
+
+### NAS
+
+| Element | Wirkung |
+|---|---|
+| Server, Freigabe, Unterordner | UNC-Pfad |
+| Benutzer, Domäne, Passwort, SMB-Version | Anmeldung |
+| Mountpunkt, Min. frei | Lokal und Aufräumen |
+| Speichern / Mounten / Test | Wie USB |
+
+### SD-Wache
+
+| Element | Wirkung |
+|---|---|
+| Warnung / Stopp / Fortsetzen (GB frei) | Bei wenig SD-Platz warnen, Aufnahmen stoppen, später wieder erlauben |
+| Speichern | Schwellen übernehmen |
+
+### Nach Ausfall: Ziele wieder füllen
+
+Siehe ausführlich [Sicherung](#14-sicherung): Bundle zurückspielen, USB/NAS mounten, Sync USB↔NAS, Index neu, Re-Upload.
+
+---
+
+## 9. Webplayer
+
+| Element | Wirkung |
+|---|---|
+| Haken Player aktiv | Lokaler Player unter `/player/` |
+| Haken Embeds veröffentlichen | Einbettungs-Code erzeugen |
+| Standardsprache / Theme | Für neue Besucher ohne Cookie |
+| Öffentliche HTTPS-Basis-URL | Absolute Links/Embeds (wichtig hinter HTTPS) |
+| Titel / Copyright | Kopfzeile und Fuß |
+| Start-Zoom | Anfangsausschnitt der Zeitleiste |
+| Farben | Darstellung |
+| Speichern | Übernehmen |
+
+---
+
+## 10. Display
+
+Optional: Touchdisplay + USB-Lautsprecher. Ohne Hardware kannst du die Seite ignorieren.
+
+### Empfohlenes Display (Hardware)
+
+WebSDR ist für ein **3,5″ IPS-Touchdisplay** über SPI ausgelegt:
+
+| Bauteil | Chip (zum Vergleichen) |
+|---|---|
+| LCD-Treiber | **ST7796** (oft auch ST7796S) |
+| Touch-Controller | **FT6336U** (kapazitiv, I²C) |
+| Auflösung | **320×480** |
+| Anschluss | SPI + I²C, typisch 14–16-polige Flachband-/Stiftleiste |
+
+**Kauf-Beispiele** (AliExpress; Angebote können entfallen):
+
+- https://de.aliexpress.com/item/1005013301088338.html
+- https://de.aliexpress.com/item/1005012619618051.html
+- https://de.aliexpress.com/item/1005008177865509.html
+
+Sind die Links tot: im Shop nach **SPI IPS 3.5" 320x480 Touchscreen** suchen und in der Artikelbeschreibung **ST7796** sowie **FT6336U** prüfen. Andere Controller (z. B. ILI9488 + XPT2046) passen ohne Software-Anpassung nicht.
+
+**Adapterplatine:** Im Programm-Repository liegt bzw. erscheint eine Adapterplatine, die den **40-poligen GPIO-Anschluss** des Raspberry Pi mit dem Display verbindet (SPI/I²C/Backlight/Touch verdrahtet). Damit entfällt freies Verkabeln am Stiftleisten-Modul.
+
+**Audio:** Bei neueren Raspberry Pis **ohne Klinkenausgang** empfiehlt sich für lokales Mithören eine **USB-Soundkarte** (Lautsprecher/Kopfhörer). Ältere Modelle mit 3,5‑mm-Buchse können die oft direkt nutzen.
+
+**Weitere Displays:** Geplant ist die Unterstützung weiterer Display-Typen. Wenn du ein bestimmtes Modul brauchst (SPI, Touch über I²C oder andere Controller), melde dich – passende Treiber können nachgerüstet werden.
+
+### Live-Status
+
+| Anzeige | Bedeutung |
+|---|---|
+| Dienst | Display-Dienst aktiv? |
+| SPI / I2C | Busse/Hardware erkannt? |
+| Display | Aktiv / Standby / aus |
+| USB-Audio | Soundkarte ok? |
+| Fehler | Letzte Meldung |
+
+### Lokale Audioausgabe
+
+| Element | Wirkung |
+|---|---|
+| Haken **aktivieren** | ALSA-Wiedergabe vom LiveHub |
+| Ausgabegerät | Konkrete Soundkarte oder automatisch |
+| Lautstärke 0–100 | Startlautstärke (Display kann nachregeln) |
+| Standard-Relais | Fallback, wenn nichts gewählt |
+| Latenz | Puffer: niedrig = schneller, sicherer = robuster |
+| Haken **Wiedergabe beim Start** | Autostart der Beobachtung |
+| Testton | Kurzton zum Prüfen der Karte |
+| Live: Relais + Start/Stop/Stumm | Sofort steuern |
+
+**Nach Neustart wiederhergestellt:** Alles, was du am Display (oder über die Live-Steuerung) einstellst, bleibt erhalten – die gewählten Mithör-Stationen, Lautstärke und Mute. Nach einem Neustart von Pi, Display-Dienst oder Empfang greifen dieselben Werte wieder.
+
+### Touchdisplay
+
+| Element | Wirkung |
+|---|---|
+| Haken **aktivieren** | GUI auf dem SPI-Display |
+| Controller / Touch | ST7796 / FT6336U |
+| Breite / Höhe | Auflösung (typisch 480×320) |
+| SPI-Takt | Höher = schnelleres Bild |
+| Rotation | 0 / 90 / 180 / 270° |
+| Helligkeit 0–100 | LED-Pin nur **an/aus** (PWM flackert an diesen Modulen). 0 = aus, sonst an. Wert geht zusätzlich an den Display-Chip; Zwischenstufen nur, wenn das Panel das unterstützt |
+| Design | Farbschema |
+| Rufzeichen | Text neben „WebSDR“ in der Kopfzeile |
+| Startansicht | Relaisliste |
+| Abschaltung nach Sekunden | Idle-Zeit |
+| Haken **Automatisch abschalten** | Standby nach Idle – **muss angehakt sein**, sonst bleibt das Display an |
+| Haken **Aufwecken durch Berührung** | Touch beendet Standby |
+| Haken **LED-Polarität invertieren** | Nur wenn Display trotz Helligkeit dunkel bleibt (Standard ohne Haken: HIGH = an) |
+| Haken **Farben invertieren** | Für manche IPS-Panels |
+| Speichern | Dienst übernimmt die Werte |
+
+---
+
+## 11. Dienste
+
+Tabelle je Dienst (Empfang, Upload, Web, Display):
+
+| Element | Wirkung |
+|---|---|
+| Zustand | active / inactive / … |
+| Autostart an/aus | Nach Boot automatisch? |
+| Start / Stop / Restart | Sofort steuern |
+
+Empfang stoppt Aufnahmen sauber (SIGTERM). Web-Stopp trennt deine Config-Seite.
+
+---
+
+## 12. Netzwerk
+
+| Element | Wirkung |
+|---|---|
+| Hostname speichern | Gerätename im Netz |
+| WLAN suchen / verbinden | SSID + Passwort |
+| Gespeicherte Netze | Autoconnect, vergessen |
+| Netz-Bestätigung | Nach riskanten Änderungen innerhalb ~120 s bestätigen, sonst Rollback |
+
+---
+
+## 13. Uhrzeit
+
+| Element | Wirkung |
+|---|---|
+| Zeitzone speichern | Lokale Darstellung |
+| NTP an/aus + Server | Uhr per Netz synchon halten |
+| Anzeige Sync | Auch auf der Status-Seite als Badge |
+
+Ohne NTP können Aufnahme-Zeitstempel falsch sein.
+
+---
+
+## 14. Sicherung
+
+### Was steckt in einem Bundle?
+
+- komplette Konfiguration inkl. SDR, Relais, Speicher, Display, Lokal-Audio, Player
+- optional FTP-/NAS-Passwörter und Login
+- lokalen Audio-Zustand (Mithör-Stationen, Lautstärke, Mute)  
+**Nicht** enthalten: NetworkManager-Profile, MP3-Dateien selbst (die liegen auf USB/NAS/FTP).
+
+### Typische Bedienelemente
+
+| Element | Wirkung |
+|---|---|
+| Export ohne / mit Secrets | JSON herunterladen |
+| Haken Secrets auf Disk | Ob USB/NAS-Spiegel Passwörter enthält |
+| Jetzt spiegeln | Bundle (+ Branding) auf gemountete Ziele schreiben |
+| Von Disk wiederherstellen | Bundle von USB/NAS zurückspielen |
+| Haken Relais ersetzen | Import überschreibt Relais-Liste komplett |
+| Sync NAS→USB / USB→NAS | Archive zwischen Platten angleichen |
+| Index auf Disk neu | Player-Index neu erzeugen |
+| Re-Upload | Warteschlange erneut anstoßen |
+| Import-Datei hochladen | Bundle von PC einspielen |
+| Factory-Reset | Config zurücksetzen (Aufnahmen bleiben), Phrase `RESET` |
+
+### Recovery nach Ausfall (Schritt für Schritt)
+
+**A) Nur Config weg / Pi neu aufgesetzt**
+
+1. WebSDR neu installieren (Kapitel 2).  
+2. Unter **Sicherung** Bundle importieren (Download oder von USB/NAS).  
+3. Secrets-Haken setzen, wenn Passwörter mit im Bundle waren.  
+4. **Dienste** → Empfang/Upload/Display starten.  
+5. **Status** prüfen.
+
+**B) USB-Stick war weg, ist wieder da**
+
+1. **Speicher → USB**: richtige UUID, Speichern & mounten.  
+2. Status „gemountet“?  
+3. Optional **Sicherung → Sync** von NAS→USB, wenn das NAS die neuere Kopie hat.  
+4. Upload-Dienst läuft? Offene Jobs auf Status prüfen.
+
+**C) NAS war offline**
+
+1. Netz und NAS-Zugangsdaten prüfen, mounten.  
+2. Sync USB→NAS oder Re-Upload, je nachdem wo die Dateien liegen.  
+3. Wenn FTP die „Wahrheit“ ist und NAS nur Spiegel: Haken „NAS ignorieren wenn FTP ok“ beachten.
+
+**D) Alles weg außer FTP-Server**
+
+1. Config-Bundle (hoffentlich zuvor exportiert) importieren.  
+2. FTP-Ziel aktiv, testen.  
+3. Index ggf. neu aufbauen / von Disk-Spiegel.  
+4. Player-URL prüfen.
+
+Regel: **Regelmäßig exportieren oder auf USB/NAS spiegeln**, bevor etwas schiefgeht.
+
+---
+
+## 15. Update
+
+| Element | Wirkung |
+|---|---|
+| Erneut prüfen | GitHub nach neuer Version fragen |
+| Changelog | Was ist neu |
+| Einspielen | Release-`tar.gz` laden und anwenden (Config/Passwörter/Aufnahmen bleiben) |
+
+Hinweis auch auf der Status-Seite. CLI siehe README.
+
+---
+
+## 16. Protokolle
+
+Journal der Dienste anzeigen/exportieren – bei Fehlern an Empfang, Upload oder Display.
+
+---
+
+## 17. Konto
+
+| Element | Wirkung |
+|---|---|
+| Rufzeichen + speichern | Player-Titel und Display-Kopf |
+| Benutzername / neues Passwort / Wiederholen | Login ändern |
+| Konto speichern | Übernehmen |
+| Abmelden | Session beenden |
+| UI-Sprache speichern | Standard DE/EN für die Config |
+
+---
+
+## 18. Öffentlicher Player
+
+Zeitleiste, Markierungen, Live falls freigeschaltet, Sprache/Theme. Lokal oft `/player/`, öffentlich über die HTTPS-Basis-URL aus den Webplayer-Einstellungen.
+
+---
+
+## 19. Touchdisplay bedienen
+
+Geeignete Hardware und Kauf-Links: [Empfohlenes Display](#empfohlenes-display-hardware).
+
+| Aktion | Wirkung |
+|---|---|
+| Relais antippen | Zur Mithör-Liste hinzu/weg |
+| Play / Stop / Lautstärke / Mute | Wiedergabe steuern |
+| Liste wischen | Scrollen |
+| Jemand spricht (mitgehört) | Liste zentriert die Station; Display wacht aus Standby auf |
+| Während Sprache | Display bleibt an |
+| Danach Idle | Auto-Off (wenn Haken gesetzt) |
+
+Mithör-Auswahl, Lautstärke und Mute werden gespeichert und nach jedem Neustart automatisch wiederhergestellt – du musst die Stationen nicht erneut antippen.
+
+---
+
+## 20. Tipps & Störungen
+
+| Symptom | Prüfen |
+|---|---|
+| Kein Empfang | Status → Empfangsdienst; SDR aktiv; Relais aktiv |
+| Live nur Rauschen | Haken Rauschsperre am Live-Kanal |
+| Keine MP3s | Speicherziel an? Relais „Aufzeichnen“? SD-Wache Stopp? Nur-Live-Modus? |
+| 2 m und 70 cm gleichzeitig fehlt ein Band | Zweiten SDR anschließen und Relais zuweisen |
+| Display bleibt an | Haken „Automatisch abschalten“ |
+| Display dunkel | Helligkeit; LED-Polarität; Dienst |
+| Nach Stick-Wechsel nichts gespeichert | USB-UUID neu wählen, mounten, Sync |
+| Kein Netz nach Änderung | 120‑s-Bestätigung / Rollback |
+
+Technische Vertiefung: `DOKU.md`. Kurzinstallation auch in `README.md`.

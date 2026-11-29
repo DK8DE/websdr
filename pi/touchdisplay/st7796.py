@@ -24,6 +24,8 @@ _COLMOD = 0x3A
 _INVON = 0x21
 _INVOFF = 0x20
 _SLPIN = 0x10
+_WRDISBV = 0x51  # Write Display Brightness (0…255)
+_WRCTRLD = 0x53  # Write CTRL Display (BCTRL/DD/BL)
 
 
 def _rgb888_to_565(r: int, g: int, b: int) -> int:
@@ -137,12 +139,35 @@ class ST7796:
         self._ok = False
 
     def _led_write(self, on: bool) -> None:
+        """LED-Pin nur an/aus – Soft-PWM flackert an diesen Modulen unter SPI-Last."""
         if self._gpio is None:
             return
         # active_low: an = Pin LOW; active_high: an = Pin HIGH
         level_on = 0 if self._led_active_low else 1
         level_off = 1 if self._led_active_low else 0
         self._gpio.write(self._led_pin, level_on if on else level_off)
+
+    def _panel_brightness(self, percent: int) -> None:
+        """Digitale Helligkeit über ST7796 (0x51), falls das Panel sie auswertet."""
+        if not self._ok or self._asleep:
+            return
+        pct = max(0, min(100, int(percent)))
+        val = int(round(pct * 255 / 100.0))
+        try:
+            # BCTRL=1, DD=1, BL=1 → Helligkeitsregister aktiv
+            self._cmd(_WRCTRLD, [0x2C])
+            self._cmd(_WRDISBV, [val & 0xFF])
+        except Exception as e:
+            log.debug("panel brightness: %s", e)
+
+    def _led_brightness(self, percent: int) -> None:
+        """Backlight: GPIO an/aus (kein PWM). Zusätzlich ST7796-Register setzen."""
+        pct = max(0, min(100, int(percent)))
+        if pct <= 0:
+            self._led_write(False)
+            return
+        self._led_write(True)
+        self._panel_brightness(pct)
 
     def _cmd(self, cmd: int, data: bytes | bytearray | list[int] | None = None) -> None:
         assert self._spi is not None and self._gpio is not None
@@ -233,7 +258,9 @@ class ST7796:
 
     def set_brightness(self, percent: int) -> None:
         self._brightness = max(0, min(100, int(percent)))
-        self._led_write(self._brightness > 0)
+        if self._asleep:
+            return
+        self._led_brightness(self._brightness)
 
     def sleep(self) -> None:
         if not self._ok or self._asleep:
@@ -263,8 +290,8 @@ class ST7796:
                     self._init_panel()
                 except Exception as e2:
                     log.warning("wake: Neuinit fehlgeschlagen: %s", e2)
-        # Nach dem Aufwachen Backlight immer auf konfigurierte Helligkeit (mind. an)
-        self._led_write(self._brightness > 0)
+        # Nach dem Aufwachen Backlight auf konfigurierte PWM-Helligkeit
+        self._led_brightness(self._brightness)
 
     def fill(self, color565: int) -> None:
         w, h = self.width, self.height

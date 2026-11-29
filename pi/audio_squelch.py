@@ -61,6 +61,8 @@ class SquelchStatus:
     open: bool
     hang_remaining_s: float = 0.0
     idle_level: float = 0.0
+    # True nur solange Nutzträger da ist (ohne Hang/Tail) – für Live-Mithören
+    carrier: bool = False
 
 
 @dataclass
@@ -265,7 +267,7 @@ class AudioSquelch:
                         event = "close"
 
         opened = self.state == SquelchState.OPEN
-        # Aufnahme nur bei klarem Nutzsignal
+        # Aufnahme nur bei klarem Nutzsignal; Hang/Tail hält open, aber carrier fällt sofort
         pass_audio = opened and active and instant_active
         gated = audio if pass_audio else audio[:0]
         status = SquelchStatus(
@@ -275,5 +277,6 @@ class AudioSquelch:
             open=opened,
             hang_remaining_s=max(0.0, self._hang_left),
             idle_level=self.idle_level,
+            carrier=bool(pass_audio),
         )
         return gated, status, event

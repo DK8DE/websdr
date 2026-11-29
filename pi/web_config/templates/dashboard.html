@@ -53,6 +53,21 @@
       </div>
     </div>
     <div class="status-item"><div class="k">{{ _('dash.sd_guard') }}</div><div class="v" data-k="sd_state_label">{% if status.sd_state == 'storage_stop' %}{{ _('dash.sd_stop') }}{% elif status.sd_state == 'warn' %}{{ _('dash.sd_warn') }}{% else %}{{ _('common.ok') }}{% endif %}</div></div>
+    <div class="status-item">
+      <div class="k">{{ _('dash.display') }} · <a href="{{ url_for('display_settings') }}">{{ _('nav.display') }}</a></div>
+      <div class="v" data-k="display">
+        {% set dstate = (status.display.state_key if status.display else 'off') %}
+        {% if dstate == 'active' %}
+        <span class="badge on">{{ status.display.label }}</span>
+        {% elif dstate == 'standby' %}
+        <span class="badge off">{{ status.display.label }}</span>
+        {% elif dstate == 'disabled' %}
+        <span class="badge off">{{ _('common.off') }}</span>
+        {% else %}
+        <span class="badge off">{{ status.display.label if status.display else _('display.state_off') }}</span>
+        {% endif %}
+      </div>
+    </div>
     <div class="status-item"><div class="k">{{ _('dash.center') }}</div><div class="v"><span data-k="center_mhz">{{ '%.4f'|format(status.center_mhz) }}</span> MHz</div></div>
     <div class="status-item"><div class="k">{{ _('dash.sample_rate') }}</div><div class="v"><span data-k="sample_rate_ks">{{ '%.0f'|format(status.sample_rate_ks) }}</span> kS/s</div></div>
   </div>
@@ -210,9 +225,18 @@
   <table>
     <thead><tr><th>{{ _('dash.target') }}</th><th>{{ _('dash.status') }}</th><th>{{ _('dash.detail') }}</th></tr></thead>
     <tbody id="dash-conn">
-      {% set labels = {'sdr':_('conn.sdr'),'usb':_('conn.usb'),'nas':_('conn.nas'),'ftp':_('conn.ftp'),'ntp':_('conn.ntp'),'player':_('conn.player')} %}
+      {% set labels = {
+        'sdr':_('conn.sdr'),
+        'usb':_('conn.usb'),
+        'nas':_('conn.nas'),
+        'ftp':_('conn.ftp'),
+        'ntp':_('conn.ntp'),
+        'player':_('conn.player'),
+        'display':_('conn.display'),
+        'local_audio':_('conn.local_audio')
+      } %}
       {% for key, lab in labels.items() %}
-      {% set c = status.connections[key] %}
+      {% set c = status.connections.get(key) or {'state':'disabled','detail':'—'} %}
       <tr data-conn="{{ key }}">
         <td>{{ lab }}</td>
         <td class="conn-state">
@@ -223,8 +247,8 @@
         <td class="conn-detail muted">{{ c.detail }}</td>
       </tr>
       {% endfor %}
-      {% for key, lab in [('multi-rx',_('dash.svc_rx')),('upload',_('dash.svc_upload')),('web',_('dash.svc_web'))] %}
-      {% set s = status.connections.services[key] %}
+      {% for key, lab in [('multi-rx',_('dash.svc_rx')),('upload',_('dash.svc_upload')),('web',_('dash.svc_web')),('display',_('dash.svc_display'))] %}
+      {% set s = (status.connections.services or {}).get(key) or {'active': false, 'state': 'unknown', 'enabled': false} %}
       <tr data-svc="{{ key }}">
         <td>{{ lab }}</td>
         <td class="conn-state">{% if s.active %}<span class="badge on">{{ s.state }}</span>{% else %}<span class="badge off">{{ s.state }}</span>{% endif %}</td>
@@ -339,6 +363,14 @@
     setText('[data-k="sd_message_w"]', d.sd_message || '');
     document.getElementById('dash-sd-stop').hidden = d.sd_state !== 'storage_stop';
     document.getElementById('dash-sd-warn').hidden = d.sd_state !== 'warn';
+    const disp = d.display || {};
+    const dispEl = document.querySelector('[data-k="display"]');
+    if (dispEl) {
+      const sk = disp.state_key || 'off';
+      const lab = disp.label || t('display.state_off');
+      const on = sk === 'active';
+      dispEl.innerHTML = '<span class="badge ' + (on ? 'on' : 'off') + '">' + lab + '</span>';
+    }
     const rr = document.getElementById('global-restart-needed');
     if (rr) {
       rr.hidden = !d.restart_needed;
@@ -393,7 +425,7 @@
         : '<span class="badge off">' + t('dash.psu_bad') + '</span>';
     }
     const conn = d.connections || {};
-    for (const key of ['sdr','usb','nas','ftp','ntp','player']) {
+    for (const key of ['sdr','usb','nas','ftp','ntp','player','display','local_audio']) {
       const row = document.querySelector('tr[data-conn="'+key+'"]');
       const c = conn[key];
       if (!row || !c) continue;
@@ -401,7 +433,7 @@
       row.querySelector('.conn-detail').textContent = c.detail || '';
     }
     const svcs = conn.services || {};
-    for (const key of ['multi-rx','upload','web']) {
+    for (const key of ['multi-rx','upload','web','display']) {
       const row = document.querySelector('tr[data-svc="'+key+'"]');
       const s = svcs[key];
       if (!row || !s) continue;
@@ -508,9 +540,25 @@
   const players = new Map();
 
   const SQL_KEY = 'websdr.liveSquelch.';
+  const LISTEN_KEY = 'websdr.liveListenIds';
   function squelchOn(row) {
     const cb = row.querySelector('.live-squelch');
     return !cb || cb.checked;
+  }
+  function saveListenIds() {
+    try {
+      localStorage.setItem(LISTEN_KEY, JSON.stringify([...players.keys()]));
+    } catch (_) {}
+  }
+  function loadListenIds() {
+    try {
+      const raw = localStorage.getItem(LISTEN_KEY);
+      if (!raw) return [];
+      const arr = JSON.parse(raw);
+      return Array.isArray(arr) ? arr.map(String) : [];
+    } catch (_) {
+      return [];
+    }
   }
 
   function streamUrl(row) {
@@ -745,26 +793,30 @@ registerProcessor('live-ring', LiveRingProcessor);
     };
   }
 
-  async function startRow(row) {
+  async function startRow(row, opts) {
+    const quiet = !!(opts && opts.quiet);
     const id = row.dataset.relay;
-    stopRow(row);
+    stopRow(row, { skipSave: true });
     setPlaying(row, true);
     try {
       const player = createPlayer(streamUrl(row), sampleRate);
       players.set(id, player);
+      saveListenIds();
       await player.done;
       if (players.get(id) === player) {
         players.delete(id);
         setPlaying(row, false);
+        saveListenIds();
       }
     } catch (err) {
       players.delete(id);
       setPlaying(row, false);
-      alert(t('dash.live_fail'));
+      saveListenIds();
+      if (!quiet) alert(t('dash.live_fail'));
     }
   }
 
-  function stopRow(row) {
+  function stopRow(row, opts) {
     const id = row.dataset.relay;
     const p = players.get(id);
     if (p) {
@@ -772,6 +824,7 @@ registerProcessor('live-ring', LiveRingProcessor);
       players.delete(id);
     }
     setPlaying(row, false);
+    if (!(opts && opts.skipSave)) saveListenIds();
   }
 
   rows.forEach((row) => {
@@ -795,6 +848,15 @@ registerProcessor('live-ring', LiveRingProcessor);
       });
     }
   });
+
+  // Nach Reload/Dienstneustart zuvor aktive Mithör-Kanäle wieder starten
+  (function resumeListen() {
+    const want = new Set(loadListenIds());
+    if (!want.size) return;
+    rows.forEach((row) => {
+      if (want.has(row.dataset.relay)) startRow(row, { quiet: true });
+    });
+  })();
 
   function updateStatus(data) {
     if (data && data.sample_rate) sampleRate = Number(data.sample_rate) || sampleRate;

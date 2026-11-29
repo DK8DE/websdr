@@ -194,7 +194,6 @@ def draw_relay_list(
             mhz = f"{float(freq) / 1e6:.3f} MHz"
         except Exception:
             mhz = ""
-        open_ = bool(r.get("open"))
         recording = bool(r.get("recording"))
         active = playing and rid == active_id
         monitored = rid in monitored_ids
@@ -210,10 +209,8 @@ def draw_relay_list(
         )
         if active:
             draw.rounded_rectangle([8, c0 + 7, 11, c1 - 7], radius=2, fill=theme.rgb("accent"))
-        # Status-Punkt (vertikal mittig zur Karte)
-        if recording:
-            col = theme.rgb("marker")
-        elif open_:
+        # Status-Punkt links: grün = auf Mithören, sonst dunkel/aus
+        if monitored:
             col = theme.rgb("brand")
         else:
             col = theme.rgb("muted")

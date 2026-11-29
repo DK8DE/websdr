@@ -149,6 +149,15 @@ Release erzeugen: Tag `vX.Y.Z` pushen → GitHub Actions baut das Paket.
 
 ---
 
+## Bedienungsanleitung
+
+- Deutsch: [`docs/manual-de.md`](docs/manual-de.md)
+- English: [`docs/manual-en.md`](docs/manual-en.md)
+- Beim Release auch als PDF (`websdr-handbuch-…-de.pdf` / `websdr-manual-…-en.pdf`)
+- PDF lokal: `./docs/build-pdf.sh` (Docker + Pandoc)
+
+---
+
 ## Entwickler
 
 - Code: `pi/` → Laufzeit `~/websdr/bin/`
@@ -156,6 +165,7 @@ Release erzeugen: Tag `vX.Y.Z` pushen → GitHub Actions baut das Paket.
 - Beispiel-Config: `config.example.json`
 - OS-Dateien: `packaging/`
 - Pflichtliste: `install/FILES.md`
+- Handbücher: `docs/`
 
 ```powershell
 # GitHub-Release (Windows): VERSION bump + Tag + Push → Actions baut

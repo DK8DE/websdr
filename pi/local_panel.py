@@ -82,10 +82,15 @@ class LocalPanel:
         path = self._runtime_state_path()
         if not path:
             return
+        try:
+            volume = max(0, min(100, int(st.get("volume", 50))))
+        except (TypeError, ValueError):
+            volume = 50
+        muted = bool(st.get("muted"))
         payload = {
             "monitored_relays": [str(x) for x in (st.get("monitored_relays") or []) if str(x).strip()],
-            "muted": bool(st.get("muted")),
-            "volume": max(0, min(100, int(st.get("volume", 50)))),
+            "muted": muted,
+            "volume": volume,
         }
         tmp = path.with_suffix(".tmp")
         try:
@@ -97,9 +102,41 @@ class LocalPanel:
                 tmp.unlink(missing_ok=True)
             except Exception:
                 pass
+            return
+        # Lautstärke auch in config.json halten, damit das Formular denselben Wert zeigt
+        self._sync_volume_to_config(volume)
+
+    def _sync_volume_to_config(self, volume: int) -> None:
+        path = self.config_path
+        if not path:
+            return
+        path = Path(path).expanduser().resolve()
+        if not path.is_file():
+            return
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            if not isinstance(data, dict):
+                return
+            la = data.get("local_audio")
+            if not isinstance(la, dict):
+                la = {}
+            if int(la.get("volume", -1)) == int(volume):
+                return
+            la = dict(la)
+            la["volume"] = int(volume)
+            data["local_audio"] = la
+            tmp = path.with_suffix(".tmp")
+            tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+            tmp.replace(path)
+            if isinstance(self.cfg_raw.get("local_audio"), dict):
+                self.cfg_raw["local_audio"]["volume"] = int(volume)
+            else:
+                self.cfg_raw["local_audio"] = {"volume": int(volume)}
+        except Exception as e:
+            log.debug("Lautstärke in Config schreiben: %s", e)
 
     def _on_audio_runtime_change(self, st: dict[str, Any]) -> None:
-        """Von AlsaOutputSink: Play-Liste / Mute / Lautstärke verzögert speichern."""
+        """Play-Liste / Mute / Lautstärke speichern (kurz debouncen bei Serienänderungen)."""
         with self._persist_lock:
             self._pending_runtime = dict(st)
             if self._persist_timer is not None:
@@ -107,7 +144,8 @@ class LocalPanel:
                     self._persist_timer.cancel()
                 except Exception:
                     pass
-            t = threading.Timer(0.45, self._flush_runtime_state)
+            # Kurz entprellen, aber schnell genug für Neustarts nach dem Antippen
+            t = threading.Timer(0.12, self._flush_runtime_state)
             t.daemon = True
             self._persist_timer = t
             t.start()
@@ -123,12 +161,14 @@ class LocalPanel:
     def apply_audio_cfg(self) -> None:
         la = get_local_audio_cfg(self.cfg_raw)
         runtime = self._load_runtime_state()
+        # Runtime (Display/Live) hat Vorrang vor dem Formularwert
         volume = int(la.get("volume", 50))
         if "volume" in runtime:
             try:
                 volume = max(0, min(100, int(runtime.get("volume", volume))))
             except (TypeError, ValueError):
                 pass
+        muted = bool(runtime["muted"]) if "muted" in runtime else False
         self.audio._persist_suppress = True
         try:
             self.audio.configure(
@@ -139,8 +179,7 @@ class LocalPanel:
             if not la.get("enabled"):
                 self.audio.stop()
                 return
-            if "muted" in runtime:
-                self.audio.set_mute(bool(runtime.get("muted")))
+            self.audio.set_mute(muted)
             monitored = runtime.get("monitored_relays")
             if isinstance(monitored, list):
                 # Gespeicherte Auswahl (auch leer) hat Vorrang vor Autostart
@@ -351,6 +390,8 @@ class LocalPanel:
             self._write_runtime_state(pending if pending is not None else self.audio.status())
         except Exception:
             pass
+        # Danach keine Persistenz mehr: shutdown leert die Liste nur im RAM
+        self.audio._persist_suppress = True
         if self._httpd:
             try:
                 self._httpd.shutdown()

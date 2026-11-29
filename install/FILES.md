@@ -21,5 +21,10 @@ Diese Dateien müssen im Git und im Release-`tar.gz` liegen:
 | `pi/touchdisplay/` | ST7796 / FT6336U / GUI |
 | `pi/local_audio/` | ALSA Live-Wiedergabe |
 | `.github/workflows/release.yml` | Release-CI |
+| `docs/manual-de.md` | Bedienungsanleitung DE (Markdown) |
+| `docs/manual-en.md` | User manual EN (Markdown) |
+| `docs/build-pdf.sh` | PDF-Erzeugung beim Release |
+
+Beim Release zusätzlich als Artefakt: `websdr-handbuch-<V>-de.pdf`, `websdr-manual-<V>-en.pdf`.
 
 **Nicht** im Release (gitignore / Exclude): `EINRICHTUNG.md`, `pi/config.json`, `pi/sdr_config.env`, `auth.json`, `ftp.json`, `nas.json`, `recordings/`, `logs/`, `venv/`, `.git`.

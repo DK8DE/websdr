@@ -3,7 +3,8 @@
 """
 Config-Bundle Export / Import / Factory-Reset (AP7).
 
-Enthält config.json + ftp/nas (optional Secrets) + optional auth.
+Enthält config.json (inkl. local_audio + touchdisplay) + ftp/nas
+(optional Secrets) + optional auth + local_audio_state (Play-Liste/Mute).
 Kein Netzwerk (NM), keine MP3s, kein upload_state.
 """
 
@@ -26,6 +27,7 @@ MAX_IMPORT_BYTES = 1_500_000  # ~1.5 MB
 from runtime_home import HOME  # noqa: E402
 
 BUNDLE_BACKUP_DIR = HOME / "config_backups"
+LOCAL_AUDIO_STATE_NAME = "local_audio_state.json"
 
 
 def _software_version() -> str:
@@ -71,20 +73,79 @@ def _strip_nas(cred: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+def _load_local_audio_state() -> Optional[dict[str, Any]]:
+    path = HOME / LOCAL_AUDIO_STATE_NAME
+    if not path.is_file():
+        return None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    relays = data.get("monitored_relays")
+    if not isinstance(relays, list):
+        relays = []
+    try:
+        volume = max(0, min(100, int(data.get("volume", 50))))
+    except (TypeError, ValueError):
+        volume = 50
+    return {
+        "monitored_relays": [str(x) for x in relays if str(x).strip()],
+        "muted": bool(data.get("muted")),
+        "volume": volume,
+    }
+
+
+def _save_local_audio_state(data: Optional[dict[str, Any]]) -> None:
+    path = HOME / LOCAL_AUDIO_STATE_NAME
+    if not isinstance(data, dict):
+        try:
+            path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        return
+    relays = data.get("monitored_relays")
+    if not isinstance(relays, list):
+        relays = []
+    try:
+        volume = max(0, min(100, int(data.get("volume", 50))))
+    except (TypeError, ValueError):
+        volume = 50
+    payload = {
+        "monitored_relays": [str(x) for x in relays if str(x).strip()],
+        "muted": bool(data.get("muted")),
+        "volume": volume,
+    }
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    tmp.replace(path)
+
+
 def build_export(*, includes_secrets: bool, include_auth: bool = False) -> dict[str, Any]:
     cfg = load_config()
     ftp = load_cred()
     nas = load_nas_cred()
+    # Display/Audio-Defaults sicherstellen, falls ältere Configs Lücken haben
+    try:
+        from touchdisplay.display_config import get_local_audio_cfg, get_touchdisplay_cfg
+
+        raw = deepcopy(cfg.raw)
+        raw["local_audio"] = get_local_audio_cfg(raw)
+        raw["touchdisplay"] = get_touchdisplay_cfg(raw)
+    except Exception:
+        raw = deepcopy(cfg.raw)
     bundle: dict[str, Any] = {
         "format_version": FORMAT_VERSION,
         "software_version": SOFTWARE_VERSION,
         "exported_at": _utc(),
         "includes_secrets": bool(includes_secrets),
         "network_note": "not_included",
-        "config": deepcopy(cfg.raw),
+        "config": raw,
         "ftp": deepcopy(ftp) if includes_secrets else _strip_ftp(ftp),
         "nas": deepcopy(nas) if includes_secrets else _strip_nas(nas),
         "auth": None,
+        "local_audio_state": _load_local_audio_state(),
     }
     # Secrets-Schutz: config selbst hat keine Kennwörter
     if includes_secrets and include_auth:
@@ -135,16 +196,19 @@ def validate_bundle(data: Any) -> tuple[bool, str]:
         return False, "nas ungültig."
     if data.get("auth") is not None and not isinstance(data["auth"], dict):
         return False, "auth ungültig."
+    las = data.get("local_audio_state")
+    if las is not None and not isinstance(las, dict):
+        return False, "local_audio_state ungültig."
     return True, "ok"
 
 
 def _snapshot_current() -> Path:
-    """Komplettes Pre-Import/Reset-Backup (config+ftp+nas+auth)."""
+    """Komplettes Pre-Import/Reset-Backup (config+ftp+nas+auth+audio-state)."""
     BUNDLE_BACKUP_DIR.mkdir(parents=True, exist_ok=True)
     stamp = _utc_file()
     dest = BUNDLE_BACKUP_DIR / f"bundle-{stamp}"
     dest.mkdir(parents=True, exist_ok=True)
-    for name in ("config.json", "ftp.json", "nas.json", "auth.json"):
+    for name in ("config.json", "ftp.json", "nas.json", "auth.json", LOCAL_AUDIO_STATE_NAME):
         src = HOME / name
         if src.is_file():
             shutil.copy2(src, dest / name)
@@ -156,10 +220,16 @@ def _snapshot_current() -> Path:
 
 
 def _restore_snapshot(snap: Path) -> None:
-    for name in ("config.json", "ftp.json", "nas.json", "auth.json"):
+    for name in ("config.json", "ftp.json", "nas.json", "auth.json", LOCAL_AUDIO_STATE_NAME):
         src = snap / name
+        dst = HOME / name
         if src.is_file():
-            shutil.copy2(src, HOME / name)
+            shutil.copy2(src, dst)
+        elif name == LOCAL_AUDIO_STATE_NAME and dst.is_file():
+            try:
+                dst.unlink()
+            except OSError:
+                pass
 
 
 def parse_upload(raw: bytes) -> tuple[Optional[dict[str, Any]], str]:
@@ -280,6 +350,10 @@ def apply_import(
                 }
             )
 
+        # Display-Playliste / Mute (optional in neueren Bundles)
+        if "local_audio_state" in bundle:
+            _save_local_audio_state(bundle.get("local_audio_state"))
+
         # Nochmal laden zur Kontrolle
         load_config(HOME / "config.json")
         return True, f"Import OK. Backup: {snap.name}. Netzwerk unverändert (NetworkManager)."
@@ -339,6 +413,7 @@ def factory_reset(*, confirm_phrase: str) -> tuple[bool, str]:
                 "must_change_password": True,
             }
         )
+        _save_local_audio_state(None)
 
         return (
             True,

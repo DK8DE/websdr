@@ -201,7 +201,14 @@ class AlsaOutputSink:
         self._ensure_worker()
 
     def shutdown(self) -> None:
-        self.stop()
+        # Persistenz unterdrücken: stop() leert die Play-Liste nur im Speicher.
+        # Die Datei wurde vom LocalPanel zuvor bereits mit dem letzten Stand geschrieben;
+        # sonst würde ein verzögertes Notify die Liste beim Neustart löschen.
+        self._persist_suppress = True
+        try:
+            self.stop()
+        finally:
+            self._persist_suppress = True
         self._stop.set()
         t = self._thread
         if t and t.is_alive():

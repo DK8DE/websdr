@@ -50,12 +50,19 @@ jobs:
             packaging/systemd/websdr-web.service \
             packaging/systemd/websdr-display.service \
             packaging/setup-display-hw.sh packaging/99-websdr-display.rules \
-            pi/local_panel.py; do
+            pi/local_panel.py \
+            docs/manual-de.md docs/manual-en.md docs/build-pdf.sh; do
             if [[ ! -e "$req" ]]; then
               echo "::error::Pflichtpfad fehlt: $req"
               exit 1
             fi
           done
+
+      - name: Handbücher als PDF
+        run: |
+          V="${{ steps.ver.outputs.version }}"
+          chmod +x docs/build-pdf.sh
+          ./docs/build-pdf.sh "$V"
 
       - name: tar.gz bauen
         run: |
@@ -70,6 +77,9 @@ jobs:
             ./ "dist/${STAGE}/"
           # Examples als Vorlage im Paket
           cp -n config.example.json "dist/${STAGE}/" || true
+          # PDFs zusätzlich ins Paket legen
+          cp -f "dist/websdr-handbuch-${V}-de.pdf" "dist/${STAGE}/docs/" 2>/dev/null || true
+          cp -f "dist/websdr-manual-${V}-en.pdf" "dist/${STAGE}/docs/" 2>/dev/null || true
           cd dist
           tar czf "websdr-${V}.tar.gz" "${STAGE}"
           sha256sum "websdr-${V}.tar.gz" > "websdr-${V}.tar.gz.sha256"
@@ -80,4 +90,6 @@ jobs:
           files: |
             dist/websdr-${{ steps.ver.outputs.version }}.tar.gz
             dist/websdr-${{ steps.ver.outputs.version }}.tar.gz.sha256
+            dist/websdr-handbuch-${{ steps.ver.outputs.version }}-de.pdf
+            dist/websdr-manual-${{ steps.ver.outputs.version }}-en.pdf
           generate_release_notes: true

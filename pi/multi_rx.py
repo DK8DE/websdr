@@ -497,7 +497,8 @@ def run_receiver_pipeline(
                     ch.relay_id,
                     audio_open=live_f,
                     audio_force=live_f,
-                    open_=bool(st.open),
+                    # Live-Mithören: sofort stumm wenn Träger weg (kein Hang/Tail wie Aufnahme)
+                    open_=bool(getattr(st, "carrier", st.open)),
                     level=float(st.level),
                     threshold=float(st.threshold),
                     idle_level=float(st.idle_level),

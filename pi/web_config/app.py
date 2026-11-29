@@ -2144,6 +2144,31 @@ def _wait_panel_ready(timeout: float = 8.0) -> bool:
     return False
 
 
+def _patch_local_audio_state(*, volume: Optional[int] = None, muted: Optional[bool] = None) -> None:
+    """Laufzeit-State an Formularwerte anpassen (überlebt Display-Neustart)."""
+    path = RUNTIME_HOME / "local_audio_state.json"
+    data: dict[str, Any] = {}
+    if path.is_file():
+        try:
+            loaded = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                data = loaded
+        except Exception:
+            data = {}
+    relays = data.get("monitored_relays")
+    payload = {
+        "monitored_relays": [str(x) for x in relays] if isinstance(relays, list) else [],
+        "muted": bool(data.get("muted")) if muted is None else bool(muted),
+        "volume": max(0, min(100, int(data.get("volume", 50) if volume is None else volume))),
+    }
+    try:
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        tmp.replace(path)
+    except Exception:
+        pass
+
+
 def _apply_display_form(raw: dict, form) -> None:
     la = get_local_audio_cfg(raw)
     td = get_touchdisplay_cfg(raw)
@@ -2185,6 +2210,8 @@ def _apply_display_form(raw: dict, form) -> None:
     # Normalisieren über Defaults
     raw["local_audio"] = get_local_audio_cfg({"local_audio": la})
     raw["touchdisplay"] = get_touchdisplay_cfg({"touchdisplay": td})
+    # Formular-Lautstärke in den Laufzeit-State, sonst gewinnt beim Restart der alte Wert
+    _patch_local_audio_state(volume=int(raw["local_audio"]["volume"]))
 
 
 def _display_page_context(cfg) -> dict:
@@ -2227,6 +2254,13 @@ def _display_page_context(cfg) -> dict:
         err = panel["error"]
     err = err or str(audio_rt.get("error") or "") or str(disp_rt.get("error") or "")
     relays = [{"id": r.id, "name": r.name} for r in cfg.relays]
+    # Aktuelle Laufzeit-Lautstärke/Mute bevorzugen (Display-Regler)
+    try:
+        if "volume" in audio_rt:
+            la = dict(la)
+            la["volume"] = max(0, min(100, int(audio_rt.get("volume", la["volume"]))))
+    except (TypeError, ValueError):
+        pass
     return {
         "local_audio": la,
         "touchdisplay": td,
@@ -2234,6 +2268,7 @@ def _display_page_context(cfg) -> dict:
         "device_missing": bool(la.get("device")) and resolved is None,
         "hw": hw,
         "audio_runtime": audio_rt,
+        "audio_muted": bool(audio_rt.get("muted")),
         "disp_runtime": disp_rt,
         "disp_state_label": disp_label,
         "audio_device_label": audio_label,
@@ -2256,6 +2291,16 @@ def display_settings():
         _apply_display_form(raw, request.form)
         cfg.raw = raw
         save_config(cfg, CONFIG_PATH)
+        # Laufenden Panel auf Formular-Lautstärke bringen, bevor restart den State schreibt
+        try:
+            _panel_http(
+                "POST",
+                "/control",
+                {"action": "volume", "volume": int(raw["local_audio"]["volume"])},
+                timeout=1.0,
+            )
+        except Exception:
+            pass
         wanted = panel_wanted(raw)
         ok, msg = _sync_display_service(wanted)
         if wanted:

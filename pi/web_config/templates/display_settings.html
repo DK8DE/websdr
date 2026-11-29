@@ -99,7 +99,8 @@
       </select>
       <button type="button" class="btn" id="btn-audio-play">{{ _('display.play') }}</button>
       <button type="button" class="btn secondary" id="btn-audio-stop">{{ _('display.stop') }}</button>
-      <button type="button" class="btn secondary" id="btn-audio-mute">{{ _('display.mute') }}</button>
+      <button type="button" class="btn secondary{% if audio_muted %} danger{% endif %}" id="btn-audio-mute"
+              data-muted="{{ '1' if audio_muted else '0' }}">{{ _('display.mute') }}</button>
     </div>
   </div>
 
@@ -150,6 +151,7 @@
       <div>
         <label for="td_brightness">{{ _('display.brightness') }} (0–100)</label>
         <input id="td_brightness" name="td_brightness" type="number" min="0" max="100" value="{{ touchdisplay.brightness }}">
+        <p class="muted">{{ _('display.brightness_help') }}</p>
       </div>
       <div>
         <label for="td_theme">{{ _('display.theme') }}</label>
@@ -270,8 +272,17 @@
   });
   function ctl(action) {
     var rid = (document.getElementById('live-relay') || {}).value || '';
-    post('{{ url_for("api_display_audio_control") }}', { action: action, relay_id: rid }).then(function (j) {
-      if (!j.ok) alert(j.error || 'Fehler');
+    return post('{{ url_for("api_display_audio_control") }}', { action: action, relay_id: rid }).then(function (j) {
+      if (!j.ok) { alert(j.error || 'Fehler'); return j; }
+      var audio = (j.audio || {});
+      var vol = document.getElementById('la_volume');
+      if (vol && audio.volume != null) vol.value = audio.volume;
+      var mbtn = document.getElementById('btn-audio-mute');
+      if (mbtn && audio.muted != null) {
+        mbtn.dataset.muted = audio.muted ? '1' : '0';
+        mbtn.classList.toggle('danger', !!audio.muted);
+      }
+      return j;
     });
   }
   var p = document.getElementById('btn-audio-play');
