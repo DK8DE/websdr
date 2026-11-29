@@ -230,6 +230,7 @@
         'usb':_('conn.usb'),
         'nas':_('conn.nas'),
         'ftp':_('conn.ftp'),
+        'db':_('conn.db'),
         'ntp':_('conn.ntp'),
         'player':_('conn.player'),
         'display':_('conn.display'),
@@ -428,7 +429,7 @@
         : '<span class="badge off">' + t('dash.psu_bad') + '</span>';
     }
     const conn = d.connections || {};
-    for (const key of ['sdr','usb','nas','ftp','ntp','player','display','local_audio']) {
+    for (const key of ['sdr','usb','nas','ftp','db','ntp','player','display','local_audio']) {
       const row = document.querySelector('tr[data-conn="'+key+'"]');
       const c = conn[key];
       if (!row || !c) continue;

@@ -282,6 +282,7 @@ Schwellen der SD-Wache, freier Platz USB/NAS, letzte Aufnahme, Tabelle offener U
 | Zeile | Bedeutung |
 |---|---|
 | SDR, USB, NAS, FTP, Zeitserver, Player | Ziel/Funktion: OK / aus / Fehler + Detail |
+| Datenbank | SQLite-Katalog: Größe, Anzahl Aufnahmen, Alter der letzten Sicherung. **Fehler**, wenn die Prüfung fehlschlägt, die letzte Sicherung scheiterte oder älter als 3 Tage ist (Kapitel 14) |
 | Display | Touchdisplay angebunden? Aktiv/Standby/Fehler |
 | Lokal-Audio | USB-Soundkarte bereit? |
 | Dienst Empfang / Upload / Web / Display | systemd: läuft? Autostart an/aus? |
@@ -443,7 +444,7 @@ Liste aller Kanäle; **Neu** öffnet die Bearbeitung.
 
 ### Nach Ausfall: Ziele wieder füllen
 
-Siehe ausführlich [Sicherung](#14-sicherung): Bundle zurückspielen, USB/NAS mounten, Sync USB↔NAS, Index neu, Re-Upload.
+Siehe ausführlich [Sicherung](#14-sicherung) (insbesondere „Backup und Wiederherstellung im Überblick“ und „Wenn Speicherziele nicht erreichbar sind“): Bundle zurückspielen, USB/NAS mounten, Sync USB↔NAS, Index neu, Re-Upload.
 
 ---
 
@@ -550,6 +551,8 @@ Tabelle je Dienst (Empfang, Upload, Web, Display):
 
 Empfang stoppt Aufnahmen sauber (SIGTERM). Web-Stopp trennt deine Config-Seite.
 
+Zusätzlich steht in der Tabelle die Zeile **Datenbank (SQLite)**. Sie ist kein eigener systemd-Dienst, sondern eine eingebettete Datenbank, die mit dem Upload-Dienst läuft – deshalb gibt es kein Start/Stop. Angezeigt werden Zustand, Größe, Aufnahmen und Alter der letzten Sicherung; Schaltflächen: **Prüfen** (vollständige Integritätsprüfung), **Jetzt sichern** (Snapshot) und **Verwalten** (Seite Sicherung, Kapitel 14).
+
 ---
 
 ## 12. Netzwerk
@@ -654,6 +657,90 @@ Kommandozeile (auf dem Pi, im Ordner `~/websdr/bin`):
 
 **E) Datenbank defekt / SD-Karte getauscht:** WebSDR installieren, Config-Bundle importieren, USB/NAS mit `backup/db/` anstecken und unter **Sicherung → Aufnahme-Datenbank** den neuesten Stand wiederherstellen (oder Neuaufbau). Danach prüft der Upload-Dienst den Zustellstatus selbst weiter.
 
+### Backup und Wiederherstellung im Überblick
+
+Dieser Abschnitt fasst zusammen, **was** gesichert wird, **wie** die Wiederherstellung abläuft und **was bei nicht erreichbaren Speicherzielen** passiert.
+
+#### Was wird wie gesichert?
+
+| Was | Wohin | Wann | Aufbewahrung |
+|---|---|---|---|
+| Aufnahmen (MP3 + JSON + Wellenform) | Zuerst immer auf die **SD** (`recordings/<Relais>/<Tag>/`), dann auf alle angehakten Ziele **USB**, **NAS**, **FTP** | laufend, neueste zuerst | SD: `local_days` (Standard 7 Tage), und nur, wenn alle Pflichtziele die Datei haben; USB/NAS: nach „Aufräumen ab … GB frei“ bzw. Retention-Tagen; FTP: `remote_days` |
+| Datenbank (Katalog, Zustellstatus, Config-Verlauf) | **SD** (`~/websdr/db_backups`) und **jeder angehakte USB/NAS** unter `backup/db/` | täglich; zusätzlich vor jedem Update und per Knopf **Jetzt sichern** | lokal 7, je Datenträger 14 Stände |
+| Config-Bundle (`config-bundle.json`, Branding) | jeder angehakte USB/NAS unter `backup/` | automatisch nachgezogen, wenn die Kopie älter als eine Stunde ist; sofort bei **Jetzt spiegeln** | immer der neueste Stand |
+| Config-Stände | in der Datenbank (und damit in jedem Datenbank-Snapshot); zusätzlich `~/websdr/config_backups` | bei jedem Speichern | Datenbank 200 Stände, `config_backups` 30 Dateien |
+| Passwörter (FTP, NAS, Login) | nur im Bundle, nur mit Haken **Secrets auf Disk** bzw. beim manuellen Export | – | – |
+| Index / Player-Seite | wird aus den Aufnahmen neu erzeugt; Kopie auf USB/NAS unter `data/` | bei jeder neuen Aufnahme (nur geänderte Dateien) | – |
+
+Wichtig: Eine Datenbank-Sicherung enthält **keine Audiodateien**. Die Aufnahmen selbst schützen nur USB, NAS und FTP – sie sind die eigentliche Sicherung. Mindestens **ein** Ziel außer der SD sollte immer aktiv und erreichbar sein.
+
+#### Sicherung von Hand
+
+1. **Sicherung → Aufnahme-Datenbank → Jetzt sichern** legt sofort einen Snapshot an und spiegelt ihn auf alle erreichbaren Datenträger. Die Zeile „Letzte Sicherung“ zeigt Zeitpunkt, Dateiname und Fehler.
+2. **Sicherung → Jetzt spiegeln** schreibt das Config-Bundle auf USB/NAS.
+3. **Export** (mit/ohne Secrets) lädt das Bundle auf den PC – zusätzlich empfohlen, falls USB und NAS gleichzeitig ausfallen.
+4. Auf der Kommandozeile: `../venv/bin/python db_tools.py backup`.
+
+#### Wiederherstellung – so läuft sie ab
+
+| Situation | Vorgehen | Dauer (Richtwert) |
+|---|---|---|
+| Datenbank defekt oder fehlt (z. B. Stromausfall) | **Nichts tun.** Der Upload-Dienst erkennt es beim Start, stellt den neuesten brauchbaren Snapshot wieder her und gleicht ihn mit den Dateien ab. Die defekte Datei bleibt als `websdr.db.corrupt-…` liegen. | Sekunden bis wenige Minuten |
+| Einen bestimmten älteren Stand zurückholen | **Sicherung → Aufnahme-Datenbank**: Stand wählen → **Gewählten Stand wiederherstellen** | ca. 16 s bei 100.000 Aufnahmen |
+| Kein brauchbarer Snapshot | **Datenbank aus Dateien neu aufbauen** (oder `db_tools.py rebuild`) | ca. 1 Minute je 100.000 Aufnahmen |
+| `config.json` verloren oder falsch gespeichert | **Sicherung → Config-Verlauf** → Stand wählen → wiederherstellen; dann Dienste neu starten. Alternativ Bundle von USB/NAS (**Von Disk wiederherstellen**) | Sekunden |
+| Neue SD-Karte | WebSDR installieren (Kapitel 2) → Bundle importieren → USB/NAS anstecken → neuesten Datenbank-Stand wiederherstellen | Kapitel 2 + wenige Minuten |
+
+Beim Wiederherstellen eines Snapshots passiert in dieser Reihenfolge:
+
+1. Der gewählte Snapshot wird entpackt und **geprüft** (Integrität, Tabellen). Ist er defekt, bricht der Vorgang ab, und der aktuelle Stand bleibt unverändert.
+2. Der **aktuelle Stand wird zuerst gesichert** (Snapshot mit dem Zusatz `prerestore`). Solche Sicherheitskopien werden nie automatisch als „neuester Stand“ gewählt.
+3. Der Inhalt wird ersetzt – auch bei laufenden Diensten, ein Neustart ist nicht nötig.
+4. Der Katalog wird mit den **tatsächlichen Dateien abgeglichen**: Aufnahmen, die nach dem Snapshot entstanden sind, werden nachgetragen; Aufnahmen, die lokal nicht mehr vorhanden sind, werden als „nicht lokal“ markiert; der Archiv-Katalog von USB/NAS wird neu eingelesen und der Index neu erzeugt.
+5. Fehlt die `config.json`, wird sie aus dem Config-Verlauf angelegt.
+6. Eine Meldung nennt am Ende, wie viele Aufnahmen nachgetragen wurden und wie viele lokal nicht mehr vorhanden sind.
+
+Beim **Neuaufbau aus Dateien** wird der Zustellstatus neu bestimmt: Aufnahmen, die älter als 24 Stunden sind, gelten für FTP als erledigt (der laufende Abgleich holt fehlende Dateien nach); für USB/NAS gilt eine Aufnahme als erledigt, wenn die MP3 im Archiv liegt, sonst bleibt sie offen und wird hochgeladen. Er läuft im Hintergrund; den Fortschritt zeigt die Karte **Aufnahme-Datenbank**.
+
+#### Wenn Speicherziele nicht erreichbar sind
+
+**Grundprinzip:** Aufgenommen wird **immer zuerst auf die SD**. Ein Ausfall von USB, NAS oder FTP stoppt die Aufnahme nicht; die Dateien bleiben in der Warteschlange und werden automatisch nachgeliefert, sobald das Ziel wieder da ist (neueste Aufnahmen zuerst). Fehlgeschlagene Zustellungen werden nach etwa einer Minute erneut versucht, USB und NAS werden bei jedem Durchgang geprüft und bei Bedarf neu eingehängt.
+
+**So erkennst du es**
+
+| Wo | Anzeichen |
+|---|---|
+| **Status → Verbindungen** | Zeile des Ziels (USB, NAS, FTP) zeigt **Fehler** mit Detail (z. B. „nicht gemountet“, Anmeldung, Timeout) |
+| **Status → Speicher & Warteschlange** | Zahl offener Jobs je Ziel steigt; „letzte Fehler“ nennt den Grund |
+| **Status → Betrieb** | SD-Wache zeigt Warnung bzw. Stopp |
+| **Sicherung → Aufnahme-Datenbank** | In der Liste der gesicherten Stände fehlen für neue Snapshots die Einträge USB/NAS (es gibt nur noch LOCAL); „Letzte Sicherung“ zeigt einen Fehler, falls das Sichern selbst scheitert |
+| **Protokolle → Upload** | Zeilen wie „FTP nicht erreichbar … USB/NAS werden trotzdem versucht“ |
+
+**Was in der Zwischenzeit passiert**
+
+- Andere Ziele arbeiten weiter: fällt nur das NAS aus, laufen USB und FTP normal.
+- Die SD wird **nicht aufgeräumt**, solange ein Pflichtziel die Datei noch nicht hat – die Aufnahmen werden also nicht gelöscht, bevor sie sicher woanders liegen. Dafür füllt sich die SD.
+- Wird der freie Platz knapp, warnt die **SD-Wache** (Standard: unter 2 GB), unter 1 GB **stoppt die Aufnahme**, erst ab 3 GB wird wieder aufgenommen (Schwellen unter **Speicher → SD-Wache**). Aufnahmen in der Stopp-Zeit fehlen.
+- Datenbank-Snapshots entstehen weiter auf der SD; ein Datenträger, der später wieder angesteckt wird, bekommt den neuesten Snapshot nachgeliefert. Solange kein USB/NAS erreichbar ist, liegt die Datenbank-Sicherung nur auf der SD.
+- **NAS ignorieren wenn FTP ok** (Speicher → Ziele) nimmt das NAS aus den Pflichtzielen, wenn FTP funktioniert – ein langer NAS-Ausfall blockiert dann das Aufräumen der SD nicht.
+
+**Was zu tun ist**
+
+| Ziel | Prüfen und beheben |
+|---|---|
+| **USB** | Stick/Platte angesteckt und mit Strom versorgt? Kabel? Unter **Speicher → USB** Status lesen, richtige **UUID** gewählt (nach Stick-Wechsel neu wählen), **Mounten**. Dateisystem defekt? Dann am PC prüfen. |
+| **NAS** | NAS eingeschaltet, im Netz erreichbar? Server, Freigabe, Benutzer, Passwort, SMB-Version stimmen? Unter **Speicher → NAS** **Test**, dann **Mounten**. |
+| **FTP** | Unter **Speicher → FTP** **Speichern & Testen**: Host, Port, Benutzer, Passwort, FTPS/TLS und Passiv-Modus prüfen; auf dem Server freien Speicher und Anmeldesperren prüfen. |
+| **Alle** | Netzwerk (Kapitel 12) und Uhrzeit (Kapitel 13) prüfen – falsche Zeit bricht FTPS-Zertifikate und NAS-Anmeldungen. |
+
+**Danach**
+
+1. Kurz warten: Der Upload-Dienst arbeitet den Rückstau selbst ab. Der Zähler offener Jobs unter **Status → Speicher & Warteschlange** muss fallen.
+2. Wurde ein Datenträger **getauscht oder neu formatiert**, liest der Pi ihn automatisch einmal neu ein (Archiv-Katalog). Fehlende ältere Dateien füllst du über **Sicherung → Sync NAS→USB / USB→NAS** auf.
+3. Lag **FTP lange aus** und ist die SD-Aufbewahrung (`local_days`) inzwischen abgelaufen, fehlen die älteren Tage online: **Sicherung → Re-Upload** stößt sie aus USB/NAS erneut an. Passt der Index nicht, **Index auf Disk neu**.
+4. Bleibt die SD voll und die Aufnahme steht (SD-Wache **Stopp**): zuerst ein erreichbares Ziel wiederherstellen, damit sich die SD leert; erst dann die Schwellen anpassen.
+5. Aufnahmelücken aus der Ausfallzeit lassen sich nicht rekonstruieren.
+
 ---
 
 ## 15. Update
@@ -722,6 +809,8 @@ Mithör-Auswahl, Lautstärke und Mute werden gespeichert und nach jedem Neustart
 | Display bleibt an | Haken „Automatisch abschalten“ |
 | Display dunkel | Helligkeit; LED-Polarität; Dienst |
 | Nach Stick-Wechsel nichts gespeichert | USB-UUID neu wählen, mounten, Sync |
+| USB/NAS/FTP nicht erreichbar, Warteschlange wächst | Kapitel 14 → „Wenn Speicherziele nicht erreichbar sind“; SD-Wache und freien SD-Platz im Blick behalten |
+| Datenbank-Meldung „defekt“ / Aufnahmen fehlen im Katalog | Kapitel 14 → „Wiederherstellung – so läuft sie ab“ |
 | Kein Netz nach Änderung | 120‑s-Bestätigung / Rollback |
 
 Technische Vertiefung: `DOKU.md`. Kurzinstallation auch in `README.md`.

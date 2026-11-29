@@ -437,6 +437,108 @@ def probe_local_panel(cfg=None, timeout: float = 0.6) -> dict[str, Any]:
     return out
 
 
+_DB_QC: dict[str, Any] = {"t": 0.0, "ok": True, "msg": "", "running": False}
+_DB_QC_EVERY_S = 6 * 3600.0
+_DB_BACKUP_STALE_S = 3 * 24 * 3600.0
+
+
+def _db_quick_check_cached() -> tuple[bool, str]:
+    """quick_check höchstens alle 6 h (im Hintergrund), sonst letztes Ergebnis."""
+    import threading
+
+    now = time.time()
+    if (now - float(_DB_QC["t"])) >= _DB_QC_EVERY_S and not _DB_QC["running"]:
+        _DB_QC["running"] = True
+
+        def _work() -> None:
+            try:
+                import db
+
+                ok, msg = db.integrity_ok(quick=True)
+                _DB_QC.update(ok=ok, msg=msg)
+            except Exception as exc:  # noqa: BLE001
+                _DB_QC.update(ok=False, msg=str(exc)[:200])
+            finally:
+                _DB_QC["t"] = time.time()
+                _DB_QC["running"] = False
+
+        threading.Thread(target=_work, daemon=True, name="db-quickcheck").start()
+    return bool(_DB_QC["ok"]), str(_DB_QC["msg"])
+
+
+def _age_text(seconds: float, loc: str) -> str:
+    from i18n_lib import t as i18n_t
+
+    s = max(0, int(seconds))
+    if s < 5400:
+        return i18n_t("conn.age_min", loc, n=max(1, s // 60))
+    if s < 48 * 3600:
+        return i18n_t("conn.age_h", loc, n=s // 3600)
+    return i18n_t("conn.age_d", loc, n=s // 86400)
+
+
+def db_health(loc: str = "de") -> dict[str, Any]:
+    """Zustand der eingebetteten SQLite-Katalog-Datenbank (leicht, ohne Voll-Scan)."""
+    from i18n_lib import t as i18n_t
+
+    out: dict[str, Any] = {
+        "ok": False,
+        "state": "error",
+        "detail": "",
+        "size_kb": 0,
+        "recordings": 0,
+        "last_ts": "",
+        "last_name": "",
+        "migrating": False,
+        "task": {},
+    }
+    try:
+        import db
+
+        conn = db.get_conn()
+        conn.execute("SELECT 1").fetchone()
+        out["size_kb"] = db.db_size_bytes() // 1024
+        out["recordings"] = int(conn.execute("SELECT COUNT(*) FROM recordings").fetchone()[0])
+        binfo = db.kv_get("db_backup_info") or {}
+        out["last_ts"] = str(binfo.get("ts") or "")
+        out["last_name"] = str(binfo.get("name") or "")
+        out["task"] = db.kv_get("db_task") or {}
+        migrating = not db.kv_get("legacy_import_done")
+        out["migrating"] = migrating
+        qc_ok, qc_msg = _db_quick_check_cached()
+    except Exception as exc:  # noqa: BLE001
+        out["detail"] = i18n_t("conn.db_err", loc, err=str(exc)[:160])
+        return out
+
+    size = f"{out['size_kb'] / 1024:.1f} MB" if out["size_kb"] >= 1024 else f"{out['size_kb']} kB"
+    parts = ["SQLite", size, i18n_t("conn.db_recs", loc, n=out["recordings"])]
+    problem = ""
+    if migrating:
+        parts.append(i18n_t("conn.db_migrating", loc))
+    elif not qc_ok:
+        problem = i18n_t("conn.db_err", loc, err=qc_msg)
+    elif binfo and binfo.get("ok") is False:
+        problem = i18n_t("conn.db_backup_err", loc, err=str(binfo.get("error") or "?")[:120])
+    if out["last_ts"]:
+        try:
+            t0 = datetime.strptime(out["last_ts"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+            age = (datetime.now(timezone.utc) - t0).total_seconds()
+            parts.append(i18n_t("conn.db_backup_age", loc, age=_age_text(age, loc)))
+            if not migrating and not problem and age > _DB_BACKUP_STALE_S:
+                problem = i18n_t("conn.db_backup_old", loc, age=_age_text(age, loc))
+        except ValueError:
+            pass
+    else:
+        parts.append(i18n_t("conn.db_no_backup", loc))
+    task = out["task"] if isinstance(out["task"], dict) else {}
+    if task.get("state") == "running":
+        parts.append(i18n_t("conn.db_task_running", loc, name=str(task.get("name") or "")))
+    out["ok"] = not problem
+    out["state"] = "ok" if out["ok"] else "error"
+    out["detail"] = problem + " · " + " · ".join(parts) if problem else " · ".join(parts)
+    return out
+
+
 def _connections(cfg, loc: str = "de") -> dict[str, Any]:
     storage = get_storage(cfg.raw)
     player = get_player_cfg(cfg.raw)
@@ -623,6 +725,7 @@ def _connections(cfg, loc: str = "de") -> dict[str, Any]:
         "usb": _conn(usb_on, usb_ok, usb_detail),
         "nas": _conn(nas_on, nas_ok, nas_detail),
         "ftp": _conn(ftp_on, ftp_ok, ftp_detail),
+        "db": (lambda h: {"state": h["state"], "ok": h["ok"], "detail": h["detail"]})(db_health(loc)),
         "ntp": _conn(True, ntp_ok if ntp_enabled else False, ntp_detail, disabled_ok=False),
         "player": (
             {"state": "ok", "ok": True, "detail": i18n_t("conn.player_on", loc)}

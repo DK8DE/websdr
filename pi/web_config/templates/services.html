@@ -55,6 +55,28 @@
         </td>
       </tr>
       {% endfor %}
+      {% if db_svc %}
+      <tr data-svc="db">
+        <td>
+          <strong>{{ db_svc.label }}</strong><br>
+          <span class="muted">{{ db_svc.unit }}</span>
+        </td>
+        <td>
+          {% if db_svc.ok %}<span class="badge on">{{ db_svc.active }} / {{ db_svc.sub }}</span>
+          {% else %}<span class="badge off">{{ db_svc.active }}</span>{% endif %}
+        </td>
+        <td><span class="badge on">{{ db_svc.enabled }}</span></td>
+        <td class="muted">{{ db_svc.runtime_human }}</td>
+        <td>
+          <form method="post" class="actions" style="margin:0">
+            <input type="hidden" name="key" value="db">
+            <button class="btn small secondary" type="submit" name="action" value="check">{{ _('services.db_check') }}</button>
+            <button class="btn small secondary" type="submit" name="action" value="backup">{{ _('services.db_backup') }}</button>
+            <a class="btn small secondary" href="{{ url_for('backup_page') }}">{{ _('services.db_manage') }}</a>
+          </form>
+        </td>
+      </tr>
+      {% endif %}
     </tbody>
   </table>
 </div>

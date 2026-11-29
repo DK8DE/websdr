@@ -1771,12 +1771,49 @@ def backup_export():
     )
 
 
+def _db_service_row(loc: str) -> dict:
+    """Pseudo-Dienstzeile für die eingebettete SQLite-Datenbank (kein systemd-Dienst)."""
+    from dashboard_info import db_health
+
+    h = db_health(loc)
+    return {
+        "key": "db",
+        "label": i18n_t("services.db_label", loc),
+        "unit": "db/websdr.db",
+        "ok": h["ok"],
+        "active": "active" if h["ok"] else "failed",
+        "sub": i18n_t("services.db_sub", loc),
+        "enabled": i18n_t("services.db_enabled", loc),
+        "enabled_bool": True,
+        "runtime_human": h["detail"],
+        "last_error": "",
+    }
+
+
 @app.route("/services", methods=["GET", "POST"])
 @login_required
 def services_page():
     if request.method == "POST":
         key = (request.form.get("key") or "").strip()
         action = (request.form.get("action") or "").strip()
+        if key == "db":
+            # Datenbank ist kein systemd-Dienst (SQLite eingebettet) – eigene Aktionen
+            import db as _db
+
+            loc = getattr(g, "locale", "de")
+            if action == "check":
+                ok, msg = _db.integrity_ok(quick=False)
+                flash(i18n_t("db.check_ok", loc) if ok else i18n_t("db.check_err", loc, err=msg), "ok" if ok else "err")
+            elif action == "backup":
+                import db_backup
+
+                info = db_backup.backup_now(load_config().raw, tag="manual")
+                if info.get("ok"):
+                    flash(i18n_t("db.backup_ok", loc, name=info.get("name", "")), "ok")
+                else:
+                    flash(i18n_t("db.backup_err", loc, err=info.get("error", "?")), "err")
+            get_logger("WEB").info("Datenbank %s", action)
+            return redirect(url_for("services_page"))
         ok, msg = service_control(key, action)
         flash(msg, "ok" if ok else "err")
         get_logger("WEB").info("Dienst %s %s → %s", key, action, "ok" if ok else msg)
@@ -1787,6 +1824,7 @@ def services_page():
     return render_template(
         "services.html",
         services=all_statuses(),
+        db_svc=_db_service_row(getattr(g, "locale", "de")),
     )
 
 

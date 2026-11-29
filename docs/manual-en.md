@@ -282,6 +282,7 @@ SD thresholds, free space USB/NAS, last recording, open upload jobs.
 | Row | Meaning |
 |---|---|
 | SDR, USB, NAS, FTP, time server, player | Target/feature: OK / off / error + detail |
+| Database | SQLite catalog: size, number of recordings, age of the last backup. **Error** if the check fails, the last backup failed or is older than 3 days (chapter 14) |
 | Display | Touch display attached? Active/Standby/error |
 | Local audio | USB sound card ready? |
 | Service reception / upload / web / display | systemd running? Autostart on/off? |
@@ -443,7 +444,7 @@ List of channels; **New** opens the editor.
 
 ### After a failure: refill targets
 
-See [Backup](#14-backup): restore bundle, remount USB/NAS, sync USB↔NAS, rebuild index, re-upload.
+See [Backup](#14-backup) (especially “Backup and restore at a glance” and “When storage targets are unreachable”): restore bundle, remount USB/NAS, sync USB↔NAS, rebuild index, re-upload.
 
 ---
 
@@ -550,6 +551,8 @@ Table per service (reception, upload, web, display):
 
 Reception ends recordings cleanly (SIGTERM). Stopping web disconnects your config page.
 
+The table also contains a **Database (SQLite)** row. It is not a separate systemd service but an embedded database running inside the upload service, so there is no start/stop. It shows state, size, recordings and the age of the last backup; buttons: **Check** (full integrity check), **Back up now** (snapshot) and **Manage** (Backup page, chapter 14).
+
 ---
 
 ## 12. Network
@@ -654,6 +657,90 @@ Command line (on the Pi, in `~/websdr/bin`):
 
 **E) Database damaged / SD card replaced:** install WebSDR, import the config bundle, attach the USB/NAS holding `backup/db/` and restore the newest snapshot under **Backup → Recording database** (or rebuild). The upload service then keeps verifying delivery state by itself.
 
+### Backup and restore at a glance
+
+This section summarises **what** is backed up, **how** a restore proceeds and **what happens when storage targets are unreachable**.
+
+#### What is backed up, and how?
+
+| What | Where | When | Retention |
+|---|---|---|---|
+| Recordings (MP3 + JSON + waveform) | Always written to the **SD** first (`recordings/<relay>/<day>/`), then delivered to every enabled target **USB**, **NAS**, **FTP** | continuously, newest first | SD: `local_days` (default 7 days) and only once all required targets have the file; USB/NAS: by “clean up below … GB free” or retention days; FTP: `remote_days` |
+| Database (catalog, delivery state, config history) | **SD** (`~/websdr/db_backups`) and **every enabled USB/NAS** under `backup/db/` | daily; also before every update and via **Back up now** | 7 locally, 14 per drive |
+| Config bundle (`config-bundle.json`, branding) | every enabled USB/NAS under `backup/` | refreshed automatically when the copy is older than one hour; immediately with **Mirror now** | latest version only |
+| Config versions | in the database (hence in every database snapshot); additionally `~/websdr/config_backups` | on every save | database: 200 versions, `config_backups`: 30 files |
+| Passwords (FTP, NAS, login) | only in the bundle, only with **Secrets on disk** ticked or on manual export | – | – |
+| Index / player page | regenerated from the recordings; copy on USB/NAS under `data/` | on every new recording (changed files only) | – |
+
+Important: a database backup contains **no audio files**. The recordings themselves are only protected by USB, NAS and FTP – they are the real backup. At least **one** target besides the SD should always be enabled and reachable.
+
+#### Backing up manually
+
+1. **Backup → Recording database → Back up now** takes a snapshot immediately and mirrors it to every reachable drive. The “Last backup” line shows time, file name and errors.
+2. **Backup → Mirror now** writes the config bundle to USB/NAS.
+3. **Export** (with/without secrets) downloads the bundle to your PC – recommended as an extra copy in case USB and NAS fail at the same time.
+4. Command line: `../venv/bin/python db_tools.py backup`.
+
+#### Restore – how it proceeds
+
+| Situation | What to do | Duration (rule of thumb) |
+|---|---|---|
+| Database damaged or missing (e.g. power loss) | **Nothing.** The upload service notices at startup, restores the newest usable snapshot and reconciles it with the files. The damaged file is kept as `websdr.db.corrupt-…`. | seconds to a few minutes |
+| Bring back a specific older state | **Backup → Recording database**: pick a snapshot → **Restore selected snapshot** | about 16 s with 100,000 recordings |
+| No usable snapshot | **Rebuild database from files** (or `db_tools.py rebuild`) | about 1 minute per 100,000 recordings |
+| `config.json` lost or saved wrongly | **Backup → Config history** → pick a version → restore; then restart services. Alternatively the bundle from USB/NAS (**Restore from disk**) | seconds |
+| New SD card | Install WebSDR (chapter 2) → import the bundle → attach USB/NAS → restore the newest database snapshot | chapter 2 + a few minutes |
+
+When a snapshot is restored, this happens in order:
+
+1. The chosen snapshot is unpacked and **verified** (integrity, tables). If it is damaged the process aborts and the current state stays untouched.
+2. The **current state is saved first** (snapshot tagged `prerestore`). Such safety copies are never chosen automatically as the “newest state”.
+3. The content is replaced – also while services are running; no restart needed.
+4. The catalog is **reconciled with the actual files**: recordings made after the snapshot are added; recordings no longer present locally are marked “not local”; the USB/NAS archive catalog is re-read and the index regenerated.
+5. If `config.json` is missing it is recreated from the config history.
+6. A message states how many recordings were added and how many are no longer local.
+
+A **rebuild from files** determines delivery state anew: recordings older than 24 hours count as done for FTP (the ongoing reconcile fetches missing files); for USB/NAS a recording counts as done if the MP3 exists in the archive, otherwise it stays open and is uploaded. It runs in the background; progress is shown on the **Recording database** card.
+
+#### When storage targets are unreachable
+
+**Basic principle:** recording **always goes to the SD first**. A USB, NAS or FTP outage does not stop recording; files stay in the queue and are delivered automatically once the target is back (newest recordings first). Failed deliveries are retried after about a minute; USB and NAS are checked and remounted if needed on every pass.
+
+**How you notice**
+
+| Where | Sign |
+|---|---|
+| **Status → Connections** | The target’s row (USB, NAS, FTP) shows **error** with detail (e.g. “not mounted”, login, timeout) |
+| **Status → Storage & queue** | Open jobs per target rise; “last errors” names the reason |
+| **Status → Operation** | SD guard shows warning or stop |
+| **Backup → Recording database** | In the list of saved states, new snapshots lack the USB/NAS entries (LOCAL only); “Last backup” shows an error if the backup itself fails |
+| **Logs → Upload** | Lines like “FTP not reachable … USB/NAS still tried” |
+
+**What happens meanwhile**
+
+- Other targets keep working: if only the NAS is down, USB and FTP run normally.
+- The SD is **not cleaned up** while a required target does not yet have the file – recordings are never deleted before they are safely elsewhere. The price is that the SD fills up.
+- When free space gets low, the **SD guard** warns (default: below 2 GB), **recording stops** below 1 GB and resumes at 3 GB (thresholds under **Storage → SD guard**). Recordings during the stop are missing.
+- Database snapshots continue on the SD; a drive attached later receives the newest snapshot. As long as no USB/NAS is reachable, the database backup exists on the SD only.
+- **Ignore NAS if FTP ok** (Storage → targets) removes the NAS from the required targets while FTP works – a long NAS outage then does not block SD cleanup.
+
+**What to do**
+
+| Target | Check and fix |
+|---|---|
+| **USB** | Stick/drive attached and powered? Cable? Read the status under **Storage → USB**, correct **UUID** selected (re-pick after swapping the stick), **Mount**. Damaged filesystem? Check on a PC. |
+| **NAS** | NAS on and reachable? Server, share, user, password, SMB version correct? Under **Storage → NAS** use **Test**, then **Mount**. |
+| **FTP** | Under **Storage → FTP** use **Save & test**: check host, port, user, password, FTPS/TLS and passive mode; on the server check free space and login lockouts. |
+| **All** | Check network (chapter 12) and time (chapter 13) – wrong time breaks FTPS certificates and NAS logins. |
+
+**Afterwards**
+
+1. Wait a moment: the upload service works off the backlog by itself. The open-jobs counter under **Status → Storage & queue** must fall.
+2. If a drive was **swapped or reformatted**, the Pi re-reads it once automatically (archive catalog). Fill missing older files with **Backup → Sync NAS→USB / USB→NAS**.
+3. If **FTP was down for long** and SD retention (`local_days`) has meanwhile expired, the older days are missing online: **Backup → Re-upload** pushes them again from USB/NAS. If the index does not match, use **Rebuild index on disk**.
+4. If the SD stays full and recording is stopped (SD guard **stop**): first restore a reachable target so the SD can empty; adjust thresholds only afterwards.
+5. Recording gaps from the outage cannot be reconstructed.
+
 ---
 
 ## 15. Update
@@ -722,6 +809,8 @@ Listen selection, volume and mute are saved and restored automatically after eve
 | Display stays on | “Auto power-off” checkbox |
 | Display dark | Brightness; LED polarity; service |
 | After stick change nothing stored | Re-pick USB UUID, mount, sync |
+| USB/NAS/FTP unreachable, queue growing | Chapter 14 → “When storage targets are unreachable”; watch the SD guard and free SD space |
+| Database “damaged” message / recordings missing in catalog | Chapter 14 → “Restore – how it proceeds” |
 | No network after change | 120 s confirm / rollback |
 
 Deeper technical notes: `DOKU.md`. Short install also in `README.md`.
