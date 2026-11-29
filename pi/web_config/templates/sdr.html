@@ -124,12 +124,17 @@
       <label>{{ _('sdr.bitrate') }}
         <input name="mp3_bitrate_kbps" type="number" value="{{ audio.mp3_bitrate_kbps }}">
       </label>
+      <label>{{ _('sdr.split_minutes') }}
+        <input name="split_minutes" type="number" min="0" step="0.5"
+               value="{{ audio.get('split_minutes', 5) }}">
+      </label>
       <label class="row-check rx-check-field">
         <input type="checkbox" name="discard_noise_only" value="1"
                {% if audio.get('discard_noise_only', True) %}checked{% endif %}>
         {{ _('sdr.discard_noise') }}
       </label>
     </div>
+    <p class="muted">{{ _('sdr.split_minutes_help') }}</p>
     <p class="muted">{{ _('sdr.discard_noise_help') }}</p>
     <div class="actions">
       <button class="btn" type="submit" name="action" value="save_audio">{{ _('common.save') }}</button>

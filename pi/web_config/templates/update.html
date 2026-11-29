@@ -78,7 +78,10 @@
     if (window.WebsdrReconnect && WebsdrReconnect.runUpdateApply) {
       var res = await WebsdrReconnect.runUpdateApply(applyFetch, {
         healthUrl: {{ url_for("api_health")|tojson }},
-        minWaitMs: 9000,
+        versionUrl: {{ url_for("api_update_version")|tojson }},
+        reloadUrl: {{ url_for("update_page")|tojson }},
+        minWaitMs: 10000,
+        timeoutMs: 180000,
       });
       if (!res.ok) alert(res.message || t("dash.update_failed"));
       btn.disabled = false;

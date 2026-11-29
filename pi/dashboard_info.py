@@ -491,34 +491,57 @@ def _connections(cfg, loc: str = "de") -> dict[str, Any]:
         else:
             sdr_label = "Prüfung fehlgeschlagen"
 
-    ftp = storage.get("ftp") or {}
+    from i18n_lib import t as i18n_t
     from ftp_creds import load_cred
+    from storage_nas import load_nas_cred, unc_path
 
+    not_configured = i18n_t("conn.not_configured", loc)
+    not_enabled = i18n_t("conn.not_enabled", loc)
+
+    ftp = storage.get("ftp") or {}
     cred = load_cred()
     ftp_configured = bool(cred.get("host") and cred.get("user"))
+    ftp_on = bool(ftp.get("enabled"))
+    if not ftp_configured:
+        ftp_detail = not_configured
+        ftp_ok = False
+    elif not ftp_on:
+        ftp_detail = not_enabled
+        ftp_ok = False
+    else:
+        ftp_detail = str(cred.get("host") or "—")
+        ftp_ok = True
 
     usb = storage.get("usb") or {}
     usb_st = status_for_config(usb, include_disks=False)
-    usb_mp = str(usb_st.get("mount_point") or usb.get("mount_point") or "").strip()
-    usb_detail = usb_mp or (
-        usb_st.get("message") or ("OK" if usb_st.get("mounted") else "nicht gemountet")
-    )
+    usb_configured = bool(str(usb.get("uuid") or usb_st.get("uuid") or "").strip())
+    usb_on = bool(usb.get("enabled"))
+    if not usb_configured:
+        usb_detail = not_configured
+        usb_ok = False
+    elif not usb_on:
+        usb_detail = not_enabled
+        usb_ok = False
+    else:
+        usb_mp = str(usb_st.get("mount_point") or usb.get("mount_point") or "").strip()
+        usb_detail = usb_mp or (
+            usb_st.get("message") or ("OK" if usb_st.get("mounted") else "nicht gemountet")
+        )
+        usb_ok = bool(usb_st.get("mounted"))
 
     nas = storage.get("nas") or {}
-    nas_ok, nas_msg = (False, "deaktiviert")
-    nas_detail = "deaktiviert"
-    if nas.get("enabled"):
-        from storage_nas import load_nas_cred, unc_path
-
-        nas_cred = load_nas_cred()
-        share = unc_path(nas_cred) if (nas_cred.get("server") and nas_cred.get("share")) else ""
+    nas_cred = load_nas_cred()
+    nas_configured = bool(nas_cred.get("server") and nas_cred.get("share"))
+    nas_on = bool(nas.get("enabled"))
+    nas_ok = False
+    if not nas_configured:
+        nas_detail = not_configured
+    elif not nas_on:
+        nas_detail = not_enabled
+    else:
+        share = unc_path(nas_cred)
         sub = str(nas_cred.get("subdir") or nas.get("subdir") or "").strip().strip("/")
-        if share and sub:
-            nas_detail = f"{share}/{sub}"
-        elif share:
-            nas_detail = share
-        else:
-            nas_detail = "Freigabe nicht konfiguriert"
+        nas_detail = f"{share}/{sub}" if sub else share
         nas_mp = Path(str(nas.get("mount_point") or "/mnt/websdr-nas"))
         nas_ok, nas_msg = is_mount_usable(nas_mp)
         if not nas_ok and nas_msg:
@@ -534,7 +557,7 @@ def _connections(cfg, loc: str = "de") -> dict[str, Any]:
 
     def _conn(enabled: bool, ok: bool, detail: str, *, disabled_ok: bool = True) -> dict[str, Any]:
         if not enabled:
-            return {"state": "disabled", "ok": True if disabled_ok else False, "detail": detail or "deaktiviert"}
+            return {"state": "disabled", "ok": True if disabled_ok else False, "detail": detail or not_enabled}
         return {"state": "ok" if ok else "error", "ok": ok, "detail": detail}
 
     # Zeitserver / NTP-Sync
@@ -557,8 +580,6 @@ def _connections(cfg, loc: str = "de") -> dict[str, Any]:
                     break
     except Exception:
         pass
-
-    from i18n_lib import t as i18n_t
 
     if not ntp_enabled:
         ntp_detail = i18n_t("conn.ntp_off", loc)
@@ -599,22 +620,14 @@ def _connections(cfg, loc: str = "de") -> dict[str, Any]:
 
     return {
         "sdr": _conn(True, sdr_ok and rx_active, sdr_label, disabled_ok=False),
-        "usb": _conn(
-            bool(usb.get("enabled")),
-            bool(usb_st.get("mounted")),
-            usb_detail,
-        ),
-        "nas": _conn(bool(nas.get("enabled")), nas_ok, nas_detail),
-        "ftp": _conn(
-            bool(ftp.get("enabled")),
-            ftp_configured,
-            f"{cred.get('host') or '—'}" if ftp_configured else "Zugangsdaten unvollständig",
-        ),
+        "usb": _conn(usb_on, usb_ok, usb_detail),
+        "nas": _conn(nas_on, nas_ok, nas_detail),
+        "ftp": _conn(ftp_on, ftp_ok, ftp_detail),
         "ntp": _conn(True, ntp_ok if ntp_enabled else False, ntp_detail, disabled_ok=False),
         "player": (
-            {"state": "ok", "ok": True, "detail": "aktiv (/player/)"}
+            {"state": "ok", "ok": True, "detail": i18n_t("conn.player_on", loc)}
             if player.get("enabled")
-            else {"state": "disabled", "ok": True, "detail": "deaktiviert"}
+            else {"state": "disabled", "ok": True, "detail": i18n_t("conn.player_off", loc)}
         ),
         "display": display_conn,
         "local_audio": audio_conn,

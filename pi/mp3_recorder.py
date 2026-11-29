@@ -77,6 +77,8 @@ class Mp3Recorder:
     audio_scale: float = 9.0e3
     # Reine Rausch-Clips vor lame verwerfen (abschaltbar im SDR-Tab)
     discard_noise_only: bool = True
+    # Lange Durchgänge in Segmente teilen (Minuten). 0 = aus.
+    split_minutes: float = 5.0
 
     _active: bool = False
     _pcm: bytearray = field(default_factory=bytearray)
@@ -86,6 +88,13 @@ class Mp3Recorder:
     @property
     def active(self) -> bool:
         return self._active
+
+    def _split_max_bytes(self) -> int:
+        mins = float(self.split_minutes or 0)
+        if mins <= 0:
+            return 0
+        # int16 mono → 2 Byte/Sample
+        return int(mins * 60.0 * self.sample_rate) * 2
 
     def start(self, prebuffer: Optional[np.ndarray] = None) -> None:
         """Neue Aufnahme beginnen; optional Vorlauf anhängen."""
@@ -112,6 +121,42 @@ class Mp3Recorder:
         else:
             pcm = np.clip(a, -32767, 32767).astype(np.int16)
         self._pcm.extend(pcm.tobytes())
+        self._maybe_split()
+
+    def _maybe_split(self) -> None:
+        """Bei langem OPEN: Segment abschließen und nahtlos weitermachen."""
+        max_b = self._split_max_bytes()
+        if max_b <= 0 or not self._active:
+            return
+        # Mehrere Segmente möglich, wenn ein Write-Block sehr groß wäre
+        while self._active and len(self._pcm) >= max_b:
+            chunk = bytes(self._pcm[:max_b])
+            rest = self._pcm[max_b:]
+            dur_s = (len(chunk) / 2) / float(self.sample_rate)
+            end_utc = _shift_utc(self._start_utc, dur_s)
+            stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+            job = _FinishJob(
+                relay_id=self.relay_id,
+                relay_name=self.relay_name,
+                frequency_hz=self.frequency_hz,
+                outdir=self.outdir,
+                sample_rate=self.sample_rate,
+                bitrate_kbps=self.bitrate_kbps,
+                discard_noise_only=bool(self.discard_noise_only),
+                pcm=chunk,
+                start_utc=self._start_utc,
+                end_utc=end_utc,
+                stamp=stamp,
+            )
+            _submit(job)
+            log.info(
+                "%s: Split nach %.1f min → Segment gespeichert, Aufnahme läuft weiter",
+                self.relay_name,
+                float(self.split_minutes),
+            )
+            self._pcm = bytearray(rest)
+            self._start_ts = time.time()
+            self._start_utc = end_utc
 
     def finish(self) -> None:
         """Aufnahme abschließen; Kodierung läuft im Hintergrund-Thread."""

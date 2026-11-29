@@ -213,6 +213,10 @@ def build_runtime_channels(
         recorder = None
         # Ohne Speicherziel (FTP/USB/NAS) nur Live-Mithören – kein Mp3Recorder.
         if r.record and recording_enabled:
+            try:
+                split_min = float(cfg.audio.get("split_minutes", 5))
+            except (TypeError, ValueError):
+                split_min = 5.0
             recorder = Mp3Recorder(
                 relay_id=r.id,
                 relay_name=r.name,
@@ -225,6 +229,7 @@ def build_runtime_channels(
                 discard_noise_only=(
                     bool(cfg.audio.get("discard_noise_only", True)) and not is_ssb
                 ),
+                split_minutes=max(0.0, split_min),
             )
 
         filt = ChannelAudioFilter(audio_rate, r.filter)

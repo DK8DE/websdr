@@ -24,7 +24,8 @@
   "audio": {
     "sample_rate_hz": 16000,
     "mp3_bitrate_kbps": 32,
-    "discard_noise_only": true
+    "discard_noise_only": true,
+    "split_minutes": 5
   },
 
   "paths": {

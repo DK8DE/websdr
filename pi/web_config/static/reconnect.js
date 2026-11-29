@@ -44,6 +44,12 @@
     document.documentElement.classList.add("websdr-reconnect-active");
   }
 
+  function setBody(text) {
+    if (!overlay) return;
+    var p = overlay.querySelector(".websdr-reconnect-body");
+    if (p) p.textContent = text;
+  }
+
   function hide() {
     if (overlay) overlay.hidden = true;
     document.documentElement.classList.remove("websdr-reconnect-active");
@@ -56,33 +62,82 @@
   }
 
   /**
-   * @param {{ healthUrl?: string, minWaitMs?: number, timeoutMs?: number, intervalMs?: number }} opts
+   * @param {{ healthUrl?: string, versionUrl?: string, expectCurrent?: string, beforeCurrent?: string, minWaitMs?: number, timeoutMs?: number, intervalMs?: number }} opts
    * @returns {Promise<boolean>} true wenn wieder erreichbar
    */
   async function waitUntilUp(opts) {
     opts = opts || {};
     var healthUrl = opts.healthUrl || "/api/health";
-    var minWaitMs = opts.minWaitMs != null ? opts.minWaitMs : 4500;
-    var timeoutMs = opts.timeoutMs != null ? opts.timeoutMs : 120000;
-    var intervalMs = opts.intervalMs != null ? opts.intervalMs : 1000;
+    var versionUrl = opts.versionUrl || "/api/update/version";
+    var expectCurrent = opts.expectCurrent || "";
+    var beforeCurrent = opts.beforeCurrent || "";
+    var minWaitMs = opts.minWaitMs != null ? opts.minWaitMs : 10000;
+    var timeoutMs = opts.timeoutMs != null ? opts.timeoutMs : 180000;
+    var intervalMs = opts.intervalMs != null ? opts.intervalMs : 1200;
     var started = Date.now();
+    var sawDown = false;
+    var stableOk = 0;
 
     show(opts);
     if (minWaitMs > 0) await sleep(minWaitMs);
 
     while (Date.now() - started < timeoutMs) {
+      var healthOk = false;
       try {
         var r = await fetch(healthUrl, {
           method: "GET",
           credentials: "same-origin",
           cache: "no-store",
         });
-        if (r.ok) {
+        healthOk = !!r.ok;
+      } catch (_) {
+        sawDown = true;
+        stableOk = 0;
+        await sleep(intervalMs);
+        continue;
+      }
+
+      if (!healthOk) {
+        sawDown = true;
+        stableOk = 0;
+        await sleep(intervalMs);
+        continue;
+      }
+
+      // Version prüfen: nach Apply soll die neue VERSION sichtbar sein
+      var versionOk = true;
+      if (expectCurrent || beforeCurrent) {
+        try {
+          var vr = await fetch(versionUrl, {
+            method: "GET",
+            credentials: "same-origin",
+            cache: "no-store",
+          });
+          if (vr.ok) {
+            var vd = await vr.json();
+            var cur = String((vd && vd.current) || "");
+            if (expectCurrent) {
+              versionOk = cur === String(expectCurrent);
+            } else if (beforeCurrent) {
+              versionOk = cur && cur !== String(beforeCurrent);
+            }
+          } else {
+            versionOk = false;
+          }
+        } catch (_) {
+          versionOk = false;
+        }
+      }
+
+      if (healthOk && versionOk) {
+        stableOk += 1;
+        // Nach erkanntem Neustart 2× OK abwarten; ohne Down reicht 1× nach minWait
+        if (stableOk >= (sawDown ? 2 : 1)) {
           hide();
           return true;
         }
-      } catch (_) {
-        /* Dienst noch down – weiter pollen */
+      } else {
+        stableOk = 0;
       }
       await sleep(intervalMs);
     }
@@ -98,16 +153,34 @@
     opts = opts || {};
     show({
       title: t("update.wait_title", "Update läuft …"),
-      body: t("update.wait_body", "Bitte warten – die Seite lädt automatisch neu."),
+      body: t(
+        "update.wait_body",
+        "Bitte warten – Pakete werden geladen. Das kann einige Minuten dauern. Die Seite lädt danach automatisch neu."
+      ),
     });
     var applyOk = false;
     var message = "";
+    var newCurrent = "";
+    var beforeCurrent = "";
+    try {
+      var br = await fetch(opts.versionUrl || "/api/update/version", {
+        method: "GET",
+        credentials: "same-origin",
+        cache: "no-store",
+      });
+      if (br.ok) {
+        var bd = await br.json();
+        beforeCurrent = String((bd && bd.current) || "");
+      }
+    } catch (_) {}
+
     try {
       var r = await fetchPromise;
       try {
         var d = await r.json();
         applyOk = !!d.ok;
         message = d.message || "";
+        newCurrent = String(d.current || "");
       } catch (_) {
         // Antwort abgeschnitten durch Neustart
         applyOk = true;
@@ -121,21 +194,49 @@
       return { ok: false, message: message || t("dash.update_failed", "Update fehlgeschlagen") };
     }
 
+    setBody(
+      t(
+        "update.wait_restart",
+        "Update fertig. Webdienst startet neu – die Seite lädt automatisch."
+      )
+    );
+
     var up = await waitUntilUp({
       healthUrl: opts.healthUrl,
-      minWaitMs: opts.minWaitMs != null ? opts.minWaitMs : 4500,
-      timeoutMs: opts.timeoutMs,
+      versionUrl: opts.versionUrl || "/api/update/version",
+      expectCurrent: newCurrent || "",
+      beforeCurrent: beforeCurrent || "",
+      minWaitMs: opts.minWaitMs != null ? opts.minWaitMs : 10000,
+      timeoutMs: opts.timeoutMs != null ? opts.timeoutMs : 180000,
       title: t("update.wait_title", "Neustart …"),
-      body: t("update.wait_restart", "Webdienst startet neu. Die Seite lädt automatisch."),
+      body: t(
+        "update.wait_restart",
+        "Update fertig. Webdienst startet neu – die Seite lädt automatisch."
+      ),
     });
     if (up) {
-      global.location.reload();
+      // Frische GitHub-Prüfung / Session bereinigen
+      var dest = opts.reloadUrl || (global.location.pathname + "?updated=1");
+      if (dest.indexOf("updated=") < 0) {
+        dest += (dest.indexOf("?") >= 0 ? "&" : "?") + "updated=1";
+      }
+      global.location.href = dest;
       return { ok: true, message: message };
     }
     hide();
+    // Timeout: trotzdem Reload mit updated=1, damit Status nicht „veraltet“ klebt
+    try {
+      global.location.href =
+        (opts.reloadUrl || global.location.pathname) +
+        ((opts.reloadUrl || global.location.pathname).indexOf("?") >= 0 ? "&" : "?") +
+        "updated=1";
+    } catch (_) {}
     return {
       ok: false,
-      message: t("update.wait_timeout", "Zeitüberschreitung – bitte Seite manuell neu laden."),
+      message: t(
+        "update.wait_timeout",
+        "Zeitüberschreitung – bitte die Seite neu laden und unter Update erneut prüfen."
+      ),
     };
   }
 

@@ -77,7 +77,8 @@ class StreamReader:
         while not self._stop.is_set():
             try:
                 req = urllib.request.Request(url, headers={"Connection": "close", "User-Agent": "websdr-local-audio/1"})
-                with urllib.request.urlopen(req, timeout=8) as resp:
+                # Kurzes Socket-Timeout: nach multi-rx-Neustart schnell neu verbinden
+                with urllib.request.urlopen(req, timeout=3) as resp:
                     # WAV-Header überspringen (44 Bytes typisch)
                     header = resp.read(44)
                     if len(header) < 44 or header[:4] != b"RIFF":

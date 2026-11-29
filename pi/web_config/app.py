@@ -324,6 +324,18 @@ def _restart_multi_rx() -> tuple[bool, str]:
     ok, msg = service_control("multi-rx", "restart")
     if ok:
         clear_restart_needed()
+        # LiveHub stirbt mit dem Empfang; Display/Mithören neu anbinden,
+        # falls der lokale Panel-Dienst läuft (sonst bleibt der Stream tot).
+        try:
+            disp = service_status("display")
+            if disp.get("active") == "active":
+                dok, dmsg = service_control("display", "restart")
+                if dok:
+                    msg = f"{msg} Display/Mithören neu verbunden."
+                else:
+                    msg = f"{msg} Display-Neustart: {dmsg}"
+        except Exception as exc:  # noqa: BLE001
+            msg = f"{msg} Display-Neustart übersprungen ({exc})."
     return ok, msg
 
 
@@ -433,6 +445,29 @@ def _store_update_check(info: dict[str, Any]) -> None:
     session.pop("update_dismissed", None)
 
 
+def _sync_update_check_with_disk() -> dict[str, Any]:
+    """Session-Update-Info an die echte VERSION-Datei anpassen (nach Apply/Reload)."""
+    info = dict(session.get("update_check") or {})
+    try:
+        from websdr_update import current_version, is_newer
+
+        live = current_version()
+    except Exception:
+        return info
+    if not info:
+        return {"ok": True, "current": live, "latest": None, "newer": False}
+    info["current"] = live
+    latest = str(info.get("latest") or "").strip()
+    if latest:
+        info["newer"] = is_newer(latest, live)
+        if not info["newer"]:
+            info["asset_url"] = None
+            info["ok"] = True
+            info["error"] = None
+    session["update_check"] = info
+    return info
+
+
 @app.route("/login", methods=["GET", "POST"])
 def login():
     if request.method == "POST":
@@ -499,7 +534,7 @@ def dashboard():
         relays=relays,
         live_channels=live_channels,
         net_pending=pending_info(),
-        update_check=session.get("update_check") or {},
+        update_check=_sync_update_check_with_disk(),
         update_dismissed=bool(session.get("update_dismissed")),
     )
 
@@ -759,6 +794,11 @@ def sdr_settings():
             audio["sample_rate_hz"] = int(float(request.form.get("audio_sample_rate_hz") or 16000))
             audio["mp3_bitrate_kbps"] = int(float(request.form.get("mp3_bitrate_kbps") or 32))
             audio["discard_noise_only"] = "discard_noise_only" in request.form
+            try:
+                split_m = float(request.form.get("split_minutes") or 5)
+            except (TypeError, ValueError):
+                split_m = 5.0
+            audio["split_minutes"] = max(0.0, split_m)
             cfg.raw = raw
             save_config(cfg, CONFIG_PATH)
             _flash("flash.sdr_saved", "ok")
@@ -923,6 +963,10 @@ def sdr_settings():
         audio_view["discard_noise_only"] = True
     else:
         audio_view["discard_noise_only"] = bool(audio_view.get("discard_noise_only"))
+    try:
+        audio_view["split_minutes"] = max(0.0, float(audio_view.get("split_minutes", 5)))
+    except (TypeError, ValueError):
+        audio_view["split_minutes"] = 5.0
     from sdr_device import STAGE_GAIN_DRIVERS
 
     return render_template(
@@ -2944,7 +2988,7 @@ def update_page():
             return redirect(url_for("dashboard"))
         if action == "apply":
             # Form-Apply nur als Fallback; UI nutzt /api/update/apply + Reconnect-Overlay
-            from websdr_update import apply_update
+            from websdr_update import apply_update, current_version
 
             info = session.get("update_check") or {}
             url = request.form.get("asset_url") or info.get("asset_url")
@@ -2952,16 +2996,31 @@ def update_page():
             if ok:
                 session.pop("update_dismissed", None)
                 session.pop("update_check", None)
-                _flash("flash.update_ok", "ok")
+                _flash("flash.update_ok", "ok", ver=current_version())
             else:
                 _flash("flash.update_fail", "err", msg=msg)
             return redirect(url_for("update_page"))
+        return redirect(url_for("update_page"))
+
+    # Nach Overlay-Reload: ?updated=1 → frisch gegen GitHub prüfen
+    if request.args.get("updated") == "1":
+        session.pop("update_check", None)
+        _store_update_check(_run_update_check(timeout=12.0))
+        info = session.get("update_check") or {}
+        if not info.get("newer"):
+            _flash("flash.update_ok", "ok", ver=info.get("current") or "")
         return redirect(url_for("update_page"))
 
     info = session.get("update_check")
     if not info:
         _store_update_check(_run_update_check(timeout=8.0))
         info = session.get("update_check") or {}
+    else:
+        # Nach manuellem Reload während/nach Apply: VERSION von Disk, nicht Session-Leiche
+        info = _sync_update_check_with_disk()
+        if info.get("newer") and info.get("latest"):
+            # Optional schnell nachziehen, wenn Disk schon aktuell wirkt
+            pass
     return render_template(
         "update.html",
         update_check=info,
@@ -2975,6 +3034,18 @@ def api_update_check():
     info = _run_update_check(timeout=12.0)
     _store_update_check(info)
     return jsonify(info)
+
+
+@app.route("/api/update/version")
+def api_update_version():
+    """Installierte VERSION ohne GitHub (Polling nach Apply, ohne Login)."""
+    try:
+        from websdr_update import current_version
+
+        ver = current_version()
+    except Exception as exc:  # noqa: BLE001
+        return jsonify({"ok": False, "current": None, "error": str(exc)}), 500
+    return jsonify({"ok": True, "current": ver}), 200, {"Cache-Control": "no-store"}
 
 
 @app.route("/api/update/dismiss", methods=["POST"])
@@ -2997,16 +3068,18 @@ def api_health():
 def api_update_apply():
     if not check_csrf(session, request.form.get("csrf") or (request.json or {}).get("csrf")):
         return jsonify({"ok": False, "error": "CSRF"}), 400
-    from websdr_update import apply_update
+    from websdr_update import apply_update, current_version
 
     body = request.get_json(silent=True) or {}
     url = body.get("asset_url") or request.form.get("asset_url")
     ok, msg = apply_update(asset_url=url or None)
+    ver = current_version()
     if ok:
         session.pop("update_dismissed", None)
         # Kein GitHub-Check hier: Web-Neustart folgt verzögert; Antwort muss schnell raus.
         session.pop("update_check", None)
-    return jsonify({"ok": ok, "message": msg})
+        session.modified = True
+    return jsonify({"ok": ok, "message": msg, "current": ver})
 
 
 # Live-Streams halten Waitress-Worker dauerhaft belegt → Config-UI stirbt sonst ab.

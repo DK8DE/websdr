@@ -236,18 +236,21 @@ class AlsaOutputSink:
         )
         self._monitor_thread.start()
 
-    def _set_active_relay(self, relay_id: str) -> None:
+    def _set_active_relay(self, relay_id: str, *, force: bool = False) -> None:
         """Aktiven Stream wechseln; wird nur vom Prioritäts-Thread aufgerufen."""
         relay_id = str(relay_id or "")
         with self._lock:
-            if relay_id == self._relay_id:
+            if relay_id == self._relay_id and not force:
                 return
             old = self._stream
             self._stream = None
             self._relay_id = relay_id
             self._start_fade(True)
         if old is not None:
-            old.stop()
+            try:
+                old.stop()
+            except Exception:
+                pass
         if not relay_id:
             return
         stream = StreamReader(relay_id)
@@ -262,30 +265,67 @@ class AlsaOutputSink:
                 stream.stop()
 
     def _monitor_worker(self) -> None:
-        """Erstes offene Relais gewinnt; weitere Signale warten bis es schließt."""
+        """Erstes offene Relais gewinnt; weitere Signale warten bis es schließt.
+
+        Nach multi-rx-/LiveHub-Neustart: leeren Status erkennen, toten Stream
+        verwerfen und bei wiederkehrendem Hub neu verbinden (ohne Display-Neustart).
+        """
         previous_open: set[str] = set()
+        hub_down = False
+        stale_ticks = 0
         while not self._stop.is_set():
             with self._lock:
                 monitored = list(self._monitored)
                 active = self._relay_id
+                stream_ok = bool(self._stream and self._stream.connected)
             if not monitored:
                 previous_open.clear()
+                hub_down = False
+                stale_ticks = 0
                 time.sleep(0.1)
                 continue
             live = fetch_live_status()
             channels = live.get("channels") if isinstance(live, dict) else {}
             if not isinstance(channels, dict) or not channels:
+                # LiveHub weg (Empfang neu gestartet) → aktiven Stream sofort lösen
+                if not hub_down:
+                    log.info("LiveHub nicht erreichbar – Mithören pausiert")
+                hub_down = True
+                previous_open.clear()
+                stale_ticks = 0
+                if active:
+                    self._set_active_relay("")
                 time.sleep(0.15)
                 continue
+            if hub_down:
+                log.info("LiveHub wieder da – Mithören verbindet neu")
+                hub_down = False
+                previous_open.clear()
+                stale_ticks = 0
+                if active:
+                    # Alten Stream verwerfen; Auswahl läuft unten neu
+                    self._set_active_relay("")
+                    active = ""
             open_now = {
                 rid for rid in monitored
                 if isinstance(channels.get(rid), dict) and bool(channels[rid].get("open"))
             }
             if active and active in open_now:
-                # Aktives Signal behält Priorität; alle weiteren werden ignoriert.
+                if stream_ok:
+                    stale_ticks = 0
+                    previous_open = open_now
+                    time.sleep(0.08)
+                    continue
+                # Kanal offen, Stream tot (z. B. nach Hub-Neustart ohne leeren Status)
+                stale_ticks += 1
+                if stale_ticks >= 3:
+                    log.info("Stream %s tot trotz OPEN – Neuverbindung", active)
+                    self._set_active_relay(active, force=True)
+                    stale_ticks = 0
                 previous_open = open_now
                 time.sleep(0.08)
                 continue
+            stale_ticks = 0
             if active:
                 self._set_active_relay("")
             newly_open = [rid for rid in monitored if rid in open_now and rid not in previous_open]

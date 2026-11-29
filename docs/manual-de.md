@@ -328,6 +328,7 @@ Wenn der Empfang läuft, kann das Hinzufügen gesperrt sein – Empfang kurz sto
 |---|---|
 | Audio-Abtastrate | Abtastrate der NF (typisch 16000) |
 | MP3-Bitrate | Qualität/Größe der Aufnahmen |
+| **Datei splitten nach (Minuten)** | Lange Durchgänge ohne Squelch-Zu werden periodisch in neue MP3s geteilt (früher im Player). Standard **5**, **0** = aus |
 | Haken **Rausch-only verwerfen** | Clips ohne echtes Signal nicht speichern |
 | Speichern / Speichern & Empfang neu starten | Config schreiben; zweiter Button wendet sofort an |
 

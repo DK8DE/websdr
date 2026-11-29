@@ -328,6 +328,7 @@ If reception is running, adding may be locked – stop reception briefly.
 |---|---|
 | Audio sample rate | AF rate (typically 16000) |
 | MP3 bitrate | Quality/size of recordings |
+| **Split file after (minutes)** | Long openings without squelch close are split into new MP3s (appear sooner in the player). Default **5**, **0** = off |
 | **Discard noise-only** checkbox | Do not keep clips without real signal |
 | Save / Save & restart reception | Write config; second button applies immediately |
 
