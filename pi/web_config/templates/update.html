@@ -21,11 +21,11 @@
       <div class="k">{{ _('update.state') }}</div>
       <div class="v">
         {% if update_check.newer %}
-          <span class="flash warn" style="display:inline;padding:.15rem .45rem">{{ _('update.newer') }}</span>
+          <span class="badge warn">{{ _('update.newer') }}</span>
         {% elif update_check.ok %}
           {{ _('update.up_to_date') }}
         {% else %}
-          <span class="flash err" style="display:inline;padding:.15rem .45rem">{{ update_check.error or _('common.error') }}</span>
+          <span class="badge err">{{ update_check.error or _('common.error') }}</span>
         {% endif %}
       </div>
     </div>

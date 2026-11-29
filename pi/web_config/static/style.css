@@ -817,6 +817,10 @@ th {
 }
 .badge.on { background: var(--ok-soft); color: var(--ok); }
 .badge.off { background: var(--status-bg); color: var(--muted); border: 1px solid var(--line); }
+.badge.warn { background: #fff4e5; color: var(--warn); border: 1px solid #f0d2a0; white-space: nowrap; }
+html[data-theme="dark"] .badge.warn { background: #3a2f17; border-color: #6b5a2e; }
+.badge.err { background: #f8e8e8; color: var(--danger); border: 1px solid #e0b4b4; }
+html[data-theme="dark"] .badge.err { background: #3a1f1f; border-color: #6b2e2e; }
 
 .status-ok { color: var(--ok); font-weight: 700; }
 .status-err { color: var(--danger); font-weight: 700; }
