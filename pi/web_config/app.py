@@ -431,6 +431,15 @@ def _run_update_check(*, timeout: float = 8.0) -> dict[str, Any]:
 
 
 def _store_update_check(info: dict[str, Any]) -> None:
+    notes = str(info.get("notes") or "")
+    changelog = str(info.get("changelog_url") or info.get("release_url") or "").strip()
+    # GitHub-Release-Body enthält oft „Full Changelog: https://…/compare/…“
+    if notes:
+        import re
+
+        m = re.search(r"https://github\.com/\S+/compare/\S+", notes)
+        if m:
+            changelog = m.group(0).rstrip(").,;")
     session["update_check"] = {
         "ok": bool(info.get("ok")),
         "current": info.get("current"),
@@ -439,10 +448,50 @@ def _store_update_check(info: dict[str, Any]) -> None:
         "repo": info.get("repo") or "",
         "asset_url": info.get("asset_url"),
         "asset_name": info.get("asset_name"),
-        "notes": info.get("notes") or "",
+        "notes": notes,
+        "notes_html": _linkify_release_notes(notes),
+        "release_url": info.get("release_url") or "",
+        "changelog_url": changelog,
         "error": info.get("error"),
     }
     session.pop("update_dismissed", None)
+
+
+def _linkify_release_notes(text: str) -> str:
+    """Release-Hinweise: URLs klickbar (neues Fenster), einfaches **fett**."""
+    import html
+    import re
+
+    from markupsafe import Markup
+
+    s = html.escape(text or "")
+    s = re.sub(r"\*\*([^*]+)\*\*", r"<strong>\1</strong>", s)
+
+    def _url(m: re.Match[str]) -> str:
+        url = m.group(0).rstrip(").,;")
+        return f'<a href="{url}" target="_blank" rel="noopener">{url}</a>'
+
+    s = re.sub(r"https?://[^\s<>\"']+", _url, s)
+    return Markup(s)
+
+
+def _enrich_update_check(info: dict[str, Any]) -> dict[str, Any]:
+    """notes_html / changelog_url nachziehen (auch für alte Session-Einträge)."""
+    info = dict(info or {})
+    notes = str(info.get("notes") or "")
+    if notes:
+        info["notes_html"] = _linkify_release_notes(notes)
+    if notes and not str(info.get("changelog_url") or "").strip():
+        import re
+
+        m = re.search(r"https://github\.com/\S+/compare/\S+", notes)
+        if m:
+            info["changelog_url"] = m.group(0).rstrip(").,;")
+        elif info.get("release_url"):
+            info["changelog_url"] = info["release_url"]
+        elif info.get("repo"):
+            info["changelog_url"] = f"https://github.com/{info['repo']}/releases"
+    return info
 
 
 def _sync_update_check_with_disk() -> dict[str, Any]:
@@ -453,7 +502,7 @@ def _sync_update_check_with_disk() -> dict[str, Any]:
 
         live = current_version()
     except Exception:
-        return info
+        return _enrich_update_check(info)
     if not info:
         return {"ok": True, "current": live, "latest": None, "newer": False}
     info["current"] = live
@@ -464,6 +513,7 @@ def _sync_update_check_with_disk() -> dict[str, Any]:
             info["asset_url"] = None
             info["ok"] = True
             info["error"] = None
+    info = _enrich_update_check(info)
     session["update_check"] = info
     return info
 
@@ -3021,6 +3071,7 @@ def update_page():
         if info.get("newer") and info.get("latest"):
             # Optional schnell nachziehen, wenn Disk schon aktuell wirkt
             pass
+    info = _enrich_update_check(info)
     return render_template(
         "update.html",
         update_check=info,

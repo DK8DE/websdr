@@ -195,6 +195,7 @@
   "player.next_month": "Next month",
   "player.prev_rec": "Previous recording",
   "player.next_rec": "Next recording",
+  "player.jump_live": "Jump to current time",
   "player.play": "Play",
   "player.pause": "Pause",
   "player.download_mp3": "Download recording as MP3",

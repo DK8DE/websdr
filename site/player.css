@@ -390,8 +390,10 @@ html.consent-open body { padding-bottom: 7.5rem; }
   }
   .player.linked-bottom .cal { display: none; }
 
-  /* Kalender seitlich weggeklappt: Zeitleisten nutzen die volle Breite */
+  /* Vor JS und zugeklappt: Kalender zu – kein Aufblitzen beim ersten Besuch */
+  .player:not(.cal-ready), .relay-group:not(.cal-ready) .player,
   .player.cal-closed, .relay-group.cal-closed .player { grid-template-columns: 0 1fr; column-gap: 0; }
+  .player:not(.cal-ready) .cal, .relay-group:not(.cal-ready) .cal,
   .player.cal-closed .cal, .relay-group.cal-closed .cal { display: none; }
 
   .cal-side {

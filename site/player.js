@@ -384,7 +384,7 @@ class RelayPlayer {
       calTitle: q(".cal-title"), calGrid: q(".cal-grid"),
       date: q(".tl-date"), time: q(".tl-time"),
       tl: q(".tl"), canvas: q("canvas"), empty: q(".tl-empty"),
-      play: q(".btn-play"), prev: q(".btn-prev"), next: q(".btn-next"),
+      play: q(".btn-play"), prev: q(".btn-prev"), next: q(".btn-next"), live: q(".btn-live"),
       dl: q(".btn-dl"), mark: q(".btn-mark"), markLabel: q(".mark-label"),
       info: q(".rec-info"), sound: q(".p-sound"),
       zoomIn: q(".btn-zoom-in"), zoomOut: q(".btn-zoom-out"), zoomLabel: q(".zoom-label"),
@@ -401,6 +401,7 @@ class RelayPlayer {
     this.el.play.addEventListener("click", () => this.togglePlay());
     this.el.prev.addEventListener("click", () => this.jumpPrev());
     this.el.next.addEventListener("click", () => this.jumpNext());
+    if (this.el.live) this.el.live.addEventListener("click", () => this.jumpLive());
     this.el.dl.addEventListener("click", () => this.download());
     this.el.mark.addEventListener("click", () => this.toggleMark());
 
@@ -917,6 +918,35 @@ class RelayPlayer {
     const cur = this.selected();
     const r = await this.nextRec(cur ? cur.start : this.t);
     if (r) this.goTo(r);
+  }
+
+  /** Ans Live-Ende: Marker auf jetzt (aktuelle Zeit). */
+  async jumpLive() {
+    this.activate();
+    await this.loadIndex();
+    const now = Date.now();
+    this.t = now;
+    this.current = null;
+    this.awaitingNext = false;
+    await Promise.all([this.getHour(hourOf(now) - HOUR), this.getHour(hourOf(now))]);
+    const at = this.recAt(now);
+    if (at) this.current = at;
+    this.dirty = true;
+    if (this.playing) {
+      await this.continueAt(now);
+    } else {
+      this.updateUi();
+    }
+    // Gekoppelte Eingabe/Ausgabe mitziehen
+    if (this.group) {
+      for (const m of this.group.members) {
+        if (m === this) continue;
+        m.t = now;
+        m.current = m.recAt(now);
+        m.dirty = true;
+        m.updateUi();
+      }
+    }
   }
 
   goTo(rec) {
@@ -1545,10 +1575,12 @@ async function main() {
     side.className = "cal-side";
     side.title = t("player.toggle_cal");
     side.setAttribute("aria-label", t("player.toggle_cal"));
-    const calOpen = !!brandOpt().calendar_open;
+    // Standard: zugeklappt; nur bei explizitem Branding-Flag geöffnet
+    const calOpen = brandOpt().calendar_open === true;
     side.setAttribute("aria-expanded", String(calOpen));
     if (!calOpen) scope.classList.add("cal-closed");
     else scope.classList.remove("cal-closed");
+    scope.classList.add("cal-ready");
     side.innerHTML = '<svg viewBox="0 0 24 24"><path d="M14 7l-5 5 5 5z"/></svg>';
     side.addEventListener("click", () => {
       const closed = scope.classList.toggle("cal-closed");

@@ -12,7 +12,7 @@ from typing import Any, Optional
 from runtime_home import HOME
 
 EMBED_NAME_RE = re.compile(r"^[A-Z0-9][A-Z0-9_-]*\.html$")
-ASSET_V = "44"
+ASSET_V = "45"
 
 EMBED_HTML = """\
 <!DOCTYPE html>
@@ -76,6 +76,9 @@ EMBED_HTML = """\
           </button>
           <button type="button" class="btn btn-next" data-i18n-title="player.next_rec" data-i18n-aria="player.next_rec" title="Nächste Aufnahme" aria-label="Nächste Aufnahme">
             <svg viewBox="0 0 24 24"><path d="M16 5h2v14h-2zM4 5v14l11-7z"/></svg>
+          </button>
+          <button type="button" class="btn btn-live" data-i18n-title="player.jump_live" data-i18n-aria="player.jump_live" title="Zur aktuellen Zeit" aria-label="Zur aktuellen Zeit">
+            <svg viewBox="0 0 24 24"><path d="M4 5v14l8-7zM14 5v14l8-7z"/></svg>
           </button>
           <button type="button" class="btn btn-dl" data-i18n-title="player.download_mp3" title="Aufnahme als MP3 herunterladen">
             <svg viewBox="0 0 24 24"><path d="M11 3h2v10l3.5-3.5 1.4 1.4L12 16.8l-5.9-5.9 1.4-1.4L11 13zM5 19h14v2H5z"/></svg>

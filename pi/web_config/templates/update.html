@@ -50,10 +50,10 @@
   </form>
 </div>
 
-{% if update_check.notes %}
+{% if update_check.notes or update_check.notes_html %}
 <div class="card">
   <h2>{{ _('update.notes_h') }}</h2>
-  <pre class="log-view" style="white-space:pre-wrap">{{ update_check.notes }}</pre>
+  <div class="log-view" style="white-space:pre-wrap">{% if update_check.notes_html %}{{ update_check.notes_html|safe }}{% else %}{{ update_check.notes }}{% endif %}</div>
 </div>
 {% endif %}
 

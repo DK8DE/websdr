@@ -461,17 +461,37 @@ def deliver_ftp_one(rem: Remote, cfg: AppConfig, meta_path: Path, meta: dict) ->
         raise IOError(f"MP3 nach Upload nicht auf dem Server: {rdir}/{mp3.name}")
 
 
-def reconcile_ftp_missing(cfg: AppConfig, st: dict, rem: Remote, *, limit: int = 400) -> int:
+def _utc_age_seconds(iso: str) -> Optional[float]:
+    """Alter eines ISO-UTC-Zeitstempels in Sekunden; None wenn unparsebar."""
+    raw = (iso or "").strip()
+    if not raw:
+        return None
+    try:
+        if raw.endswith("Z"):
+            raw = raw[:-1] + "+00:00"
+        dt = datetime.fromisoformat(raw)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return max(0.0, (datetime.now(timezone.utc) - dt).total_seconds())
+    except ValueError:
+        return None
+
+
+def reconcile_ftp_missing(cfg: AppConfig, st: dict, rem: Remote, *, limit: int = 200) -> int:
     """
     completed am State, aber MP3 fehlt remote → wieder pending.
     Verhindert Online-Player mit 404 trotz „fertig“.
+
+    MLSD-Fehler zählen nicht als „alles fehlt“ (sonst Massen-Requeue).
+    Frisch completed Dateien haben Grace-Zeit gegen Race mit Listing.
     """
     n = 0
     checked = 0
-    # Tagesordner-Cache: ein MLSD pro Ordner statt SIZE je Datei
-    listing_cache: dict[str, dict[str, int]] = {}
+    # Tagesordner-Cache: ein MLSD pro Ordner statt SIZE je Datei.
+    # None = Listing fehlgeschlagen → Tag überspringen, nicht leeren.
+    listing_cache: dict[str, Optional[dict[str, int]]] = {}
 
-    def list_day(rdir: str) -> dict[str, int]:
+    def list_day(rdir: str) -> Optional[dict[str, int]]:
         if rdir in listing_cache:
             return listing_cache[rdir]
         found: dict[str, int] = {}
@@ -482,8 +502,10 @@ def reconcile_ftp_missing(cfg: AppConfig, st: dict, rem: Remote, *, limit: int =
                         found[name] = int(facts.get("size") or 0)
                     except (TypeError, ValueError):
                         found[name] = 0
-        except ftplib.error_perm:
-            found = {}
+        except (ftplib.error_perm, ftplib.error_temp, OSError, EOFError, TimeoutError) as exc:
+            log(f"FTP-Abgleich: Listing {rdir} fehlgeschlagen ({exc}) – übersprungen")
+            listing_cache[rdir] = None
+            return None
         listing_cache[rdir] = found
         return found
 
@@ -494,6 +516,9 @@ def reconcile_ftp_missing(cfg: AppConfig, st: dict, rem: Remote, *, limit: int =
         ftp = (entry.get("targets") or {}).get("ftp") or {}
         if ftp.get("status") != "completed":
             continue
+        age = _utc_age_seconds(str(ftp.get("updated_utc") or ""))
+        if age is not None and age < FTP_RECONCILE_GRACE_S:
+            continue
         checked += 1
         relay, day = _relay_day(meta)
         if not day:
@@ -501,6 +526,8 @@ def reconcile_ftp_missing(cfg: AppConfig, st: dict, rem: Remote, *, limit: int =
         mp3_name = meta.get("filename") or f"{stem}.mp3"
         rdir = remote_recording_dir(relay, day)
         files = list_day(rdir)
+        if files is None:
+            continue
         sz = files.get(mp3_name)
         if sz is not None and sz > 0:
             continue
@@ -522,8 +549,11 @@ def reconcile_ftp_missing(cfg: AppConfig, st: dict, rem: Remote, *, limit: int =
 # Pro Batch begrenzt; Catch-up macht mehrere Batches hintereinander.
 FS_DELIVERIES_PER_RUN = 200
 FS_CATCHUP_BATCHES = 6  # max. ~1200 Dateien pro run_once
-FS_INDEX_SYNC_MIN_S = 300  # Index→USB/NAS während Rückstau höchstens alle 5 Min
+FS_INDEX_SYNC_MIN_S = 300  # Index→USB/NAS bei Rückstau höchstens alle 5 Min
+FS_INDEX_SYNC_IDLE_S = 90  # auch ohne Rückstau nicht jeden 20s-Zyklus spiegeln
 FTP_DELIVERIES_PER_RUN = 50  # verhindert Endlosschleife ohne Index-Sync
+FTP_RECONCILE_MIN_S = 600  # remote-missing-Abgleich höchstens alle 10 Min
+FTP_RECONCILE_GRACE_S = 900  # frisch completed nicht sofort wieder anzweifeln
 STATE_SAVE_EVERY = 25
 
 
@@ -1641,7 +1671,7 @@ def run_once(cfg: AppConfig, cred: dict) -> None:
                 log(f"FTP nicht erreichbar: {exc} – USB/NAS werden trotzdem versucht")
                 rem = None
 
-        # 1) USB/HDD → 2) NAS → 3) FTP (lokal hat Vorrang)
+        # 1) USB/HDD → 2) NAS → 3) FTP sofort (Index-Spiegel erst danach)
         fs_total = 0
         for batch in range(FS_CATCHUP_BATCHES):
             n_fs = deliver_fs_pending(cfg, st, enabled)
@@ -1651,14 +1681,27 @@ def run_once(cfg: AppConfig, cred: dict) -> None:
             if batch == 0 or (batch + 1) % 2 == 0:
                 log(f"USB/NAS-Batch {batch + 1}: {n_fs} Zustellungen (Summe {fs_total})")
 
+        # FTP direkt nach lokalem Speichern – nicht hinter Index→USB/NAS warten
+        now_ts = time.time()
+        last_rec = float(st.get("last_ftp_reconcile_ts") or 0)
+        if rem is not None and (now_ts - last_rec) >= FTP_RECONCILE_MIN_S:
+            try:
+                reconcile_ftp_missing(cfg, st, rem)
+                st["last_ftp_reconcile_ts"] = now_ts
+                save_state(st)
+            except Exception as exc:  # noqa: BLE001
+                log(f"FTP-Abgleich übersprungen: {exc}")
+        deliver_ftp_pending(cfg, st, rem, enabled)
+        if rem is not None and pending_for_target(cfg, st, "ftp", enabled):
+            deliver_ftp_pending(cfg, st, rem, enabled)
+
         if "usb" in enabled or "nas" in enabled:
             open_fs = _fs_open_count(st, enabled)
-            now_ts = time.time()
             last_idx = float(st.get("last_fs_index_ts") or 0)
-            # Bei großem Rückstau Index höchstens alle FS_INDEX_SYNC_MIN_S spiegeln
-            due = (now_ts - last_idx) >= FS_INDEX_SYNC_MIN_S
-            catchup_done = open_fs == 0
-            if catchup_done or due:
+            # Rückstau: max. alle 5 Min; idle: max. alle ~90 s (nicht jeden Zyklus)
+            min_gap = FS_INDEX_SYNC_MIN_S if open_fs else FS_INDEX_SYNC_IDLE_S
+            due = (now_ts - last_idx) >= min_gap
+            if due:
                 try:
                     build_index(cfg)
                 except Exception as exc:  # noqa: BLE001
@@ -1678,15 +1721,6 @@ def run_once(cfg: AppConfig, cred: dict) -> None:
                 save_state(st)
             elif open_fs:
                 log(f"Index→USB/NAS übersprungen (Rückstau offen={open_fs}, nächster Sync bald)")
-
-        if rem is not None:
-            try:
-                reconcile_ftp_missing(cfg, st, rem)
-            except Exception as exc:  # noqa: BLE001
-                log(f"FTP-Abgleich übersprungen: {exc}")
-        deliver_ftp_pending(cfg, st, rem, enabled)
-        if rem is not None and pending_for_target(cfg, st, "ftp", enabled):
-            deliver_ftp_pending(cfg, st, rem, enabled)
 
         if rem is not None and need_site:
             reason = st.get("site_resync_reason") or ""
@@ -1954,12 +1988,15 @@ def main() -> int:
             continue
         if args.once:
             return 0
-        # Bei USB/NAS-Rückstau kürzer warten
+        # Bei offener Warteschlange (USB/NAS/FTP) kürzer warten
         sleep_s = interval
         try:
             st_quick = load_state()
             en_quick = enabled_targets(get_storage(cfg.raw))
-            if _fs_open_count(st_quick, en_quick) > 0:
+            open_any = _fs_open_count(st_quick, en_quick) > 0
+            if not open_any and "ftp" in en_quick:
+                open_any = len(pending_for_target(cfg, st_quick, "ftp", en_quick)) > 0
+            if open_any:
                 sleep_s = min(interval, 5.0)
         except Exception:  # noqa: BLE001
             pass

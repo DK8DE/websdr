@@ -201,19 +201,17 @@ def needs_delivery(entry: Optional[dict[str, Any]], name: str, enabled: list[str
 
 def local_priors_ready_for_ftp(entry: Optional[dict[str, Any]], enabled: list[str]) -> bool:
     """
-    FTP erst, wenn USB/NAS (falls aktiv) nicht mehr 'pending' sind.
+    FTP erst, wenn USB (falls aktiv) nicht mehr 'pending' ist.
 
-    completed/error/disabled → FTP darf; so bleibt lokales Speichern vorrangig,
-    ein defektes USB blockiert FTP aber nicht dauerhaft.
+    NAS blockiert FTP bewusst nicht: CIFS kann langsam/voll sein und würde sonst
+    die Online-Warteschlange unnötig stauen. USB bleibt die schnelle lokale Priorität;
+    completed/error/disabled → FTP darf (defektes USB blockiert nicht dauerhaft).
     """
     if entry is None:
-        # Noch kein State → erst lokale Ziele anlegen/abarbeiten
-        return not any(t in enabled for t in ("usb", "nas"))
+        # Noch kein State → erst USB anlegen/abarbeiten, falls aktiv
+        return "usb" not in enabled
     entry = migrate_recording_entry(entry)
-    for t in ("usb", "nas"):
-        if t not in enabled:
-            continue
-        st = (entry["targets"].get(t) or {}).get("status")
-        if st in ("pending", "", None):
-            return False
-    return True
+    if "usb" not in enabled:
+        return True
+    st = (entry["targets"].get("usb") or {}).get("status")
+    return st not in ("pending", "", None)
