@@ -41,16 +41,20 @@ log = logging.getLogger("websdr.local_panel")
 
 PANEL_HOST = "127.0.0.1"
 PANEL_PORT = int(os.environ.get("WEBSDR_PANEL_PORT", "8091"))
+RUNTIME_STATE_NAME = "local_audio_state.json"
 
 
 class LocalPanel:
     def __init__(self, config_path: Optional[Path] = None) -> None:
         self.config_path = Path(config_path) if config_path else None
         self.cfg_raw: dict[str, Any] = {}
-        self.audio = AlsaOutputSink()
+        self.audio = AlsaOutputSink(on_runtime_change=self._on_audio_runtime_change)
         self.display: Optional[DisplayApp] = None
         self._httpd: Optional[ThreadingHTTPServer] = None
         self._stop = threading.Event()
+        self._persist_timer: Optional[threading.Timer] = None
+        self._persist_lock = threading.Lock()
+        self._pending_runtime: Optional[dict[str, Any]] = None
 
     def load(self) -> dict[str, Any]:
         cfg = load_config(self.config_path)
@@ -58,26 +62,102 @@ class LocalPanel:
         self.cfg_raw = dict(cfg.raw)
         return self.cfg_raw
 
+    def _runtime_state_path(self) -> Optional[Path]:
+        if not self.config_path:
+            return None
+        return Path(self.config_path).expanduser().resolve().parent / RUNTIME_STATE_NAME
+
+    def _load_runtime_state(self) -> dict[str, Any]:
+        path = self._runtime_state_path()
+        if not path or not path.is_file():
+            return {}
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            return data if isinstance(data, dict) else {}
+        except Exception as e:
+            log.warning("Audio-Laufzeitzustand lesen: %s", e)
+            return {}
+
+    def _write_runtime_state(self, st: dict[str, Any]) -> None:
+        path = self._runtime_state_path()
+        if not path:
+            return
+        payload = {
+            "monitored_relays": [str(x) for x in (st.get("monitored_relays") or []) if str(x).strip()],
+            "muted": bool(st.get("muted")),
+            "volume": max(0, min(100, int(st.get("volume", 50)))),
+        }
+        tmp = path.with_suffix(".tmp")
+        try:
+            tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+            tmp.replace(path)
+        except Exception as e:
+            log.warning("Audio-Laufzeitzustand speichern: %s", e)
+            try:
+                tmp.unlink(missing_ok=True)
+            except Exception:
+                pass
+
+    def _on_audio_runtime_change(self, st: dict[str, Any]) -> None:
+        """Von AlsaOutputSink: Play-Liste / Mute / Lautstärke verzögert speichern."""
+        with self._persist_lock:
+            self._pending_runtime = dict(st)
+            if self._persist_timer is not None:
+                try:
+                    self._persist_timer.cancel()
+                except Exception:
+                    pass
+            t = threading.Timer(0.45, self._flush_runtime_state)
+            t.daemon = True
+            self._persist_timer = t
+            t.start()
+
+    def _flush_runtime_state(self) -> None:
+        with self._persist_lock:
+            st = self._pending_runtime
+            self._pending_runtime = None
+            self._persist_timer = None
+        if st:
+            self._write_runtime_state(st)
+
     def apply_audio_cfg(self) -> None:
         la = get_local_audio_cfg(self.cfg_raw)
-        self.audio.configure(
-            device=str(la.get("device") or ""),
-            volume=int(la.get("volume", 50)),
-            latency_ms=int(la.get("latency_ms", 100)),
-        )
-        if not la.get("enabled"):
-            self.audio.stop()
-            return
-        if la.get("autostart_playback"):
-            rid = str(la.get("default_relay") or "").strip()
-            if not rid:
-                relays = self.cfg_raw.get("relays") or []
-                for r in relays:
-                    if isinstance(r, dict) and r.get("enabled", True):
-                        rid = str(r.get("id") or "")
-                        break
-            if rid and not self.audio.status().get("playing"):
-                self.audio.play(rid)
+        runtime = self._load_runtime_state()
+        volume = int(la.get("volume", 50))
+        if "volume" in runtime:
+            try:
+                volume = max(0, min(100, int(runtime.get("volume", volume))))
+            except (TypeError, ValueError):
+                pass
+        self.audio._persist_suppress = True
+        try:
+            self.audio.configure(
+                device=str(la.get("device") or ""),
+                volume=volume,
+                latency_ms=int(la.get("latency_ms", 100)),
+            )
+            if not la.get("enabled"):
+                self.audio.stop()
+                return
+            if "muted" in runtime:
+                self.audio.set_mute(bool(runtime.get("muted")))
+            monitored = runtime.get("monitored_relays")
+            if isinstance(monitored, list):
+                # Gespeicherte Auswahl (auch leer) hat Vorrang vor Autostart
+                self.audio.set_monitored([str(x) for x in monitored])
+                return
+            if la.get("autostart_playback"):
+                rid = str(la.get("default_relay") or "").strip()
+                if not rid:
+                    relays = self.cfg_raw.get("relays") or []
+                    for r in relays:
+                        if isinstance(r, dict) and r.get("enabled", True):
+                            rid = str(r.get("id") or "")
+                            break
+                if rid and not self.audio.status().get("playing"):
+                    self.audio.play(rid)
+        finally:
+            self.audio._persist_suppress = False
 
     def start_display_if_needed(self) -> None:
         td = get_touchdisplay_cfg(self.cfg_raw)
@@ -103,6 +183,20 @@ class LocalPanel:
             log.warning("Touchdisplay start fehlgeschlagen: %s", app.status().get("error"))
 
     def reload(self) -> dict[str, Any]:
+        # Offene Lautstärke-/Mute-/Play-Änderungen zuerst auf Disk schreiben
+        with self._persist_lock:
+            if self._persist_timer is not None:
+                try:
+                    self._persist_timer.cancel()
+                except Exception:
+                    pass
+                self._persist_timer = None
+            pending = self._pending_runtime
+            self._pending_runtime = None
+        if pending is not None:
+            self._write_runtime_state(pending)
+        else:
+            self._write_runtime_state(self.audio.status())
         self.load()
         self.apply_audio_cfg()
         self.start_display_if_needed()
@@ -244,6 +338,19 @@ class LocalPanel:
 
     def stop(self) -> None:
         self._stop.set()
+        with self._persist_lock:
+            if self._persist_timer is not None:
+                try:
+                    self._persist_timer.cancel()
+                except Exception:
+                    pass
+                self._persist_timer = None
+            pending = self._pending_runtime
+            self._pending_runtime = None
+        try:
+            self._write_runtime_state(pending if pending is not None else self.audio.status())
+        except Exception:
+            pass
         if self._httpd:
             try:
                 self._httpd.shutdown()

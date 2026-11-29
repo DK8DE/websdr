@@ -183,14 +183,12 @@
         </select>
       </div>
       <div>
-        <label for="td_auto_off_s">{{ _('display.auto_off_s') }}</label>
-        <input id="td_auto_off_s" name="td_auto_off_s" type="number" min="30" max="3600" value="{{ touchdisplay.auto_off_seconds }}">
-      </div>
-      <div class="grid2-check">
-        <label class="row-check">
-          <input type="checkbox" name="td_auto_off" value="1" {% if touchdisplay.auto_off_enabled %}checked{% endif %}>
+        <label class="row-check" style="margin-top:0">
+          <input type="checkbox" name="td_auto_off" id="td_auto_off" value="1" {% if touchdisplay.auto_off_enabled %}checked{% endif %}>
           {{ _('display.auto_off') }}
         </label>
+        <label for="td_auto_off_s">{{ _('display.auto_off_s') }}</label>
+        <input id="td_auto_off_s" name="td_auto_off_s" type="number" min="30" max="3600" value="{{ touchdisplay.auto_off_seconds }}">
       </div>
       <div class="grid2-check">
         <label class="row-check">
@@ -198,11 +196,12 @@
           {{ _('display.wake_on_touch') }}
         </label>
       </div>
-      <div class="grid2-check">
-        <label class="row-check">
+      <div>
+        <label class="row-check" style="margin-top:0">
           <input type="checkbox" name="td_led_active_low" value="1" {% if touchdisplay.led_active_low %}checked{% endif %}>
           {{ _('display.led_active_low') }}
         </label>
+        <p class="muted">{{ _('display.led_active_low_help') }}</p>
       </div>
       <div class="grid2-check">
         <label class="row-check">
@@ -231,6 +230,38 @@
       body: JSON.stringify(Object.assign({ csrf: csrf() }, body || {}))
     }).then(function (r) { return r.json(); });
   }
+  function setBadge(el, on, text) {
+    if (!el) return;
+    el.className = 'badge ' + (on ? 'on' : 'off');
+    el.textContent = text;
+  }
+  function tickStatus() {
+    if (tickStatus._busy) return;
+    tickStatus._busy = true;
+    fetch('{{ url_for("api_display_status") }}', { credentials: 'same-origin', cache: 'no-store' })
+      .then(function (r) { return r.ok ? r.json() : null; })
+      .then(function (j) {
+        if (!j || !j.ok) return;
+        var svc = j.panel_svc || {};
+        setBadge(document.getElementById('st-svc'), !!svc.active, svc.label || '—');
+        var hw = j.hw || {};
+        var yes = {{ _('common.yes')|tojson }};
+        var no = {{ _('common.no')|tojson }};
+        setBadge(document.getElementById('st-spi'), !!hw.spi, hw.spi ? yes : no);
+        setBadge(document.getElementById('st-i2c'), !!hw.i2c_addr_0x38, hw.i2c_addr_0x38 ? yes : no);
+        var dr = j.disp_runtime || {};
+        var lcdOn = !!(dr.ok && !dr.standby);
+        setBadge(document.getElementById('st-lcd'), lcdOn, j.disp_state_label || '—');
+        var ar = j.audio_runtime || {};
+        setBadge(document.getElementById('st-audio'), !!ar.device_ok, j.audio_device_label || '—');
+        var err = document.getElementById('st-err');
+        if (err) err.textContent = j.panel_error || '—';
+      })
+      .catch(function () {})
+      .finally(function () { tickStatus._busy = false; });
+  }
+  setInterval(tickStatus, 2000);
+  setTimeout(tickStatus, 400);
   var tone = document.getElementById('btn-test-tone');
   if (tone) tone.addEventListener('click', function () {
     post('{{ url_for("api_display_test_tone") }}', {}).then(function (j) {

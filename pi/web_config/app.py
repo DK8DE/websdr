@@ -2284,7 +2284,21 @@ def display_settings():
 @app.route("/api/display/status")
 @login_required
 def api_display_status():
-    return jsonify(_panel_http("GET", "/status"))
+    """Live-Status für die Display-Seite (Badges ohne Reload)."""
+    cfg = _cfg()
+    ctx = _display_page_context(cfg)
+    return jsonify(
+        {
+            "ok": True,
+            "panel_svc": ctx["panel_svc"],
+            "hw": ctx["hw"],
+            "disp_runtime": ctx["disp_runtime"],
+            "disp_state_label": ctx["disp_state_label"],
+            "audio_device_label": ctx["audio_device_label"],
+            "audio_runtime": ctx["audio_runtime"],
+            "panel_error": ctx["panel_error"],
+        }
+    )
 
 
 @app.route("/api/display/test-tone", methods=["POST"])

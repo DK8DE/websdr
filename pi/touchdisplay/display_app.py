@@ -257,7 +257,19 @@ class DisplayApp:
         self._int_usable = bool(self._touch and not self._touch.int_active())
         log.info("Display Standby")
 
-    def _wake(self) -> None:
+    def _active_speech_relay(self) -> str:
+        """Relais-ID, die gerade mitgehört wird und offen/sprechend ist; sonst leer."""
+        if not self.audio:
+            return ""
+        try:
+            st = self.audio.status()
+        except Exception:
+            return ""
+        if not st.get("playing"):
+            return ""
+        return str(st.get("relay_id") or "").strip()
+
+    def _wake(self, *, from_speech: bool = False) -> None:
         with self._wake_lock:
             if not self._standby:
                 return
@@ -270,8 +282,11 @@ class DisplayApp:
                     log.warning("Display wake: %s", e)
             self._standby = False
             self._last_frame_hash = b""
+            if from_speech:
+                # Nach Aufwachen durch Sprache erneut zur aktiven Zeile zentrieren
+                self._last_active_id = ""
             self._wake_evt.set()
-            log.info("Display aufgewacht")
+            log.info("Display aufgewacht%s", " (Sprache)" if from_speech else "")
 
     def _on_touch(self, ev: TouchEvent) -> None:
         if self._standby:
@@ -520,18 +535,23 @@ class DisplayApp:
 
     def _loop(self) -> None:
         while not self._stop.is_set():
+            speech_id = self._active_speech_relay()
+            # Während mitgehörter Sprache Display nicht abschalten
+            if speech_id:
+                self._last_activity = time.time()
             auto_off = bool(self.td.get("auto_off_enabled", True))
             secs = int(self.td.get("auto_off_seconds", 300))
             if auto_off and not self._standby and (time.time() - self._last_activity) >= secs:
                 self._enter_standby()
             if self._standby:
-                # Aufwecken passiert im Touch-Thread (_on_touch); hier nur schlafen.
-                # Fallback: INT-Leitung (ohne I2C-Zugriff) prüfen, falls der Chip im Monitor-Modus
-                # keine Koordinaten liefert.
+                # Aufwecken: Touch, INT-Fallback, oder Sprache auf mitgehörtem Kanal
                 if self._touch and self._int_usable and self.td.get("wake_on_touch", True):
                     if self._touch.int_active():
                         self._wake()
                         continue
+                if speech_id:
+                    self._wake(from_speech=True)
+                    continue
                 time.sleep(0.05)
                 continue
             # Auslauf nach dem Wischen (Trägheit) bzw. Auto-Scroll zur aktiven Station

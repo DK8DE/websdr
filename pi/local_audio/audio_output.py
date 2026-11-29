@@ -10,12 +10,14 @@ import struct
 import subprocess
 import threading
 import time
-from typing import Optional
+from typing import Callable, Optional
 
 from .audio_devices import resolve_device
 from .live_stream import StreamReader, fetch_live_status
 
 log = logging.getLogger("websdr.local_audio")
+
+PersistFn = Callable[[dict], None]
 
 
 def _cosine_fade(n: int, fade_in: bool) -> list[float]:
@@ -33,7 +35,7 @@ def _cosine_fade(n: int, fade_in: bool) -> list[float]:
 class AlsaOutputSink:
     """Summiert/skaliert Streams und schreibt auf plughw."""
 
-    def __init__(self) -> None:
+    def __init__(self, on_runtime_change: Optional[PersistFn] = None) -> None:
         self._lock = threading.Lock()
         self._device = ""
         self._volume = 50
@@ -54,6 +56,8 @@ class AlsaOutputSink:
         self._test_until = 0.0
         self._sample_rate = 16000
         self._last_device_ok = False
+        self._on_runtime_change = on_runtime_change
+        self._persist_suppress = False
 
     def status(self) -> dict:
         with self._lock:
@@ -71,6 +75,14 @@ class AlsaOutputSink:
                 "stream_connected": bool(self._stream and self._stream.connected),
             }
 
+    def _notify_runtime(self) -> None:
+        if self._persist_suppress or not self._on_runtime_change:
+            return
+        try:
+            self._on_runtime_change(self.status())
+        except Exception as e:
+            log.debug("runtime persist: %s", e)
+
     def configure(self, *, device: str, volume: int, latency_ms: int = 100) -> None:
         with self._lock:
             self._device = str(device or "").strip()
@@ -80,15 +92,19 @@ class AlsaOutputSink:
     def set_volume(self, volume: int) -> None:
         with self._lock:
             self._volume = max(0, min(100, int(volume)))
+        self._notify_runtime()
 
     def set_mute(self, muted: bool) -> None:
         with self._lock:
             self._muted = bool(muted)
+        self._notify_runtime()
 
     def toggle_mute(self) -> bool:
         with self._lock:
             self._muted = not self._muted
-            return self._muted
+            muted = self._muted
+        self._notify_runtime()
+        return muted
 
     def _start_fade(self, fade_in: bool) -> None:
         n = int(self._sample_rate * 0.008)  # 8 ms
@@ -106,6 +122,34 @@ class AlsaOutputSink:
             self._playing = True
         self._ensure_worker()
         self._ensure_monitor()
+        self._notify_runtime()
+
+    def set_monitored(self, relay_ids: list[str]) -> list[str]:
+        """Beobachtungsliste setzen (z. B. nach Neustart wiederherstellen)."""
+        clean: list[str] = []
+        seen: set[str] = set()
+        for raw in relay_ids or []:
+            rid = str(raw or "").strip()
+            if not rid or rid in seen:
+                continue
+            seen.add(rid)
+            clean.append(rid)
+        stop_stream = None
+        with self._lock:
+            self._monitored = clean
+            self._playing = bool(clean)
+            if self._relay_id and self._relay_id not in clean:
+                stop_stream = self._stream
+                self._stream = None
+                self._relay_id = ""
+            monitored = list(self._monitored)
+        if stop_stream is not None:
+            stop_stream.stop()
+        if monitored:
+            self._ensure_worker()
+            self._ensure_monitor()
+        self._notify_runtime()
+        return monitored
 
     def toggle_monitor(self, relay_id: str) -> list[str]:
         """Relais zur Scan-Liste hinzufügen/entfernen."""
@@ -129,6 +173,7 @@ class AlsaOutputSink:
         if monitored:
             self._ensure_worker()
             self._ensure_monitor()
+        self._notify_runtime()
         return monitored
 
     def stop(self) -> None:
@@ -144,6 +189,7 @@ class AlsaOutputSink:
                 stream.stop()
             except Exception:
                 pass
+        self._notify_runtime()
 
     def switch_relay(self, relay_id: str) -> None:
         self.play(relay_id)

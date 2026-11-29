@@ -85,7 +85,7 @@ def get_touchdisplay_cfg(raw: dict[str, Any] | None) -> dict[str, Any]:
     rot = _clamp_int(src.get("rotation", 90), 0, 270, 90)
     out["rotation"] = min(_ROTATIONS, key=lambda x: abs(x - rot))
     out["brightness"] = _clamp_int(src.get("brightness", 80), 0, 100, 80)
-    # Default True: LED-Leitung abziehen → Licht an = aktiv-low
+    # Default False: Pin HIGH = Licht an. True = aktiv-low (Pin LOW = an).
     out["led_active_low"] = False if "led_active_low" not in src else bool(src.get("led_active_low"))
     out["invert"] = True if "invert" not in src else bool(src.get("invert"))
     out["auto_off_enabled"] = bool(src.get("auto_off_enabled", True))
