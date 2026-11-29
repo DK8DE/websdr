@@ -13,6 +13,8 @@
   "power.dialog_body": "Really power off the Raspberry Pi? Open connections will end; reception and upload will stop.",
   "power.no": "No",
   "power.yes": "Yes, shut down",
+  "nav.menu": "Menu",
+  "nav.menu_close": "Close menu",
   "nav.status": "Status",
   "nav.sdr": "SDR",
   "nav.relays": "Relays",

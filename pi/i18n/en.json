@@ -16,6 +16,8 @@
   "power.shutdown": "Shut down",
   "power.no": "Cancel",
   "power.yes": "Shut down",
+  "nav.menu": "Menu",
+  "nav.menu_close": "Close menu",
   "nav.status": "Status",
   "nav.sdr": "SDR",
   "nav.relays": "Relays",

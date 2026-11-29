@@ -16,6 +16,8 @@
   "power.shutdown": "Herunterfahren",
   "power.no": "Abbrechen",
   "power.yes": "Herunterfahren",
+  "nav.menu": "Menü",
+  "nav.menu_close": "Menü schließen",
   "nav.status": "Status",
   "nav.sdr": "SDR",
   "nav.relays": "Relais",

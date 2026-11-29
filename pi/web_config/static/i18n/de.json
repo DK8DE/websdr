@@ -13,6 +13,8 @@
   "power.dialog_body": "Raspberry Pi wirklich ausschalten? Offene Verbindungen enden, Empfang und Upload stoppen.",
   "power.no": "Nein",
   "power.yes": "Ja, herunterfahren",
+  "nav.menu": "Menü",
+  "nav.menu_close": "Menü schließen",
   "nav.status": "Status",
   "nav.sdr": "SDR",
   "nav.relays": "Relais",

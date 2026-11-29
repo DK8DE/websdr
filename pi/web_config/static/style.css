@@ -292,6 +292,61 @@ nav a:hover, nav a.active {
   text-decoration: none;
 }
 
+/* Runder Menü-Button (Handy): drei Striche → X */
+.nav-toggle {
+  display: none;
+  flex: none;
+  width: 2.1rem;
+  height: 2.1rem;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--status-bg);
+  color: var(--ok);
+  cursor: pointer;
+  align-items: center;
+  justify-content: center;
+  box-shadow: var(--shadow);
+}
+.nav-toggle:hover {
+  border-color: var(--ok);
+  color: var(--ink);
+}
+.nav-toggle:focus { outline: none; }
+.nav-toggle:focus-visible {
+  outline: 1px solid var(--ok);
+  outline-offset: 2px;
+}
+.nav-toggle-bars {
+  position: relative;
+  display: block;
+  width: 1rem;
+  height: 0.75rem;
+}
+.nav-toggle-bars i {
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 2px;
+  border-radius: 1px;
+  background: currentColor;
+  transition: transform 0.18s ease, opacity 0.18s ease, top 0.18s ease;
+}
+.nav-toggle-bars i:nth-child(1) { top: 0; }
+.nav-toggle-bars i:nth-child(2) { top: calc(50% - 1px); }
+.nav-toggle-bars i:nth-child(3) { top: calc(100% - 2px); }
+header.app.nav-open .nav-toggle-bars i:nth-child(1) {
+  top: calc(50% - 1px);
+  transform: rotate(45deg);
+}
+header.app.nav-open .nav-toggle-bars i:nth-child(2) {
+  opacity: 0;
+}
+header.app.nav-open .nav-toggle-bars i:nth-child(3) {
+  top: calc(50% - 1px);
+  transform: rotate(-45deg);
+}
+
 .card {
   background: var(--card);
   border: 1px solid var(--line);
@@ -316,6 +371,26 @@ nav a:hover, nav a.active {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
   gap: 1rem;
+}
+.grid2 > div > label:first-child { margin-top: 0; }
+.grid2-check {
+  display: flex;
+  align-items: flex-end;
+  min-height: 2.6rem;
+}
+.grid2-check .row-check { margin: 0; }
+.grid2-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  margin-top: 0.35rem;
+}
+.grid2-actions select {
+  flex: 1 1 12rem;
+  min-width: 10rem;
+  width: auto;
+  max-width: 100%;
 }
 
 label {
@@ -911,14 +986,32 @@ html[data-theme="dark"] .level-wrap { background: #2a3848; }
   .wrap { padding: 0.85rem; }
   header.app { margin: -0.85rem -0.85rem 1rem; padding: 0.85rem; }
   header.app h1 { font-size: 1.15rem; }
-  nav a { font-size: 0.82rem; padding: 0.25rem 0.4rem; }
+  .nav-toggle { display: inline-flex; }
+  header.app nav {
+    display: none;
+    flex-direction: column;
+    flex-wrap: nowrap;
+    gap: 0.15rem;
+    width: 100%;
+    padding-top: 0.55rem;
+    margin-top: 0.15rem;
+    border-top: 1px solid var(--line);
+  }
+  header.app.nav-open nav { display: flex; }
+  header.app nav a {
+    font-size: 0.95rem;
+    padding: 0.55rem 0.65rem;
+    border-radius: 8px;
+  }
   .live-row { grid-template-columns: 1fr; }
   .live-controls { justify-content: flex-start; }
   .status-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 @media (max-width: 420px) {
   .status-grid { grid-template-columns: 1fr; }
-  .theme-cycle { width: 1.9rem; height: 1.9rem; }
+  .theme-cycle,
+  .power-btn,
+  .nav-toggle { width: 1.9rem; height: 1.9rem; }
   .theme-icon { width: 1.05rem; height: 1.05rem; }
   .brand img { height: 34px; }
   header.app h1 { font-size: 1.1rem; padding-left: 0.65rem; }

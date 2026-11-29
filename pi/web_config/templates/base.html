@@ -36,6 +36,9 @@
           <button type="button" class="power-btn" id="power-open" title="{{ _('power.title') }}" aria-label="{{ _('power.title') }}" aria-haspopup="dialog" aria-controls="power-dialog">
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2v10"/><path d="M6.3 6.3a8 8 0 1 0 11.4 0"/></svg>
           </button>
+          <button type="button" class="nav-toggle" id="nav-toggle" aria-controls="app-nav" aria-expanded="false" aria-label="{{ _('nav.menu') }}" title="{{ _('nav.menu') }}">
+            <span class="nav-toggle-bars" aria-hidden="true"><i></i><i></i><i></i></span>
+          </button>
         </div>
       </div>
       <dialog class="power-dialog" id="power-dialog" aria-labelledby="power-dialog-title">
@@ -50,7 +53,7 @@
           </div>
         </form>
       </dialog>
-      <nav>
+      <nav id="app-nav">
         <a href="{{ url_for('dashboard') }}" class="{% if request.endpoint == 'dashboard' %}active{% endif %}">{{ _('nav.status') }}</a>
         <a href="{{ url_for('sdr_settings') }}" class="{% if request.endpoint == 'sdr_settings' %}active{% endif %}">{{ _('nav.sdr') }}</a>
         <a href="{{ url_for('relays') }}" class="{% if request.endpoint in ('relays','relay_edit','relay_new') %}active{% endif %}">{{ _('nav.relays') }}</a>
@@ -131,22 +134,45 @@
     var dlg = document.getElementById("power-dialog");
     var openBtn = document.getElementById("power-open");
     var cancelBtn = document.getElementById("power-cancel");
-    if (!dlg || !openBtn) return;
-    openBtn.addEventListener("click", function () {
-      if (typeof dlg.showModal === "function") dlg.showModal();
-      else dlg.setAttribute("open", "");
-    });
-    if (cancelBtn) {
-      cancelBtn.addEventListener("click", function () {
-        if (typeof dlg.close === "function") dlg.close();
-        else dlg.removeAttribute("open");
+    if (dlg && openBtn) {
+      openBtn.addEventListener("click", function () {
+        if (typeof dlg.showModal === "function") dlg.showModal();
+        else dlg.setAttribute("open", "");
+      });
+      if (cancelBtn) {
+        cancelBtn.addEventListener("click", function () {
+          if (typeof dlg.close === "function") dlg.close();
+          else dlg.removeAttribute("open");
+        });
+      }
+      dlg.addEventListener("click", function (e) {
+        if (e.target === dlg) {
+          if (typeof dlg.close === "function") dlg.close();
+          else dlg.removeAttribute("open");
+        }
       });
     }
-    dlg.addEventListener("click", function (e) {
-      if (e.target === dlg) {
-        if (typeof dlg.close === "function") dlg.close();
-        else dlg.removeAttribute("open");
-      }
+
+    var header = document.querySelector("header.app");
+    var toggle = document.getElementById("nav-toggle");
+    var nav = document.getElementById("app-nav");
+    if (!header || !toggle || !nav) return;
+    var labelOpen = {{ _('nav.menu')|tojson }};
+    var labelClose = {{ _('nav.menu_close')|tojson }};
+    function setNavOpen(open) {
+      header.classList.toggle("nav-open", open);
+      toggle.setAttribute("aria-expanded", open ? "true" : "false");
+      toggle.setAttribute("aria-label", open ? labelClose : labelOpen);
+      toggle.setAttribute("title", open ? labelClose : labelOpen);
+    }
+    toggle.addEventListener("click", function () {
+      setNavOpen(!header.classList.contains("nav-open"));
+    });
+    nav.addEventListener("click", function (e) {
+      if (e.target && e.target.closest && e.target.closest("a")) setNavOpen(false);
+    });
+    document.addEventListener("keydown", function (e) {
+      if (e.key === "Escape") setNavOpen(false);
     });
   })();
   </script>

@@ -151,7 +151,15 @@
       </div>
       <div class="status-item">
         <div class="k">{{ _('dash.timesync') }} · <a href="{{ url_for('time_page') }}">{{ _('nav.time') }}</a></div>
-        <div class="v" data-k="ntp">{{ _('common.ok') if status.system.ntp_sync else (_('dash.ntp_no') if status.system.ntp_sync is sameas false else '—') }}</div>
+        <div class="v" data-k="ntp">
+          {% if status.system.ntp_sync %}
+          <span class="badge on">{{ _('common.ok') }}</span>
+          {% elif status.system.ntp_sync is sameas false %}
+          <span class="badge off">{{ _('dash.ntp_no') }}</span>
+          {% else %}
+          —
+          {% endif %}
+        </div>
       </div>
       <div class="status-item"><div class="k">{{ _('dash.ip') }}</div><div class="v" data-k="ips">{{ status.system.ips|join(', ') or '—' }}</div></div>
       <div class="status-item"><div class="k">{{ _('dash.os') }}</div><div class="v v-text" data-k="os" title="{{ status.system.os }}">{{ status.system.os }}</div></div>
@@ -365,7 +373,16 @@
     setText('[data-k="ips"]', (sys.ips || []).join(', ') || '—');
     setText('[data-k="os"]', sys.os || '—');
     setText('[data-k="software_version"]', sys.software_version || '—');
-    setText('[data-k="ntp"]', sys.ntp_sync === true ? t('common.ok') : (sys.ntp_sync === false ? t('dash.ntp_no') : '—'));
+    const ntpEl = document.querySelector('[data-k="ntp"]');
+    if (ntpEl) {
+      if (sys.ntp_sync === true) {
+        ntpEl.innerHTML = '<span class="badge on">' + t('common.ok') + '</span>';
+      } else if (sys.ntp_sync === false) {
+        ntpEl.innerHTML = '<span class="badge off">' + t('dash.ntp_no') + '</span>';
+      } else {
+        ntpEl.textContent = '—';
+      }
+    }
     const th = document.querySelector('[data-k="throttle"]');
     if (th) {
       const ok = sys.throttle_ok === true || (!sys.undervoltage && !sys.throttled_now && !sys.throttle_flags?.length);
