@@ -1,6 +1,10 @@
 # Live-Segmente: nie cachen, CORS erlauben (lokaler Player /player/ liest vom Webspace)
 <IfModule mod_headers.c>
-  Header set Cache-Control "no-store, max-age=0"
+  Header set Cache-Control "private, no-store, max-age=0"
+  Header set Pragma "no-cache"
+  Header set Expires "0"
+  Header set X-Content-Type-Options "nosniff"
+  Header set Referrer-Policy "no-referrer"
   Header set Access-Control-Allow-Origin "*"
 </IfModule>
 <IfModule mod_expires.c>

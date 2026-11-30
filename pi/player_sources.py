@@ -76,6 +76,9 @@ DEFAULT_PLAYER: dict[str, Any] = {
     "day_restore_token": "",
     "access_password_enabled": False,
     "access_password_hash": "",
+    "access_auth_rev": "",  # wechselt bei Passwortänderung → alle Tokens ungültig
+    "access_login_max_attempts": 5,
+    "access_login_window_s": 900,
     # Öffentliches Live (Pi pusht MP3-Segmente per HTTPS an live-ingest.php; kein Port am Pi)
     "live_public_enabled": False,
     "live_public_relays": [],
@@ -142,6 +145,15 @@ def get_player_cfg(raw: dict[str, Any]) -> dict[str, Any]:
         out["access_password_hash"].strip()
     )
     out["access_password_set"] = bool(out["access_password_hash"].strip())
+    out["access_auth_rev"] = re.sub(r"[^A-Fa-f0-9]", "", str(src.get("access_auth_rev") or ""))[:64]
+    try:
+        out["access_login_max_attempts"] = max(1, min(50, int(src.get("access_login_max_attempts", 5))))
+    except (TypeError, ValueError):
+        out["access_login_max_attempts"] = 5
+    try:
+        out["access_login_window_s"] = max(60, min(86400, int(src.get("access_login_window_s", 900))))
+    except (TypeError, ValueError):
+        out["access_login_window_s"] = 900
     # Öffentliches Live
     out["live_public_enabled"] = bool(src.get("live_public_enabled"))
     rel_in = src.get("live_public_relays")

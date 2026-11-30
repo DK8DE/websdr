@@ -2179,6 +2179,13 @@ def _apply_player_form(raw: dict, cfg, note, log) -> dict:
         bool(prev_pl.get("live_public_enabled")),
         tuple(prev_pl.get("live_public_relays") or []),
     )
+    access_prev = (
+        int(prev_pl.get("access_login_max_attempts") or 5),
+        int(prev_pl.get("access_login_window_s") or 900),
+        str(prev_pl.get("access_auth_rev") or ""),
+        str(prev_pl.get("access_password_hash") or ""),
+        bool(prev_pl.get("access_password_enabled")),
+    )
     pl["live_public_enabled"] = "player_live_enabled" in request.form
     pl["live_public_relays"] = [
         x for x in request.form.getlist("player_live_relay") if re.fullmatch(r"[A-Za-z0-9_-]{1,64}", x or "")
@@ -2216,15 +2223,40 @@ def _apply_player_form(raw: dict, cfg, note, log) -> dict:
         bool(prev_pl.get("live_spectrum_enabled", True)) != bool(pl.get("live_spectrum_enabled"))
     )
     # Online-Player-Kennwort (Hash lokal; PHP auf dem Webspace)
-    from player_access import hash_player_password
+    from player_access import hash_player_password, new_auth_rev
 
     prev_hash = str(
         (raw.get("player") or {}).get("access_password_hash") or pl.get("access_password_hash") or ""
     )
+    prev_rev = str(
+        (raw.get("player") or {}).get("access_auth_rev") or pl.get("access_auth_rev") or ""
+    )
+    pl["access_auth_rev"] = prev_rev
+    try:
+        pl["access_login_max_attempts"] = max(
+            1, min(50, int(request.form.get("player_access_login_max") or 5))
+        )
+    except (TypeError, ValueError):
+        pl["access_login_max_attempts"] = int(
+            (raw.get("player") or {}).get("access_login_max_attempts") or 5
+        )
+    try:
+        pl["access_login_window_s"] = max(
+            60, min(86400, int(request.form.get("player_access_login_window") or 900))
+        )
+    except (TypeError, ValueError):
+        pl["access_login_window_s"] = int(
+            (raw.get("player") or {}).get("access_login_window_s") or 900
+        )
     if "player_access_clear" in request.form:
         pl["access_password_hash"] = ""
         pl["access_password_enabled"] = False
-        note("Online-Player-Kennwort gelöscht – direkter Zugriff wieder offen.", "warn")
+        pl["access_auth_rev"] = new_auth_rev()
+        note(
+            "Online-Player-Kennwort gelöscht – direkter Zugriff wieder offen; "
+            "bisherige Anmeldungen sind ungültig.",
+            "warn",
+        )
     else:
         pw = request.form.get("player_access_password") or ""
         pw2 = request.form.get("player_access_password2") or ""
@@ -2241,7 +2273,12 @@ def _apply_player_form(raw: dict, cfg, note, log) -> dict:
             else:
                 pl["access_password_hash"] = hash_player_password(pw)
                 pl["access_password_enabled"] = True
-                note("Online-Player-Kennwort gesetzt. PHP/.htaccess auf dem Webspace nötig.", "ok")
+                pl["access_auth_rev"] = new_auth_rev()
+                note(
+                    "Online-Player-Kennwort gesetzt – alle bisherigen Anmeldungen "
+                    "sind ungültig. PHP/.htaccess auf dem Webspace nötig.",
+                    "ok",
+                )
         else:
             pl["access_password_hash"] = prev_hash
             if want_protect and not prev_hash:
@@ -2249,6 +2286,8 @@ def _apply_player_form(raw: dict, cfg, note, log) -> dict:
                 pl["access_password_enabled"] = False
             else:
                 pl["access_password_enabled"] = bool(want_protect and prev_hash)
+                if not prev_rev and prev_hash:
+                    pl["access_auth_rev"] = new_auth_rev()
     if "player_colors_reset" in request.form:
         pl["colors"] = {"dark": {}, "light": {}}
     else:
@@ -2344,12 +2383,21 @@ def _apply_player_form(raw: dict, cfg, note, log) -> dict:
         note(f"Index/station.json: {exc}", "warn")
     logos_changed = any(("aktualisiert" in n) or ("gelöscht" in n) for n in logo_notes)
     # Kennwortschutz / Auth-Dateien: voller Site-Sync, damit FTP login.php/media.php/auth bekommt
+    pl_now = raw.get("player") or {}
+    access_now = (
+        int(pl_now.get("access_login_max_attempts") or 5),
+        int(pl_now.get("access_login_window_s") or 900),
+        str(pl_now.get("access_auth_rev") or ""),
+        str(pl_now.get("access_password_hash") or ""),
+        bool(pl_now.get("access_password_enabled")),
+    )
     auth_touch = bool(
         live_changed
         or "player_access_enabled" in request.form
         or "player_access_clear" in request.form
         or (request.form.get("player_access_password") or "").strip()
-        or (raw.get("player") or {}).get("access_password_enabled")
+        or pl_now.get("access_password_enabled")
+        or access_prev != access_now
     )
     try:
         from ftp_upload import queue_site_resync

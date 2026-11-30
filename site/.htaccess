@@ -10,14 +10,12 @@
 RewriteEngine On
 
 <IfModule mod_headers.c>
-  # Index ändert sich laufend
-  <FilesMatch "\.(json|html|js|css)$">
-    Header set Cache-Control "no-cache"
-  </FilesMatch>
-  # Aufnahmen ändern sich nie
-  <FilesMatch "\.(mp3)$|\.waveform\.json$">
-    Header set Cache-Control "public, max-age=2592000, immutable"
-  </FilesMatch>
+  # Für alle Player-Antworten (HTML/JS/CSS/JSON/PHP/Audio)
+  Header set X-Content-Type-Options "nosniff"
+  Header set Referrer-Policy "no-referrer"
+  Header set Cache-Control "private, no-store, max-age=0"
+  Header set Pragma "no-cache"
+  Header set Expires "0"
 </IfModule>
 
 <IfModule mod_mime.c>

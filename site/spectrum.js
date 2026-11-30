@@ -67,6 +67,10 @@
     let bandKey = "";
     let scratch = null;       // Audio-Wasserfall (horizontal)
     let wfPix = null;         // HF-Wasserfall: ImageData-Puffer (ohne Schrift)
+    let timeMarks = [];       // {y, label} – Uhrzeit links je Slice, fließt mit
+    let lastMarkAt = 0;       // letzter 20-s-Rasterpunkt (ms)
+    const MARK_EVERY_MS = 20000;
+    let lastSliceRects = [];  // Slice-Layout für Zeitmarken in jedem Stream
     let rfPeaks = [];
     let rfSmooth = [];
     let fogPhase = 0;
@@ -128,6 +132,9 @@
         ctx.fillRect(0, 0, w, h);
         scratch = null;
         wfPix = null;
+        timeMarks = [];
+        lastMarkAt = 0;
+        lastSliceRects = [];
       }
       W = canvas.width;
       H = canvas.height;
@@ -356,6 +363,62 @@
       }
     }
 
+    function fmtMarkTime(ms) {
+      const d = new Date(ms);
+      const p = n => (n < 10 ? "0" : "") + n;
+      return `${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+    }
+
+    function paintWfWithMarks() {
+      if (!wfPix) return;
+      ctx.putImageData(wfPix, 0, 0);
+      if (!timeMarks.length || !lastSliceRects.length) return;
+      const fs = Math.max(12, Math.round(13 * dpr));
+      const tickLen = Math.max(10, Math.round(14 * dpr));
+      const pad = Math.max(2, Math.round(2 * dpr));
+      const halo = Math.max(2, Math.round(2.5 * dpr));
+      const tickW = Math.max(3, Math.round(3.5 * dpr));
+      const tickOutline = tickW + Math.max(2, Math.round(2 * dpr));
+      ctx.save();
+      ctx.font = `700 ${fs}px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace`;
+      ctx.textBaseline = "top";
+      ctx.lineCap = "round";
+      for (const m of timeMarks) {
+        const y = Math.round(m.y) + 0.5;
+        if (y < 0 || y >= H) continue;
+        for (const r of lastSliceRects) {
+          const x0 = Math.round(r.x);
+          const tx = x0 + tickLen + pad;
+          const ty = y + pad;
+          // Strich: schwarz umrandet, weiß innen
+          ctx.beginPath();
+          ctx.moveTo(x0, y);
+          ctx.lineTo(x0 + tickLen, y);
+          ctx.strokeStyle = "#000";
+          ctx.lineWidth = tickOutline;
+          ctx.stroke();
+          ctx.beginPath();
+          ctx.moveTo(x0, y);
+          ctx.lineTo(x0 + tickLen, y);
+          ctx.strokeStyle = "#fff";
+          ctx.lineWidth = tickW;
+          ctx.stroke();
+          // Schwarzer Halo, dann weiße Uhrzeit
+          ctx.fillStyle = "#000";
+          for (let dy = -halo; dy <= halo; dy++) {
+            for (let dx = -halo; dx <= halo; dx++) {
+              if (dx === 0 && dy === 0) continue;
+              if (dx * dx + dy * dy > halo * halo + 0.5) continue;
+              ctx.fillText(m.label, tx + dx, ty + dy);
+            }
+          }
+          ctx.fillStyle = "#fff";
+          ctx.fillText(m.label, tx, ty);
+        }
+      }
+      ctx.restore();
+    }
+
     function drawRfWaterfall(rx, now) {
       const chs = rx.ch || [];
       if (!chs.length) return;
@@ -366,23 +429,33 @@
       const stamp = rx.stamp || 0;
       if (stamp) {
         if (stamp === lastRfStamp) {
-          if (wfPix) ctx.putImageData(wfPix, 0, 0);
+          paintWfWithMarks();
           return;
         }
         lastRfStamp = stamp;
       } else if (now - lastWf < 500) {
-        if (wfPix) ctx.putImageData(wfPix, 0, 0);
+        paintWfWithMarks();
         return;
       }
       lastWf = now;
       {
-        // 1 Gerätepixel pro Zeile → feinere Zeitauflösung
-        const step = 1;
+        // 1 CSS-Pixel pro Frame → dünne Linien, füllt auf HiDPI nicht doppelt so langsam
+        const step = Math.max(1, Math.round(dpr));
         const data = wfPix.data;
         const rowBytes = W * 4;
         data.copyWithin(step * rowBytes, 0, (H - step) * rowBytes);
 
+        for (const m of timeMarks) m.y += step;
+        timeMarks = timeMarks.filter(m => m.y < H);
+        const wall = Date.now();
+        if (!lastMarkAt) lastMarkAt = wall - (wall % MARK_EVERY_MS);
+        while (wall - lastMarkAt >= MARK_EVERY_MS) {
+          lastMarkAt += MARK_EVERY_MS;
+          timeMarks.push({ y: 0, label: fmtMarkTime(lastMarkAt) });
+        }
+
         const rects = sliceLayout(chs.length);
+        lastSliceRects = rects;
         fogPhase += 0.06;
         for (let s = 0; s < step; s++) {
           for (let x = 0; x < W; x++) {
@@ -433,7 +506,7 @@
           }
         }
       }
-      ctx.putImageData(wfPix, 0, 0);
+      paintWfWithMarks();
     }
 
     function frame(now) {
@@ -445,7 +518,7 @@
         else drawRfWaterfall(rf, now);
       } else if (mode === "wf" && wfPix) {
         // letztes HF-Bild halten – nicht schwarz übermalen
-        ctx.putImageData(wfPix, 0, 0);
+        paintWfWithMarks();
       } else {
         const an = getAnalyser ? getAnalyser() : null;
         if (!an) {
@@ -467,6 +540,9 @@
         ctx.fillRect(0, 0, W, H);
         scratch = null;
         wfPix = null;
+        timeMarks = [];
+        lastMarkAt = 0;
+        lastSliceRects = [];
       },
       getMode() { return mode; },
       destroy() { this.stop(); },

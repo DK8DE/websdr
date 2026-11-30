@@ -305,7 +305,9 @@ function showLoginOverlay() {
         }));
         const j = await r.json().catch(() => ({}));
         if (!r.ok || !j.ok) {
-          err.textContent = t("player.login_error");
+          err.textContent = (r.status === 429 || j.error === "locked")
+            ? t("player.login_locked")
+            : t("player.login_error");
           err.hidden = false;
           input.focus();
           input.select();

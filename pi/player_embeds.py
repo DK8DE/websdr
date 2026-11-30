@@ -12,14 +12,14 @@ from typing import Any, Optional
 from runtime_home import HOME
 
 EMBED_NAME_RE = re.compile(r"^[A-Z0-9][A-Z0-9_-]*\.html$")
-ASSET_V = "52"
+ASSET_V = "54"
 LIVE_EMBED_NAME = "live.html"
 LIVE_ASSET = {
-    "player_css": "50",
-    "live_css": "17",
-    "player_js": "52",
-    "spectrum_js": "12",
-    "live_js": "23",
+    "player_css": "53",
+    "live_css": "20",
+    "player_js": "53",
+    "spectrum_js": "17",
+    "live_js": "25",
     "embed_resize": "4",
 }
 
@@ -125,7 +125,6 @@ EMBED_HTML = """\
             <svg viewBox="0 0 24 24"><path d="M6 3h12a1 1 0 0 1 1 1v17l-7-4-7 4V4a1 1 0 0 1 1-1z"/></svg>
             <span class="mark-label" data-i18n="player.mark">Markieren</span>
           </button>
-          <span class="rec-info"></span>
           <span class="zoom" data-i18n-title="player.zoom_help" title="Zoom: Strg + Mausrad oder zwei Finger">
             <button type="button" class="btn btn-zoom-out" data-i18n-title="player.zoom_out_title" data-i18n-aria="player.zoom_out" title="Mehr Zeit anzeigen (bis 24 h)" aria-label="Herauszoomen">
               <svg viewBox="0 0 24 24"><path d="M10 3a7 7 0 0 1 5.6 11.2l5.1 5.1-1.4 1.4-5.1-5.1A7 7 0 1 1 10 3zm0 2a5 5 0 1 0 0 10 5 5 0 0 0 0-10zM7 9h6v2H7z"/></svg>
@@ -135,6 +134,7 @@ EMBED_HTML = """\
               <svg viewBox="0 0 24 24"><path d="M10 3a7 7 0 0 1 5.6 11.2l5.1 5.1-1.4 1.4-5.1-5.1A7 7 0 1 1 10 3zm0 2a5 5 0 1 0 0 10 5 5 0 0 0 0-10zM9 7h2v2h2v2h-2v2H9v-2H7V9h2z"/></svg>
             </button>
           </span>
+          <span class="rec-info"></span>
         </div>
       </div>
     </div>

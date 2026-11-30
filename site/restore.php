@@ -4,9 +4,9 @@ declare(strict_types=1);
  * WebSDR Tages-Wiederherstellung – gehärtetes Drop-Skript.
  * Config: restore-config.php (vom Pi generiert).
  */
+require_once __DIR__ . '/security-headers.php';
+websdr_security_headers();
 header('Content-Type: application/json; charset=utf-8');
-header('Cache-Control: no-store');
-header('X-Content-Type-Options: nosniff');
 
 function fail(int $code, string $msg): void {
     http_response_code($code);

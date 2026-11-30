@@ -42,6 +42,18 @@ from player_sources import (
 
 player_bp = Blueprint("player", __name__, url_prefix="/player")
 
+
+@player_bp.after_request
+def _player_security_headers(resp: Response) -> Response:
+    """Gleiche Header wie öffentlicher Player (Cache/MIME/Referrer)."""
+    resp.headers["Cache-Control"] = "private, no-store, max-age=0"
+    resp.headers["Pragma"] = "no-cache"
+    resp.headers["Expires"] = "0"
+    resp.headers["X-Content-Type-Options"] = "nosniff"
+    resp.headers["Referrer-Policy"] = "no-referrer"
+    return resp
+
+
 from runtime_home import HOME as _HOME  # noqa: E402
 
 SITE_CANDIDATES = (

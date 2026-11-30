@@ -72,11 +72,21 @@ def access_protection_active(player: dict[str, Any]) -> bool:
     return bool(player.get("access_password_enabled")) and access_password_set(player)
 
 
+def new_auth_rev() -> str:
+    """Neue Session-Revision – macht alle bestehenden Player-Tokens ungültig."""
+    import secrets
+
+    return secrets.token_hex(16)
+
+
 def write_player_auth_php(
     site: Optional[Path] = None,
     *,
     enabled: bool,
     password_hash: str,
+    auth_rev: str = "",
+    login_max: int = 5,
+    login_window: int = 900,
 ) -> Path:
     """site/player-auth.php (nur Defines; HTTP später per .htaccess gesperrt)."""
     site = site or site_dir()
@@ -85,12 +95,24 @@ def write_player_auth_php(
     path = site / "player-auth.php"
     # Wichtig: einfache Quotes – in "…" würde PHP $… im Hash als Variable lesen
     h = str(password_hash or "").replace("\\", "\\\\").replace("'", "\\'")
+    rev = re.sub(r"[^A-Fa-f0-9]", "", str(auth_rev or ""))[:64]
+    try:
+        mx = max(1, min(50, int(login_max)))
+    except (TypeError, ValueError):
+        mx = 5
+    try:
+        win = max(60, min(86400, int(login_window)))
+    except (TypeError, ValueError):
+        win = 900
     path.write_text(
         "<?php\n"
         "// Auto-generiert – nicht öffentlich abrufen (HTTP gesperrt)\n"
         "declare(strict_types=1);\n"
         f"define('WEBSDR_PLAYER_AUTH_ENABLED', {'true' if active else 'false'});\n"
-        f"define('WEBSDR_PLAYER_PASSWORD_HASH', '{h}');\n",
+        f"define('WEBSDR_PLAYER_PASSWORD_HASH', '{h}');\n"
+        f"define('WEBSDR_PLAYER_AUTH_REV', '{rev}');\n"
+        f"define('WEBSDR_PLAYER_LOGIN_MAX', {mx});\n"
+        f"define('WEBSDR_PLAYER_LOGIN_WINDOW', {win});\n",
         encoding="utf-8",
     )
     return path
@@ -112,7 +134,7 @@ def write_deny_htaccess(directory: Path, *, enabled: bool) -> None:
 def _auth_files_block() -> str:
     return (
         f"{AUTH_FILES_BEGIN}\n"
-        "<FilesMatch \"^(player-auth|restore-config|live-auth)\\.php$\">\n"
+        "<FilesMatch \"^(player-auth|restore-config|live-auth)\\.php$|^\\.login-rate\\.json$\">\n"
         "  <IfModule mod_authz_core.c>\n"
         "    Require all denied\n"
         "  </IfModule>\n"
@@ -151,7 +173,7 @@ def _ensure_auth_php_scripts(site: Path) -> None:
     import shutil
 
     pkg = Path(__file__).resolve().parent.parent / "site"
-    for name in ("login.php", "media.php"):
+    for name in ("login.php", "media.php", "security-headers.php", "player-token.php"):
         src = pkg / name
         dest = site / name
         if not src.is_file():
@@ -174,9 +196,20 @@ def apply_access_protection_to_site(player: dict[str, Any]) -> bool:
     Rückgabe: True wenn Schutz aktiv.
     """
     active = access_protection_active(player)
+    try:
+        login_max = int(player.get("access_login_max_attempts") or 5)
+    except (TypeError, ValueError):
+        login_max = 5
+    try:
+        login_window = int(player.get("access_login_window_s") or 900)
+    except (TypeError, ValueError):
+        login_window = 900
     write_player_auth_php(
         enabled=active,
         password_hash=str(player.get("access_password_hash") or ""),
+        auth_rev=str(player.get("access_auth_rev") or ""),
+        login_max=login_max,
+        login_window=login_window,
     )
     site = site_dir()
     _ensure_auth_php_scripts(site)

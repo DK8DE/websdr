@@ -5,32 +5,17 @@ declare(strict_types=1);
  * Auth: HMAC-Token (?auth= / Bearer) – kein Cookie nötig.
  * HTTP Range für <audio>.
  */
-header('X-Content-Type-Options: nosniff');
+require_once __DIR__ . '/security-headers.php';
+websdr_security_headers();
 
 $config = __DIR__ . '/player-auth.php';
 if (is_file($config)) {
     require $config;
 }
+require_once __DIR__ . '/player-token.php';
 
 $enabled = defined('WEBSDR_PLAYER_AUTH_ENABLED') && WEBSDR_PLAYER_AUTH_ENABLED
     && defined('WEBSDR_PLAYER_PASSWORD_HASH') && WEBSDR_PLAYER_PASSWORD_HASH !== '';
-
-function websdr_check_token(?string $t): bool {
-    if ($t === null || $t === '' || !defined('WEBSDR_PLAYER_PASSWORD_HASH') || WEBSDR_PLAYER_PASSWORD_HASH === '') {
-        return false;
-    }
-    $parts = explode('.', $t, 2);
-    if (count($parts) !== 2) {
-        return false;
-    }
-    $exp = (int)$parts[0];
-    $now = time();
-    if ($exp < $now || $exp > $now + 14 * 3600) {
-        return false;
-    }
-    $sig = hash_hmac('sha256', (string)$exp, WEBSDR_PLAYER_PASSWORD_HASH);
-    return hash_equals($sig, $parts[1]);
-}
 
 if ($enabled) {
     $tok = (string)($_GET['auth'] ?? '');
@@ -43,7 +28,7 @@ if ($enabled) {
     if (!websdr_check_token($tok)) {
         http_response_code(401);
         header('Content-Type: application/json; charset=utf-8');
-        header('Cache-Control: no-store');
+        websdr_security_headers();
         echo json_encode(['ok' => false, 'error' => 'auth'], JSON_UNESCAPED_UNICODE);
         exit;
     }
@@ -117,11 +102,7 @@ $length = $end - $start + 1;
 header('Accept-Ranges: bytes');
 header('Content-Type: ' . $mime);
 header('Content-Length: ' . $length);
-if ($ext === 'json' || strpos($rel, 'live/') === 0) {
-    header('Cache-Control: no-store');
-} else {
-    header('Cache-Control: private, max-age=3600');
-}
+websdr_security_headers();
 
 $fp = fopen($path, 'rb');
 if ($fp === false) {

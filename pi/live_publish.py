@@ -40,7 +40,7 @@ from runtime_home import HOME
 
 HUB_URL = os.environ.get("WEBSDR_LIVE_HUB", "http://127.0.0.1:8090")
 STATUS_EVERY_S = 2.0
-SPEC_EVERY_S = 0.55  # bewusst langsam – sonst konkurriert HTTPS mit Audio-Push
+SPEC_EVERY_S = 0.28  # Wasserfall füllt schneller; Spektrum bleibt klein (~kbit/s)
 PREROLL_FRAMES = 3
 _VALID_KBPS = (8, 16, 24, 32, 40, 48, 56, 64)
 SPEC_WANT_ID = "_spec"
@@ -84,7 +84,11 @@ def _write_if_changed(path: Path, text: str) -> bool:
 _LIVE_HTACCESS_OPEN = (
     "# Live-Segmente: nie cachen, CORS erlauben (lokaler Player liest vom Webspace)\n"
     "<IfModule mod_headers.c>\n"
-    '  Header set Cache-Control "no-store, max-age=0"\n'
+    '  Header set Cache-Control "private, no-store, max-age=0"\n'
+    '  Header set Pragma "no-cache"\n'
+    '  Header set Expires "0"\n'
+    '  Header set X-Content-Type-Options "nosniff"\n'
+    '  Header set Referrer-Policy "no-referrer"\n'
     '  Header set Access-Control-Allow-Origin "*"\n'
     "</IfModule>\n"
     "<IfModule mod_expires.c>\n"

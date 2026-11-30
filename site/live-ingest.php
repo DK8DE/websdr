@@ -14,8 +14,8 @@ declare(strict_types=1);
  *
  * Konfiguration: live-auth.php (vom Pi erzeugt, HTTP gesperrt).
  */
-header('X-Content-Type-Options: nosniff');
-header('Cache-Control: no-store');
+require_once __DIR__ . '/security-headers.php';
+websdr_security_headers();
 header('Access-Control-Allow-Origin: *');
 header('Content-Type: application/json; charset=utf-8');
 
@@ -77,6 +77,7 @@ function live_viewer_ok(): bool {
     if (is_file($pa)) {
         require_once $pa;
     }
+    require_once __DIR__ . '/player-token.php';
     if (!defined('WEBSDR_PLAYER_AUTH_ENABLED') || !WEBSDR_PLAYER_AUTH_ENABLED) {
         return true;
     }
@@ -90,16 +91,7 @@ function live_viewer_ok(): bool {
             $t = trim(substr($hdr, 7));
         }
     }
-    $parts = explode('.', $t, 2);
-    if (count($parts) !== 2) {
-        return false;
-    }
-    $exp = (int)$parts[0];
-    $now = time();
-    if ($exp < $now || $exp > $now + 14 * 3600) {
-        return false;
-    }
-    return hash_equals(hash_hmac('sha256', (string)$exp, WEBSDR_PLAYER_PASSWORD_HASH), $parts[1]);
+    return websdr_check_token($t);
 }
 
 $act = (string)($_GET['act'] ?? '');

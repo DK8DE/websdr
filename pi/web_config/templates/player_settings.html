@@ -237,6 +237,26 @@
       <input type="checkbox" name="player_access_clear" value="1">
       {{ _('storage.player_access_clear') }}
     </label>
+    <div class="grid2">
+      <div>
+        <label for="player_access_login_max">{{ _('storage.player_access_login_max') }}</label>
+        <select id="player_access_login_max" name="player_access_login_max">
+          {% set login_max = player.access_login_max_attempts|default(5)|int %}
+          {% for v in (3, 5, 8, 10, 15, 20) %}
+          <option value="{{ v }}" {% if login_max == v %}selected{% endif %}>{{ v }}</option>
+          {% endfor %}
+        </select>
+      </div>
+      <div>
+        <label for="player_access_login_window">{{ _('storage.player_access_login_window') }}</label>
+        <select id="player_access_login_window" name="player_access_login_window">
+          {% for v, lab in [(300, '5 min'), (600, '10 min'), (900, '15 min'), (1800, '30 min'), (3600, '60 min')] %}
+          <option value="{{ v }}" {% if player.access_login_window_s == v %}selected{% endif %}>{{ lab }}</option>
+          {% endfor %}
+        </select>
+      </div>
+    </div>
+    <p class="muted">{{ _('storage.player_access_login_help') }}</p>
     <p class="muted">{{ _('storage.player_access_apache') }}</p>
     <label class="row-check">
       <input type="checkbox" name="player_bg_transparent" value="1" {% if player.bg_transparent %}checked{% endif %}>

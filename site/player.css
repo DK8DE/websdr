@@ -240,12 +240,43 @@ html.consent-open body { padding-bottom: 7.5rem; }
 .help p { margin: 0; color: var(--muted); font-size: .88rem; line-height: 1.5; }
 
 @media (max-width: 760px) {
-  .site-head { margin: -.6rem -.6rem .7rem; padding: .7rem .8rem; }
-  .head-inner { gap: .8rem; }
-  .brand img { height: 36px; }
-  .site-head h1 { font-size: 1.25rem; padding-left: .8rem; }
+  .site-head { margin: -.6rem -.6rem .7rem; padding: .65rem .75rem .75rem; }
+  .brand img { height: 34px; }
   .help { margin-bottom: .7rem; }
   .help p { font-size: .84rem; }
+  /* Titelleiste: Logo+Titel in Zeile 1, Aktionen in Zeile 2 */
+  .head-inner {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: .45rem .65rem;
+  }
+  .site-head h1 {
+    flex: 1 1 auto;
+    margin: 0;
+    padding-left: 0;
+    border-left: none;
+    font-size: 1.15rem;
+    line-height: 1.25;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .brand:not([hidden]) + h1 {
+    padding-left: .65rem;
+    border-left: 1px solid var(--h1-rule);
+  }
+  .head-actions {
+    flex: 1 1 100%;
+    margin-left: 0;
+    justify-content: flex-end;
+    flex-wrap: wrap;
+    gap: .35rem;
+  }
+  .marks-link { height: 1.9rem; padding: 0 .65rem; font-size: .8rem; }
+  .lang-toggle, .theme-cycle, .player-logout { height: 1.9rem; }
+  .theme-cycle { width: 1.9rem; }
 }
 
 #players { max-width: 1200px; margin: 0 auto; }
@@ -303,13 +334,20 @@ html.consent-open body { padding-bottom: 7.5rem; }
 }
 .player-login-go {
   width: 100%;
-  border: 1px solid var(--play-border);
-  background: var(--play-bg);
+  border: 1px solid var(--brand);
+  background: var(--play-on-bg);
   color: #fff;
   border-radius: 8px;
   padding: 0.55rem 0.8rem;
   font-weight: 600;
   cursor: pointer;
+}
+.player-login-go:hover {
+  filter: brightness(1.06);
+}
+.player-login-go:focus-visible {
+  outline: 2px solid var(--brand-light);
+  outline-offset: 2px;
 }
 .player-logout {
   border: 1px solid var(--line);
@@ -622,10 +660,30 @@ html.consent-open body { padding-bottom: 7.5rem; }
 .player.playing .btn-play .i-play { display: none; }
 .player.playing .btn-play .i-pause { display: inline; }
 
-.rec-info { margin-left: .4rem; color: var(--muted); font-size: .9rem; font-variant-numeric: tabular-nums; }
-
-.zoom { margin-left: auto; display: inline-flex; align-items: center; gap: .35rem; }
+.rec-info {
+  margin-left: .15rem;
+  color: var(--muted);
+  font-size: .9rem;
+  font-variant-numeric: tabular-nums;
+  min-width: 0;
+}
+/* Zoom direkt nach Spektrum; auf Desktop Restplatz rechts */
+.zoom { margin-left: .15rem; display: inline-flex; align-items: center; gap: .35rem; }
 .zoom-label { min-width: 4.2rem; text-align: center; font-variant-numeric: tabular-nums; color: var(--muted); }
+@media (min-width: 761px) {
+  .controls .zoom { margin-left: auto; }
+}
+@media (max-width: 760px) {
+  /* Statusmeldung eigene Zeile unter den Tasten/Zoom */
+  .controls .rec-info {
+    flex: 1 1 100%;
+    margin-left: 0;
+    order: 20;
+    font-size: .84rem;
+    line-height: 1.35;
+  }
+  .controls .zoom { order: 10; margin-left: 0; }
+}
 
 /* ---------- Markierte Aufnahmen (marks.html) ---------- */
 

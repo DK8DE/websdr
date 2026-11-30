@@ -70,6 +70,24 @@ html.embed-mode.bg-transparent .live-panel {
 .live-spec-tog.on { border-color: var(--accent); color: var(--accent); }
 .live-spec-tog:disabled { opacity: .45; cursor: default; }
 
+.live-mode {
+  display: inline-flex; align-items: center;
+  border: 1px solid var(--line); border-radius: 999px; overflow: hidden;
+  background: var(--ctl);
+}
+.live-mode[hidden] { display: none; }
+.live-mode-btn {
+  border: 0; background: transparent; color: var(--muted);
+  padding: .25rem .7rem; font-size: .78rem; cursor: pointer;
+  font: inherit;
+}
+.live-mode-btn + .live-mode-btn { border-left: 1px solid var(--line); }
+.live-mode-btn.on {
+  background: color-mix(in srgb, var(--brand) 22%, var(--ctl));
+  color: var(--text);
+}
+.live-mode-btn:hover { color: var(--text); }
+
 .live-spec-wrap { position: relative; margin: .2rem 0 .6rem; }
 .live-spec-wrap[hidden] { display: none; }
 .live-spec-host { display: flex; flex-direction: column; gap: .45rem; }
@@ -90,12 +108,12 @@ html.embed-mode.bg-transparent .live-panel {
   padding: 0 .2rem;
 }
 .live-spec-labels span.open { color: rgba(230,245,255,.95); }
-.live-spec-panel canvas { display: block; width: 100%; height: 168px; background: #070e1c; }
+.live-spec-panel canvas { display: block; width: 100%; height: 140px; background: #070e1c; }
 @media (min-width: 900px) {
   .live-spec-host:has(.live-spec-panel:nth-child(2)) {
     display: grid; grid-template-columns: 1fr 1fr; gap: .45rem;
   }
-  .live-spec-host:has(.live-spec-panel:nth-child(2)) .live-spec-panel canvas { height: 160px; }
+  .live-spec-host:has(.live-spec-panel:nth-child(2)) .live-spec-panel canvas { height: 132px; }
 }
 
 .live-list { display: flex; flex-direction: column; gap: .3rem; }
@@ -144,10 +162,43 @@ html.embed-mode.bg-transparent .live-panel {
 .live-row button.listen.on { background: var(--play-on-bg, var(--brand)); color: #fff; border-color: transparent; }
 .live-row button.listen:disabled { opacity: .45; cursor: default; }
 @media (max-width: 640px) {
-  .live-row { grid-template-columns: .7rem 1fr auto auto; }
-  .live-row .vu, .live-row .st { display: none; }
-  .live-row .live-squelch-lab { display: none; }
+  .live-head { align-items: flex-start; }
+  .live-master {
+    margin-left: 0;
+    width: 100%;
+    justify-content: flex-end;
+    flex-wrap: wrap;
+    gap: .45rem;
+  }
   .live-vol input { width: 5rem; }
+  /* Zeile 1: Name + Aktionen, Zeile 2: Trägerbalken + Status */
+  .live-row {
+    grid-template-columns: .7rem minmax(0, 1fr) auto auto;
+    grid-template-areas:
+      "dot nm sq btn"
+      ". vu st st";
+    row-gap: .35rem;
+    column-gap: .45rem;
+    align-items: center;
+  }
+  .live-row .dot { grid-area: dot; align-self: start; margin-top: .45rem; }
+  .live-row .nm { grid-area: nm; }
+  .live-row .vu {
+    grid-area: vu;
+    display: block;
+    height: .45rem;
+    align-self: center;
+  }
+  .live-row .st {
+    grid-area: st;
+    display: block;
+    text-align: right;
+    font-size: .72rem;
+  }
+  .live-row .live-squelch { grid-area: sq; justify-self: end; }
+  .live-row .live-squelch-lab { display: none; }
+  .live-row button.listen { grid-area: btn; min-width: 5.2rem; padding: .25rem .7rem; }
+  .live-now { font-size: .84rem; }
 }
 
 /* Mini-Spektrum im Archiv-Player */

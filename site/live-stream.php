@@ -8,6 +8,8 @@ declare(strict_types=1);
  * Hinweis: Jeder Hörer belegt einen PHP-Prozess; die Anzahl wird begrenzt (WEBSDR_LIVE_STREAM_MAX).
  * Manche Hoster begrenzen Laufzeit/Pufferung – dann nutzt der Player den eingebauten Web-Audio-Modus.
  */
+require_once __DIR__ . '/security-headers.php';
+websdr_security_headers();
 $config = __DIR__ . '/live-auth.php';
 if (is_file($config)) {
     require $config;
@@ -21,15 +23,9 @@ if (is_file($pa)) {
     require_once $pa;
 }
 if (defined('WEBSDR_PLAYER_AUTH_ENABLED') && WEBSDR_PLAYER_AUTH_ENABLED) {
+    require_once __DIR__ . '/player-token.php';
     $t = (string)($_GET['auth'] ?? '');
-    $parts = explode('.', $t, 2);
-    $ok = false;
-    if (count($parts) === 2 && defined('WEBSDR_PLAYER_PASSWORD_HASH')) {
-        $exp = (int)$parts[0];
-        $ok = $exp >= time() && $exp <= time() + 14 * 3600
-            && hash_equals(hash_hmac('sha256', (string)$exp, WEBSDR_PLAYER_PASSWORD_HASH), $parts[1]);
-    }
-    if (!$ok) {
+    if (!websdr_check_token($t)) {
         http_response_code(401);
         exit('auth');
     }
@@ -69,7 +65,6 @@ while (ob_get_level() > 0) {
     @ob_end_clean();
 }
 header('Content-Type: audio/mpeg');
-header('Cache-Control: no-store');
 header('X-Accel-Buffering: no');
 header('Access-Control-Allow-Origin: *');
 header('icy-name: WebSDR ' . $relay);

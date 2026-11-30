@@ -205,9 +205,8 @@
       return brand().live_spectrum !== false;
     },
 
-    /** Im Live-iframe: nur konfigurierte Kanäle (Ausgabe/Eingabe). */
+    /** Anzeige-Filter: Ausgabe/Eingabe aus der Webplayer-Config (überall, nicht nur Embed). */
     embedAllowSet() {
-      if (!window.WEBSDR_LIVE_EMBED) return null;
       const ids = brand().live_embed_relays;
       if (!Array.isArray(ids)) return null;
       return new Set(ids.map(String));
@@ -364,7 +363,6 @@
     },
 
     setSpecVisible(on) {
-      // Wasserfall nur wenn Config an und mindestens ein Kanal mitgehört wird
       this.specVisible = !!on && this.spectrumAllowed();
       const wrap = this.panel && this.panel.querySelector(".live-spec-wrap");
       if (wrap) wrap.hidden = !this.specVisible;
@@ -375,9 +373,29 @@
       } else {
         for (const p of this.specPanels.values()) if (p.spectrum) p.spectrum.stop();
       }
+      this.syncModeUi();
     },
 
-    /** Alle Kanäle; im Embed nur die konfigurierte Auswahl. */
+    setMode(m) {
+      this.mode = m === "bars" ? "bars" : "wf";
+      for (const p of this.specPanels.values()) {
+        if (p.spectrum && typeof p.spectrum.setMode === "function") p.spectrum.setMode(this.mode);
+      }
+      this.syncModeUi();
+    },
+
+    syncModeUi() {
+      if (!this.panel) return;
+      const modeBox = this.panel.querySelector("[data-live=mode]");
+      if (modeBox) modeBox.hidden = !this.spectrumAllowed() || !this.specVisible;
+      for (const btn of this.panel.querySelectorAll("[data-live-mode]")) {
+        btn.classList.toggle("on", btn.getAttribute("data-live-mode") === this.mode);
+      }
+      const vis = this.panel.querySelector("[data-live=spec-tog]");
+      if (vis) vis.classList.toggle("on", this.specVisible);
+    },
+
+    /** Kanäle laut Config-Auswahl (Ausgabe/Eingabe). */
     filterRfGroup(g) {
       if (!g) return null;
       const allow = this.embedAllowSet();
@@ -461,6 +479,10 @@
           <span class="live-sub" data-live="sub"></span>
           <div class="live-master">
             <button type="button" class="live-spec-tog" data-live="spec-tog"></button>
+            <span class="live-mode" data-live="mode" hidden>
+              <button type="button" class="live-mode-btn on" data-live-mode="wf"></button>
+              <button type="button" class="live-mode-btn" data-live-mode="bars"></button>
+            </span>
             <button type="button" class="live-stop" data-live="stop" hidden></button>
             <label class="live-vol"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 9v6h4l5 4V5L7 9zm13.5 3a4.5 4.5 0 0 0-2.5-4v8a4.5 4.5 0 0 0 2.5-4z"/></svg>
               <input type="range" min="0" max="1" step="0.01" value="${this.volume}" data-live="vol"></label>
@@ -479,8 +501,15 @@
       p.querySelector("[data-live=spec-tog]").addEventListener("click", () => {
         if (!this.spectrumAllowed()) return;
         this.setSpecVisible(!this.specVisible);
-        p.querySelector("[data-live=spec-tog]").classList.toggle("on", this.specVisible);
       });
+      for (const btn of p.querySelectorAll("[data-live-mode]")) {
+        btn.addEventListener("click", () => {
+          if (!this.spectrumAllowed()) return;
+          const m = btn.getAttribute("data-live-mode") === "bars" ? "bars" : "wf";
+          if (!this.specVisible) this.setSpecVisible(true);
+          this.setMode(m);
+        });
+      }
       this.panel = p;
       this.applyI18n();
       return p;
@@ -492,6 +521,11 @@
       q("[data-live=title]").textContent = t("live.title");
       q("[data-live=stop]").textContent = t("live.stop_all");
       q("[data-live=spec-tog]").textContent = t("live.spec_toggle");
+      const wf = this.panel.querySelector('[data-live-mode="wf"]');
+      const bars = this.panel.querySelector('[data-live-mode="bars"]');
+      if (wf) wf.textContent = t("live.mode_wf");
+      if (bars) bars.textContent = t("live.mode_bars");
+      this.syncModeUi();
       this.render();
     },
 
@@ -511,10 +545,10 @@
       const specOk = this.spectrumAllowed();
       if (specBtn) {
         specBtn.hidden = !specOk;
-        specBtn.classList.toggle("on", this.specVisible);
         specBtn.disabled = !specOk;
       }
       if (!specOk && this.specVisible) this.setSpecVisible(false);
+      this.syncModeUi();
 
       const active = ids.filter(id => relays[id].open);
       const now = p.querySelector("[data-live=now]");
