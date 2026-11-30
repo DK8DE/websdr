@@ -134,6 +134,11 @@
       {% if player.public_https_base %}<a class="muted" href="{{ player.public_https_base }}/live-stream.php?relay={{ er.id }}" target="_blank" rel="noopener" title="{{ _('storage.player_live_stream_url') }}">MP3-Stream</a>{% endif %}
     </label>
     {% endfor %}
+    <label class="row-check">
+      <input type="checkbox" name="player_live_spectrum" value="1" {% if player.live_spectrum_enabled %}checked{% endif %}>
+      {{ _('storage.player_live_spectrum') }}
+    </label>
+    <p class="muted">{{ _('storage.player_live_spectrum_help') }}</p>
     <div class="grid2">
       <div>
         <label for="player_live_kbps">{{ _('storage.player_live_kbps') }}</label>
@@ -175,6 +180,37 @@
         .catch(function(){ el.textContent = {{ _('storage.player_live_status_none')|tojson }}; });
     })();
     </script>
+
+    <h3 style="margin-top:1.2rem">{{ _('storage.player_live_embed_h') }}</h3>
+    <p class="muted">{{ _('storage.player_live_embed_help') }}</p>
+    <p class="muted" style="margin-bottom:.2rem">{{ _('storage.player_live_embed_channels') }}</p>
+    <div id="live-embed-channels">
+      {% if live_embed_channels %}
+      {% for ch in live_embed_channels %}
+      <label class="row-check">
+        <input type="checkbox" name="player_live_embed_relay" value="{{ ch.id }}" {% if ch.checked %}checked{% endif %}>
+        {{ ch.name }}
+        <span class="muted">({{ _('storage.player_live_embed_kind_out') if ch.kind == 'out' else _('storage.player_live_embed_kind_in') }} · {{ ch.id }})</span>
+      </label>
+      {% endfor %}
+      {% else %}
+      <p class="muted">{{ _('storage.player_live_embed_channels_none') }}</p>
+      {% endif %}
+    </div>
+    <div id="live-embed-box">
+      {% if live_embed_ok and live_embed_snippet %}
+      <p>
+        <code>live.html</code>
+        {% if live_embed_preview %}
+        <a class="btn secondary" style="margin-left:0.5rem" id="live-embed-preview" href="{{ live_embed_preview }}" target="_blank" rel="noopener">{{ _('storage.player_live_embed_preview') }}</a>
+        {% endif %}
+      </p>
+      <textarea id="live-embed-snippet" readonly rows="4" class="embed-code" style="width:100%;font-family:ui-monospace,monospace;font-size:0.78rem"
+        onclick="this.select()">{{ live_embed_snippet }}</textarea>
+      {% else %}
+      <p class="muted" id="live-embed-hint">{{ _('storage.player_live_embed_need') }}</p>
+      {% endif %}
+    </div>
 
     <h3 style="margin-top:1.2rem">{{ _('storage.player_access_h') }}</h3>
     <p class="muted">{{ _('storage.player_access_help') }}</p>
@@ -315,6 +351,34 @@
       const v = data.player.logo_v || Date.now();
       updateLogoPreview('dark', !!data.player.logo_dark, v);
       updateLogoPreview('light', !!data.player.logo_light, v);
+    }
+    const chBox = document.getElementById('live-embed-channels');
+    if (chBox && Array.isArray(data.live_embed_channels)) {
+      if (!data.live_embed_channels.length) {
+        chBox.innerHTML = '<p class="muted">' + t('storage.player_live_embed_channels_none') + '</p>';
+      } else {
+        chBox.innerHTML = data.live_embed_channels.map(function (ch) {
+          const kind = ch.kind === 'in'
+            ? t('storage.player_live_embed_kind_in')
+            : t('storage.player_live_embed_kind_out');
+          return '<label class="row-check"><input type="checkbox" name="player_live_embed_relay" value="'
+            + String(ch.id).replace(/"/g, '') + '"' + (ch.checked ? ' checked' : '') + '> '
+            + String(ch.name || ch.id).replace(/</g, '&lt;')
+            + ' <span class="muted">(' + kind + ' · ' + String(ch.id).replace(/</g, '&lt;') + ')</span></label>';
+        }).join('');
+      }
+    }
+    const box = document.getElementById('live-embed-box');
+    if (box && data.live_embed_ok && data.live_embed_snippet) {
+      const prev = data.live_embed_preview
+        ? '<a class="btn secondary" style="margin-left:0.5rem" id="live-embed-preview" href="' + data.live_embed_preview + '" target="_blank" rel="noopener">' + t('storage.player_live_embed_preview') + '</a>'
+        : '';
+      box.innerHTML = '<p><code>live.html</code>' + prev + '</p>'
+        + '<textarea id="live-embed-snippet" readonly rows="4" class="embed-code" style="width:100%;font-family:ui-monospace,monospace;font-size:0.78rem" onclick="this.select()"></textarea>';
+      const ta = document.getElementById('live-embed-snippet');
+      if (ta) ta.value = data.live_embed_snippet;
+    } else if (box) {
+      box.innerHTML = '<p class="muted" id="live-embed-hint">' + t('storage.player_live_embed_need') + '</p>';
     }
   }
 

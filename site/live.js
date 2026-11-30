@@ -75,6 +75,7 @@
       this.state = "connecting";
       this.lastNewAt = 0;
       this.lastSeq = null;
+      this.warmStart = false;
     }
 
     start() {
@@ -118,7 +119,24 @@
       const newest = segs[segs.length - 1].s;
       if (newest !== this.lastSeq) { this.lastSeq = newest; this.lastNewAt = Date.now(); }
       else if (Date.now() - this.lastNewAt > 6000) this.setState("stalled");
-      if (this.last === null) this.last = newest - 1;
+      if (this.last === null) {
+        // Warmer Index: aus den letzten ~2 s starten (Puffer schon auf dem Webspace)
+        const age = idx.updated ? (Date.now() / 1000 - Number(idx.updated)) : 999;
+        if (age <= 8 && segs.length >= 2) {
+          let acc = 0;
+          let from = segs.length - 1;
+          for (let i = segs.length - 1; i >= 0; i--) {
+            acc += Number(segs[i].dur) || 1;
+            from = i;
+            if (acc >= 2.0) break;
+          }
+          this.last = segs[from].s - 1;
+          this.warmStart = true;
+        } else {
+          this.last = newest - 1;
+          this.warmStart = false;
+        }
+      }
       for (const seg of segs) {
         if (!this.running) return;
         if (seg.s <= this.last) continue;
@@ -141,7 +159,10 @@
       const now = ctx.currentTime;
       if (this.next - now > MAX_AHEAD_S) return;
       let when = this.next;
-      if (when < now + 0.03) when = now + (this.next === 0 ? 0.6 : 0.4);
+      // Warm: Puffer schon da → kurz starten; kalt: ~2 s Vorlauf; Lücke: 1 s nachfüllen
+      if (when < now + 0.03) {
+        when = now + (this.next === 0 ? (this.warmStart ? 0.3 : 2.0) : 1.0);
+      }
       const src = ctx.createBufferSource();
       src.buffer = buf;
       src.connect(this.gain);
@@ -156,6 +177,7 @@
   // ------------------------------------------------------------------ Manager / UI
 
   const M = {
+    started: false,
     panel: null,
     ctx: null,
     master: null,
@@ -178,9 +200,32 @@
     specPanels: new Map(),  // rxId -> {wrap, canvas, spectrum}
     specVisible: false,
 
+    /** Wasserfall/Spektrum laut Config (Webplayer + Embed). */
+    spectrumAllowed() {
+      return brand().live_spectrum !== false;
+    },
+
+    /** Im Live-iframe: nur konfigurierte Kanäle (Ausgabe/Eingabe). */
+    embedAllowSet() {
+      if (!window.WEBSDR_LIVE_EMBED) return null;
+      const ids = brand().live_embed_relays;
+      if (!Array.isArray(ids)) return null;
+      return new Set(ids.map(String));
+    },
+
+    filterEmbedRelays(relays) {
+      const allow = this.embedAllowSet();
+      if (!allow) return relays || {};
+      const out = {};
+      for (const id of Object.keys(relays || {})) {
+        if (allow.has(id)) out[id] = relays[id];
+      }
+      return out;
+    },
+
     /** Relais-Status für die UI: beim Mithören Open/Pegel verzögert. */
     displayRelays() {
-      const live = (this.status && this.status.relays) || {};
+      const live = this.filterEmbedRelays((this.status && this.status.relays) || {});
       if (!this.chans.size || !this.statusHist.length) return live;
       const want = Date.now() - UI_DELAY_MS;
       let snap = null;
@@ -231,6 +276,8 @@
     },
 
     toggle(id) {
+      const allow = this.embedAllowSet();
+      if (allow && !allow.has(id)) return;
       if (this.chans.has(id)) { this.stopChannel(id); return; }
       this.ensureAudio(16000);
       const ch = new LiveChannel(this, id);
@@ -238,9 +285,13 @@
       ch.start();
       this.applyGain();
       this.heartbeat();
-      // Wasserfall nur beim Mithören – Spec sofort nachziehen
-      this.setSpecVisible(true);
-      this.burstSpec();
+      // Wasserfall nur wenn Config es erlaubt
+      if (this.spectrumAllowed()) {
+        this.setSpecVisible(true);
+        this.burstSpec();
+      } else {
+        this.setSpecVisible(false);
+      }
       this.render();
     },
 
@@ -248,7 +299,7 @@
     burstSpec() {
       let n = 0;
       const tick = async () => {
-        if (!this.chans.size || !this.specVisible) return;
+        if (!this.specVisible) return;
         this.heartbeat();
         await this.pollSpec();
         this.syncSpecPanels();
@@ -264,7 +315,6 @@
       ch.stop();
       this.chans.delete(id);
       this.applyGain();
-      if (!this.chans.size) this.setSpecVisible(false);
       this.render();
     },
 
@@ -291,29 +341,21 @@
         const extra = { noise: this.squelchOn(id) ? "0" : "1" };
         fetch(ingestUrl("listen", id, extra), { cache: "no-store" }).catch(() => {});
       }
-      // Spektrum nur anfordern, wenn wirklich mitgehört wird
-      if (this.specVisible && this.chans.size) {
+      // Spektrum nur anfordern, wenn Config + UI es erlauben
+      if (this.spectrumAllowed() && this.specVisible) {
         fetch(ingestUrl("listen", "_spec"), { cache: "no-store" }).catch(() => {});
       }
     },
 
     /** Spektrum-Frame für die Anzeige: mit Audio-Delay, sonst live. */
     displaySpec() {
-      if (this.chans.size > 0 && this.specHist.length) {
-        const want = Date.now() - SPEC_DELAY_MS;
-        let best = null;
-        for (let i = this.specHist.length - 1; i >= 0; i--) {
-          if (this.specHist[i].t <= want) { best = this.specHist[i]; break; }
-        }
-        if (best && best.data && best.data.rx && best.data.rx.length) return best.data;
-        // noch nicht genug Vorlauf: ältesten Frame halten (statt vorauszueilen)
-        const oldest = this.specHist[0];
-        if (oldest && oldest.data && oldest.data.rx && oldest.data.rx.length) return oldest.data;
-      }
+      // Neuestes Bild sofort zeigen (nicht erst nach Audio-Verzögerung)
       if (this.specData && this.specData.rx && this.specData.rx.length
-          && (Date.now() - this.specSeen) < SPEC_STALE_MS) {
+          && (Date.now() - this.specSeen) < 20000) {
         return this.specData;
       }
+      const last = this.specHist.length ? this.specHist[this.specHist.length - 1] : null;
+      if (last && last.data && last.data.rx && last.data.rx.length) return last.data;
       return null;
     },
 
@@ -322,8 +364,8 @@
     },
 
     setSpecVisible(on) {
-      // Wasserfall nur sinnvoll, solange mindestens ein Kanal mitgehört wird
-      this.specVisible = !!on && this.chans.size > 0;
+      // Wasserfall nur wenn Config an und mindestens ein Kanal mitgehört wird
+      this.specVisible = !!on && this.spectrumAllowed();
       const wrap = this.panel && this.panel.querySelector(".live-spec-wrap");
       if (wrap) wrap.hidden = !this.specVisible;
       if (this.specVisible) {
@@ -335,34 +377,27 @@
       }
     },
 
-    /** Spektrum-Gruppe auf mitgehörte Kanäle filtern. */
+    /** Alle Kanäle; im Embed nur die konfigurierte Auswahl. */
     filterRfGroup(g) {
-      if (!g || !this.chans.size) return null;
-      const ch = (g.ch || []).filter(c => this.chans.has(c.relay));
+      if (!g) return null;
+      const allow = this.embedAllowSet();
+      let ch = g.ch || [];
+      if (allow) ch = ch.filter(c => allow.has(String(c.relay)));
       if (!ch.length) return null;
-      return Object.assign({}, g, { ch });
+      return Object.assign({}, g, { ch: ch, stamp: g.stamp || 0 });
     },
 
     syncSpecPanels() {
       const host = this.panel && this.panel.querySelector("[data-live=spec-host]");
       if (!host || !window.WebsdrSpectrum) return;
-      if (!this.chans.size) {
-        for (const [id, p] of [...this.specPanels]) {
-          p.spectrum.destroy();
-          p.wrap.remove();
-          this.specPanels.delete(id);
-        }
-        return;
-      }
 
       const disp = this.displaySpec();
+      const stamp = (disp && (disp._recv || disp.updated)) || 0;
       const groups = ((disp && disp.rx) || [])
-        .map(g => this.filterRfGroup(g))
+        .map(g => this.filterRfGroup(Object.assign({}, g, { stamp: stamp })))
         .filter(Boolean);
-      // Fallback: Audio-Panel nur für mitgehörte Kanäle ohne HF-Daten
-      const ids = groups.length
-        ? groups.map(g => g.id || "rx")
-        : ["_audio"];
+      if (!groups.length) return;
+      const ids = groups.map(g => g.id || "rx");
 
       for (const id of ids) {
         if (this.specPanels.has(id)) continue;
@@ -382,7 +417,8 @@
               const d = this.displaySpec();
               if (!d) return null;
               const g = (d.rx || []).find(x => (x.id || "rx") === rxId);
-              return this.filterRfGroup(g);
+              if (!g) return null;
+              return this.filterRfGroup(Object.assign({}, g, { stamp: d._recv || d.updated || 0 }));
             },
           }
         );
@@ -416,6 +452,9 @@
     build() {
       const p = document.getElementById("live-panel");
       if (!p) return null;
+      this.rows.clear();
+      this.specPanels.forEach(sp => { try { sp.spectrum.destroy(); } catch (_) {} });
+      this.specPanels.clear();
       p.innerHTML = `
         <div class="live-head">
           <h2><span class="live-dot"></span><span data-live="title"></span></h2>
@@ -438,7 +477,7 @@
       });
       p.querySelector("[data-live=stop]").addEventListener("click", () => this.stopAll());
       p.querySelector("[data-live=spec-tog]").addEventListener("click", () => {
-        if (!this.chans.size) return;
+        if (!this.spectrumAllowed()) return;
         this.setSpecVisible(!this.specVisible);
         p.querySelector("[data-live=spec-tog]").classList.toggle("on", this.specVisible);
       });
@@ -465,10 +504,17 @@
       const ids = Object.keys(relays);
       p.hidden = !(st || this.statusTried);
       p.classList.toggle("offline", !online);
+      p.classList.toggle("has-listen", this.chans.size > 0);
       p.querySelector("[data-live=sub]").textContent = online ? "" : t("live.offline");
       p.querySelector("[data-live=stop]").hidden = this.chans.size === 0;
-      p.querySelector("[data-live=spec-tog]").classList.toggle("on", this.specVisible);
-      p.querySelector("[data-live=spec-tog]").disabled = !this.chans.size;
+      const specBtn = p.querySelector("[data-live=spec-tog]");
+      const specOk = this.spectrumAllowed();
+      if (specBtn) {
+        specBtn.hidden = !specOk;
+        specBtn.classList.toggle("on", this.specVisible);
+        specBtn.disabled = !specOk;
+      }
+      if (!specOk && this.specVisible) this.setSpecVisible(false);
 
       const active = ids.filter(id => relays[id].open);
       const now = p.querySelector("[data-live=now]");
@@ -496,6 +542,7 @@
       });
 
       const list = p.querySelector("[data-live=list]");
+      let prevRow = null;
       for (const id of ordered) {
         const r = relays[id];
         let row = this.rows.get(id);
@@ -519,8 +566,14 @@
           list.appendChild(row);
           this.rows.set(id, row);
         }
-        // Reihenfolge im DOM halten
-        if (row.parentNode === list) list.appendChild(row);
+        // Nur verschieben, wenn die Zeile nicht schon an dieser Stelle sitzt
+        // (sonst bricht ein Klick auf Mithören ab)
+        if (row.parentNode !== list) list.appendChild(row);
+        else if (prevRow ? row.previousElementSibling !== prevRow : row !== list.firstElementChild) {
+          if (prevRow) prevRow.after(row);
+          else list.prepend(row);
+        }
+        prevRow = row;
         const ch = this.chans.get(id);
         row.classList.toggle("open", !!r.open);
         row.classList.toggle("rec", !!r.rec);
@@ -550,9 +603,10 @@
         if (sqLab) sqLab.textContent = t("live.squelch");
         if (sqCb && document.activeElement !== sqCb) sqCb.checked = this.squelchOn(id);
         const btn = row.querySelector("button.listen");
-        btn.textContent = ch ? t("live.stop") : t("live.listen");
+        const label = ch ? t("live.stop") : t("live.listen");
+        if (btn.textContent !== label) btn.textContent = label;
         btn.classList.toggle("on", !!ch);
-        btn.disabled = !online && !ch;
+        btn.disabled = false;
       }
       for (const [id, row] of this.rows) {
         if (!relays[id]) { row.remove(); this.rows.delete(id); }
@@ -564,6 +618,13 @@
       const j = await getJson("live/status.json");
       this.statusTried = true;
       if (j && j.relays) {
+        const nextN = Object.keys(j.relays).length;
+        const prevN = this.status && this.status.relays ? Object.keys(this.status.relays).length : 0;
+        // Leeren Status nicht übernehmen – sonst verschwinden alle Stationszeilen
+        if (nextN === 0 && prevN > 0) {
+          this.render();
+          return;
+        }
         if (!this.status || j.updated !== this.status.updated) this.statusUpdated = Date.now();
         this.status = j;
         this.statusSeen = Date.now();
@@ -575,10 +636,18 @@
     },
 
     async pollSpec() {
-      if (!this.specVisible || !this.chans.size) return;
+      if (!this.spectrumAllowed() || !this.specVisible) return;
       const j = await getJson("live/spec.json");
       if (j && Array.isArray(j.rx)) {
         const now = Date.now();
+        let mark = "";
+        try { mark = JSON.stringify(j.rx); } catch (_) { mark = String(j.updated || now); }
+        if (mark && mark === this._specMark) {
+          this.specSeen = now;
+          return;
+        }
+        this._specMark = mark;
+        j._recv = now;
         this.specData = j;
         this.specSeen = now;
         this.specHist.push({ t: now, data: j });
@@ -589,7 +658,9 @@
     },
 
     start() {
+      if (this.started) return;
       if (!this.build()) return;
+      this.started = true;
       const tick = async () => {
         await this.pollStatus();
         setTimeout(tick, STATUS_MS);
@@ -600,6 +671,10 @@
         setTimeout(specTick, SPEC_MS);
       };
       specTick();
+      if (this.spectrumAllowed()) {
+        this.setSpecVisible(true);
+        this.burstSpec();
+      }
       setInterval(() => this.heartbeat(), LISTEN_MS);
       // Verzögerte Open/VU-Anzeige weiterschieben, auch ohne neuen Status-Push
       setInterval(() => { if (this.chans.size) this.render(); }, 250);
@@ -611,7 +686,18 @@
 
   function boot() {
     const go = () => {
-      const run = () => { if (brand().live_enabled) M.start(); };
+      const run = () => {
+        const start = () => { if (brand().live_enabled) M.start(); };
+        // Live-iframe: Auth (player.js) zuerst abwarten – nur einmal starten
+        if (window.WEBSDR_LIVE_EMBED) {
+          let kicked = false;
+          const once = () => { if (kicked) return; kicked = true; start(); };
+          document.addEventListener("websdr:player-ready", once, { once: true });
+          setTimeout(once, 2500);
+          return;
+        }
+        start();
+      };
       if (window.WebsdrI18n && WebsdrI18n.whenReady) WebsdrI18n.whenReady(run); else run();
     };
     if (window.WEBSDR_BRANDING && window.WEBSDR_BRANDING.title !== undefined) { go(); return; }

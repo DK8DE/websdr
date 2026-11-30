@@ -12,7 +12,44 @@ from typing import Any, Optional
 from runtime_home import HOME
 
 EMBED_NAME_RE = re.compile(r"^[A-Z0-9][A-Z0-9_-]*\.html$")
-ASSET_V = "45"
+ASSET_V = "52"
+LIVE_EMBED_NAME = "live.html"
+LIVE_ASSET = {
+    "player_css": "50",
+    "live_css": "17",
+    "player_js": "52",
+    "spectrum_js": "12",
+    "live_js": "23",
+    "embed_resize": "4",
+}
+
+LIVE_EMBED_HTML = """\
+<!DOCTYPE html>
+<html lang="de" class="embed-mode" data-theme="dark" data-theme-mode="system">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>{title}</title>
+<link rel="icon" href="favicon.ico" type="image/x-icon">
+<link rel="stylesheet" href="player.css?v={player_css}">
+<link rel="stylesheet" href="theme-colors.css?v=1">
+<link rel="stylesheet" href="live.css?v={live_css}">
+<script>window.WEBSDR_LIVE_EMBED=true;</script>
+<script src="consent.js?v=1"></script>
+<script src="lang.js?v=3"></script>
+<script src="theme.js?v=4"></script>
+<script src="branding.js?v=5"></script>
+</head>
+<body>
+<section id="live-panel" class="live-panel" hidden></section>
+<script src="player.js?v={player_js}"></script>
+<script src="spectrum.js?v={spectrum_js}"></script>
+<script src="live.js?v={live_js}"></script>
+<script src="embed-resize.js?v={embed_resize}"></script>
+</body>
+</html>
+"""
 
 EMBED_HTML = """\
 <!DOCTYPE html>
@@ -232,5 +269,70 @@ def iframe_snippet(base_url: str, relay_id: str) -> str:
         f"if(!i)return;window.addEventListener('message',function(e){{"
         f"if(!e.data||e.data.type!=='websdr-embed-height')return;"
         f"if(e.data.relay&&e.data.relay!=='{rid}')return;"
+        f"var h=+e.data.height;if(h>0)i.style.height=h+'px';}});}})();</script>"
+    )
+
+
+def live_embed_enabled(player: Optional[dict[str, Any]] = None) -> bool:
+    pl = player or {}
+    return bool(
+        pl.get("live_public_enabled")
+        and pl.get("live_secret")
+        and (pl.get("live_public_relays") or [])
+    )
+
+
+def write_live_embed_html(*, title: str = "WebSDR", player: Optional[dict[str, Any]] = None) -> Optional[Path]:
+    """live.html für iframe-Einbettung schreiben oder entfernen."""
+    site = site_dir()
+    out = site / LIVE_EMBED_NAME
+    if not live_embed_enabled(player):
+        if out.is_file():
+            try:
+                out.unlink()
+            except OSError:
+                pass
+        return None
+    heading = (title or "WebSDR").strip() or "WebSDR"
+    page_title = f"{heading} · Live"
+    html = LIVE_EMBED_HTML.format(title=page_title, **LIVE_ASSET)
+    site.mkdir(parents=True, exist_ok=True)
+    try:
+        if out.is_file() and out.read_text(encoding="utf-8") == html:
+            return out
+    except OSError:
+        pass
+    tmp = out.with_suffix(".tmp")
+    tmp.write_text(html, encoding="utf-8")
+    tmp.replace(out)
+    return out
+
+
+def sync_live_embed(
+    raw: Optional[dict[str, Any]] = None,
+    *,
+    player: Optional[dict[str, Any]] = None,
+) -> Optional[str]:
+    """Live-Embed synchronisieren. Gibt Dateiname oder None zurück."""
+    from player_sources import get_player_cfg
+
+    pl = player or get_player_cfg(raw or {})
+    title = str(pl.get("title") or "WebSDR")
+    path = write_live_embed_html(title=title, player=pl)
+    return path.name if path else None
+
+
+def live_iframe_snippet(base_url: str) -> str:
+    """Kopierbarer iframe-Code für das Live-Panel."""
+    base = (base_url or "").rstrip("/") or "https://IHRE-DOMAIN.example/websdr"
+    src = f"{base}/{LIVE_EMBED_NAME}"
+    return (
+        f'<iframe id="websdr-live" src="{src}" title="Live" loading="lazy" '
+        f'allow="autoplay" scrolling="no" '
+        f'style="width:100%;border:0;overflow:hidden;display:block;min-height:320px"></iframe>\n'
+        f"<script>(function(){{var i=document.getElementById('websdr-live');"
+        f"if(!i)return;window.addEventListener('message',function(e){{"
+        f"if(!e.data||e.data.type!=='websdr-embed-height')return;"
+        f"if(e.data.relay&&e.data.relay!=='live')return;"
         f"var h=+e.data.height;if(h>0)i.style.height=h+'px';}});}})();</script>"
     )

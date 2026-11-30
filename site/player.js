@@ -1676,6 +1676,10 @@ async function main() {
     if (!calOpen) scope.classList.add("cal-closed");
     else scope.classList.remove("cal-closed");
     scope.classList.add("cal-ready");
+    // Bei Relais-Gruppen auch die Player markieren (CSS: .player:not(.cal-ready) …)
+    if (scope.classList.contains("relay-group")) {
+      scope.querySelectorAll(".player").forEach(pl => pl.classList.add("cal-ready"));
+    }
     side.innerHTML = '<svg viewBox="0 0 24 24"><path d="M14 7l-5 5 5 5z"/></svg>';
     side.addEventListener("click", () => {
       const closed = scope.classList.toggle("cal-closed");
@@ -1739,7 +1743,21 @@ function onLangChange() {
 document.addEventListener("websdr:lang", onLangChange);
 
 function boot() {
+  // Live-iframe: nur Auth, kein Archiv-Player
+  const startLiveEmbed = () => {
+    const run = async () => {
+      await ensurePlayerAccess();
+      if (window.__websdrNeedLogin) {
+        window.__websdrNeedLogin = false;
+        await showLoginOverlay();
+      }
+      document.dispatchEvent(new Event("websdr:player-ready"));
+    };
+    if (window.WebsdrI18n && WebsdrI18n.whenReady) WebsdrI18n.whenReady(run);
+    else run();
+  };
   const start = () => {
+    if (window.WEBSDR_LIVE_EMBED) { startLiveEmbed(); return; }
     if (window.WebsdrI18n && WebsdrI18n.whenReady) WebsdrI18n.whenReady(main);
     else main();
   };

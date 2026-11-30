@@ -61,6 +61,7 @@
     let smooth = [];
     let freqBuf = null;
     let lastWf = 0;
+    let lastRfStamp = 0;
     let idlePhase = 0;
     let bandMap = null;
     let bandKey = "";
@@ -361,9 +362,20 @@
       setChannelLabels(chs);
       ensureWfPix();
 
-      // neue Zeile nur periodisch; Anzeige jedes Frame aus dem Puffer
-      if (now - lastWf >= 40) {
-        lastWf = now;
+      // Neue Zeile nur bei einem neuen Spektrum-Frame
+      const stamp = rx.stamp || 0;
+      if (stamp) {
+        if (stamp === lastRfStamp) {
+          if (wfPix) ctx.putImageData(wfPix, 0, 0);
+          return;
+        }
+        lastRfStamp = stamp;
+      } else if (now - lastWf < 500) {
+        if (wfPix) ctx.putImageData(wfPix, 0, 0);
+        return;
+      }
+      lastWf = now;
+      {
         // 1 Gerätepixel pro Zeile → feinere Zeitauflösung
         const step = 1;
         const data = wfPix.data;

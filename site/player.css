@@ -390,11 +390,23 @@ html.consent-open body { padding-bottom: 7.5rem; }
   }
   .player.linked-bottom .cal { display: none; }
 
-  /* Vor JS und zugeklappt: Kalender zu – kein Aufblitzen beim ersten Besuch */
-  .player:not(.cal-ready), .relay-group:not(.cal-ready) .player,
-  .player.cal-closed, .relay-group.cal-closed .player { grid-template-columns: 0 1fr; column-gap: 0; }
-  .player:not(.cal-ready) .cal, .relay-group:not(.cal-ready) .cal,
-  .player.cal-closed .cal, .relay-group.cal-closed .cal { display: none; }
+  /* Vor JS und zugeklappt: Kalender zu – kein Aufblitzen beim ersten Besuch.
+     cal-ready liegt bei Ausgabe+Eingabe auf .relay-group (nicht auf .player) –
+     daher Gruppe explizit ausnehmen, sonst bleibt der Kalender der oberen Relais tot. */
+  .player:not(.cal-ready),
+  .relay-group:not(.cal-ready) .player,
+  .player.cal-closed,
+  .relay-group.cal-closed .player { grid-template-columns: 0 1fr; column-gap: 0; }
+  .relay-group.cal-ready:not(.cal-closed) .player {
+    grid-template-columns: 236px 1fr;
+    column-gap: 1rem;
+  }
+
+  .player:not(.cal-ready) .cal,
+  .relay-group:not(.cal-ready) .cal,
+  .player.cal-closed .cal,
+  .relay-group.cal-closed .cal { display: none; }
+  .relay-group.cal-ready:not(.cal-closed) .player.linked-top .cal { display: block; }
 
   .cal-side {
     position: absolute; left: 0; top: 50%; transform: translate(-50%, -50%); z-index: 2;

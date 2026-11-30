@@ -79,6 +79,8 @@ DEFAULT_PLAYER: dict[str, Any] = {
     # Öffentliches Live (Pi pusht MP3-Segmente per HTTPS an live-ingest.php; kein Port am Pi)
     "live_public_enabled": False,
     "live_public_relays": [],
+    "live_embed_relays": None,  # None = alle öffentlichen Live-Kanäle; sonst explizite IDs inkl. -in
+    "live_spectrum_enabled": True,  # Wasserfall/Spektrum öffentlich pushen + anzeigen
     "live_secret": "",
     "live_bitrate_kbps": 32,
     "live_segment_s": 1.0,
@@ -148,7 +150,22 @@ def get_player_cfg(raw: dict[str, Any]) -> dict[str, Any]:
     out["live_public_relays"] = [
         str(x) for x in (rel_in or []) if re.fullmatch(r"[A-Za-z0-9_-]{1,64}", str(x))
     ]
+    # Embed-Kanäle (Ausgabe/Eingabe getrennt); fehlendes Key = alle öffentlichen Live-Kanäle
+    if "live_embed_relays" not in src:
+        out["live_embed_relays"] = None
+    else:
+        emb = src.get("live_embed_relays")
+        if isinstance(emb, str):
+            emb = [x for x in re.split(r"[,\s]+", emb) if x]
+        out["live_embed_relays"] = [
+            str(x) for x in (emb or []) if re.fullmatch(r"[A-Za-z0-9_-]{1,64}", str(x))
+        ]
     out["live_secret"] = re.sub(r"[^A-Fa-f0-9]", "", str(src.get("live_secret") or ""))[:128]
+    # Fehlendes Key = an (bisheriges Verhalten)
+    if "live_spectrum_enabled" in src:
+        out["live_spectrum_enabled"] = bool(src.get("live_spectrum_enabled"))
+    else:
+        out["live_spectrum_enabled"] = True
     try:
         out["live_bitrate_kbps"] = min(64, max(16, int(src.get("live_bitrate_kbps", 32))))
     except (TypeError, ValueError):

@@ -4,12 +4,14 @@
 Öffentliches Live-Hören ohne offenen Pi-Port (Push-Architektur).
 
 Der Pi baut ausschließlich ausgehende HTTPS-Verbindungen zum Webspace auf:
-  - alle ~2 s ein Status-POST (Kanäle, Squelch, Pegel); die Antwort nennt die Kanäle,
-    die gerade jemand hören will ("want")
-  - für diese Kanäle läuft ein Encoder (lame, CBR, ohne Bit-Reservoir) und pusht ~1 s lange
-    MP3-Segmente (mit kurzem Preroll für sauberen Dekoder-Übergang) an live-ingest.php
+  - alle ~2 s ein Status-POST (Kanäle, Squelch, Pegel); die Antwort nennt „want“
+    (Zuhörer) und „noise“ (Rauschsperre offen)
+  - für alle freigegebenen Kanäle (gedeckelt durch live_max_streams) läuft dauerhaft
+    ein Encoder (lame, CBR, ohne Bit-Reservoir) und pusht ~1 s lange MP3-Segmente
+    an live-ingest.php – auch ohne Zuhörer, damit Mithören sofort starten kann
+  - „noise“ schaltet nur die Rauschsperre pro Kanal um
 
-Besucher laden nur statische Dateien vom Webspace; ohne Zuhörer läuft kein Encoder.
+Besucher laden nur statische Dateien vom Webspace.
 """
 
 from __future__ import annotations
@@ -126,6 +128,45 @@ def expand_live_relay_ids(player: dict[str, Any], cfg: Any = None) -> list[str]:
     return out
 
 
+def live_embed_channel_options(player: dict[str, Any], cfg: Any = None) -> list[dict[str, Any]]:
+    """UI-Zeilen für Embed-Kanalwahl (Ausgabe und Eingabe getrennt)."""
+    base = [str(x) for x in (player.get("live_public_relays") or [])]
+    relays_by_id: dict[str, Any] = {}
+    if cfg is not None:
+        for r in getattr(cfg, "relays", None) or []:
+            relays_by_id[str(r.id)] = r
+    rows: list[dict[str, Any]] = []
+    for rid in base:
+        r = relays_by_id.get(rid)
+        name = str(getattr(r, "name", None) or rid)
+        rows.append({"id": rid, "name": name, "kind": "out", "parent": rid})
+        if r is not None and getattr(r, "input_enabled", False) and getattr(r, "enabled", True):
+            rows.append({
+                "id": f"{rid}-in",
+                "name": name,
+                "kind": "in",
+                "parent": rid,
+            })
+    return rows
+
+
+def resolve_live_embed_relays(player: dict[str, Any], cfg: Any = None) -> list[str]:
+    """Effektive Embed-Kanal-IDs (Teilmenge der öffentlichen Live-Kanäle)."""
+    allowed = expand_live_relay_ids(player, cfg)
+    allow_set = set(allowed)
+    chosen = player.get("live_embed_relays")
+    if chosen is None:
+        return list(allowed)
+    out: list[str] = []
+    seen: set[str] = set()
+    for x in chosen or []:
+        sid = str(x)
+        if sid in allow_set and sid not in seen:
+            seen.add(sid)
+            out.append(sid)
+    return out
+
+
 def write_live_site_files(player: dict[str, Any], *, protected: bool, raw: Optional[dict] = None) -> bool:
     """live-auth.php + live/.htaccess unter ~/site erzeugen (Rückgabe: etwas geändert)."""
     site = _site()
@@ -173,6 +214,13 @@ def write_live_site_files(player: dict[str, Any], *, protected: bool, raw: Optio
         from player_branding import write_branding_json
 
         write_branding_json(player, raw)
+    except Exception:  # noqa: BLE001
+        pass
+    # Live-iframe-Embed (live.html)
+    try:
+        from player_embeds import sync_live_embed
+
+        sync_live_embed(raw, player=player)
     except Exception:  # noqa: BLE001
         pass
     # Skripte aus dem Paket (falls das Paket neuer ist)
@@ -535,13 +583,9 @@ class LivePublisher:
                     base, secret = self._status_key
                     self._spec_session = _Session(base, secret)
                     self._spec_key = self._status_key
-                # Alle öffentlichen Kanäle pushen (Browser filtert auf Mithören)
+                # Alle öffentlichen Kanäle, unabhängig vom Mithören und vom Audio-Upload
                 allowed = self._allowed
                 if not allowed:
-                    self._stop.wait(SPEC_EVERY_S)
-                    continue
-                # Audio hat Vorrang: bei stockendem MP3-Push Spektrum pausieren
-                if any(w.push_ms > 1500 for w in self._workers.values()):
                     self._stop.wait(SPEC_EVERY_S)
                     continue
                 hub = self._hub_spectrum()
@@ -623,7 +667,7 @@ class LivePublisher:
 
         sig = json.dumps(
             [pl.get("live_secret"), sorted(allowed_cfg), pl.get("live_segment_s"), pl.get("live_max_streams"),
-             access_protection_active(pl)]
+             pl.get("live_spectrum_enabled", True), access_protection_active(pl)]
         )
         if sig != self._files_sig:
             write_live_site_files(pl, protected=access_protection_active(pl), raw=cfg.raw)
@@ -636,13 +680,13 @@ class LivePublisher:
             raise
         chans = hub.get("channels") or {}
         payload: dict[str, Any] = {}
+        # Immer alle freigegebenen Kanäle melden (auch wenn Hub kurz leer ist),
+        # sonst verschwinden die Stationszeilen im Player nach Reload.
         for rid, r in channels.items():
-            c = chans.get(rid)
-            if not c:
-                continue
+            c = chans.get(rid) or {}
             payload[rid] = {
                 "name": str(c.get("name") or r.name or rid),
-                "freq": float(c.get("frequency_hz") or r.frequency_hz or 0),
+                "freq": float(c.get("frequency_hz") or getattr(r, "frequency_hz", 0) or 0),
                 "open": bool(c.get("open")),
                 "level": float(c.get("level") or 0.0),
                 "thr": float(c.get("threshold") or 0.0),
@@ -668,9 +712,10 @@ class LivePublisher:
             raise
         want_raw = list(resp.get("want") or [])
         self._allowed = set(payload.keys())
-        # Spektrum sobald jemand mithört – nicht erst auf separaten _spec-Heartbeat warten
+        # Spektrum dauerhaft, sobald in der Config an (auch ohne Zuhörer)
+        spec_ok = bool(pl.get("live_spectrum_enabled", True))
         want_listen = [w for w in want_raw if w in payload]
-        self._want_spec = SPEC_WANT_ID in want_raw or bool(want_listen)
+        self._want_spec = spec_ok
         self.last_status = {
             "ok": bool(resp.get("ok")),
             "t": time.time(),
@@ -678,15 +723,14 @@ class LivePublisher:
             "spec": self._want_spec,
         }
 
-        # Sobald jemand mithört/Spektrum will: alle öffentlichen Kanäle encodieren,
-        # damit Einschalten sofort Audio+Wasserfall hat (kein Nachstarten einzelner Streams).
-        hot = bool(want_listen) or self._want_spec
-        want = list(payload.keys()) if hot else []
-        max_streams = max(len(payload), int(pl.get("live_max_streams") or 3))
+        # Alle freigegebenen Kanäle dauerhaft encodieren (schneller Start)
+        want = list(payload.keys())
+        max_streams = max(1, int(pl.get("live_max_streams") or 3))
         if len(want) > max_streams:
-            # Config-Limit: zuerst die aktiv angeforderten, dann Rest
-            ordered = want_listen + [w for w in want if w not in want_listen]
-            want = ordered[:max_streams]
+            # Zuerst aktive Zuhörer behalten, Rest auffüllen
+            prefer = [w for w in want_listen if w in payload]
+            rest = [w for w in want if w not in prefer]
+            want = (prefer + rest)[:max_streams]
         noise_want = set(resp.get("noise") or [])
         self._want_listen = set(want_listen)
         kbps = int(pl.get("live_bitrate_kbps") or 32)

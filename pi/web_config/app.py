@@ -127,7 +127,13 @@ from time_ctl import (  # noqa: E402
     set_timezone,
     time_status,
 )
-from player_embeds import embed_filename, iframe_snippet  # noqa: E402
+from player_embeds import (  # noqa: E402
+    embed_filename,
+    iframe_snippet,
+    live_embed_enabled,
+    live_iframe_snippet,
+    sync_live_embed,
+)
 from player_sources import DEFAULT_PLAYER, get_player_cfg  # noqa: E402
 from services_ctl import (  # noqa: E402
     all_statuses,
@@ -2177,6 +2183,16 @@ def _apply_player_form(raw: dict, cfg, note, log) -> dict:
     pl["live_public_relays"] = [
         x for x in request.form.getlist("player_live_relay") if re.fullmatch(r"[A-Za-z0-9_-]{1,64}", x or "")
     ]
+    pl["live_spectrum_enabled"] = "player_live_spectrum" in request.form
+    # Embed-Kanäle: Ausgabe und Eingabe getrennt (nur Teilmenge der Live-Kanäle)
+    from live_publish import expand_live_relay_ids
+
+    allow_embed = set(expand_live_relay_ids(pl, cfg))
+    pl["live_embed_relays"] = [
+        x
+        for x in request.form.getlist("player_live_embed_relay")
+        if re.fullmatch(r"[A-Za-z0-9_-]{1,64}", x or "") and x in allow_embed
+    ]
     sec = re.sub(r"[^A-Fa-f0-9]", "", str(prev_pl.get("live_secret") or pl.get("live_secret") or ""))
     if "player_live_newsecret" in request.form or (pl["live_public_enabled"] and not sec):
         from live_publish import new_secret
@@ -2196,6 +2212,8 @@ def _apply_player_form(raw: dict, cfg, note, log) -> dict:
             pl[key] = prev_pl.get(key, DEFAULT_PLAYER.get(key))
     live_changed = live_prev != (pl["live_public_enabled"], tuple(pl["live_public_relays"])) or (
         "player_live_newsecret" in request.form
+    ) or tuple(prev_pl.get("live_embed_relays") or []) != tuple(pl.get("live_embed_relays") or []) or (
+        bool(prev_pl.get("live_spectrum_enabled", True)) != bool(pl.get("live_spectrum_enabled"))
     )
     # Online-Player-Kennwort (Hash lokal; PHP auf dem Webspace)
     from player_access import hash_player_password
@@ -2315,6 +2333,7 @@ def _apply_player_form(raw: dict, cfg, note, log) -> dict:
         note(f"Restore-PHP: {exc}", "warn")
     try:
         sync_embed_pages(raw, cfg, player=raw["player"])
+        sync_live_embed(raw, player=raw["player"])
     except Exception as exc:  # noqa: BLE001
         note(f"Embeds: {exc}", "warn")
     try:
@@ -2387,6 +2406,13 @@ def webplayer_settings():
         _apply_player_form(raw, cfg, note, log)
         if ajax:
             player_now = get_player_cfg(_cfg().raw)
+            cfg_now = _cfg()
+            base = str(player_now.get("public_https_base") or "").rstrip("/")
+            live_on = live_embed_enabled(player_now)
+            from live_publish import live_embed_channel_options, resolve_live_embed_relays
+
+            emb_opts = live_embed_channel_options(player_now, cfg_now)
+            emb_sel = set(resolve_live_embed_relays(player_now, cfg_now))
             return jsonify(
                 {
                     "ok": not any(m["cat"] == "err" for m in messages),
@@ -2394,18 +2420,34 @@ def webplayer_settings():
                     "player": player_now,
                     "player_url": url_for("player.index"),
                     "player_colors": _player_colors_ui(player_now),
-                    "embed_relays": _embed_relay_rows(_cfg(), player_now),
+                    "embed_relays": _embed_relay_rows(cfg_now, player_now),
+                    "live_embed_ok": live_on and bool(base),
+                    "live_embed_snippet": live_iframe_snippet(base) if live_on else "",
+                    "live_embed_preview": f"{base}/live.html" if live_on and base else "",
+                    "live_embed_channels": [
+                        {**o, "checked": o["id"] in emb_sel} for o in emb_opts
+                    ],
                 }
             )
         return redirect(url_for("webplayer_settings"))
 
     cfg = _cfg()
     player_now = get_player_cfg(cfg.raw)
+    base = str(player_now.get("public_https_base") or "").rstrip("/")
+    live_on = live_embed_enabled(player_now)
+    from live_publish import live_embed_channel_options, resolve_live_embed_relays
+
+    emb_opts = live_embed_channel_options(player_now, cfg)
+    emb_sel = set(resolve_live_embed_relays(player_now, cfg))
     return render_template(
         "player_settings.html",
         player=player_now,
         player_colors=_player_colors_ui(player_now),
         embed_relays=_embed_relay_rows(cfg, player_now),
+        live_embed_ok=live_on and bool(base),
+        live_embed_snippet=live_iframe_snippet(base) if live_on else "",
+        live_embed_preview=f"{base}/live.html" if live_on and base else "",
+        live_embed_channels=[{**o, "checked": o["id"] in emb_sel} for o in emb_opts],
     )
 
 

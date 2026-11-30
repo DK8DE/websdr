@@ -223,7 +223,7 @@ def branding_from_player(player: dict[str, Any], raw: Optional[dict[str, Any]] =
         copyright_ = default_copyright(raw)
     copyright_ = re.sub(r"[\x00-\x1f]", "", copyright_)[:120]
     logos = logo_files_present()
-    return {
+    data = {
         "title": title,
         "copyright": copyright_,
         "hide_header": bool(player.get("hide_header")),
@@ -250,7 +250,22 @@ def branding_from_player(player: dict[str, Any], raw: Optional[dict[str, Any]] =
         "live_enabled": bool(player.get("live_public_enabled"))
         and bool(player.get("live_secret"))
         and bool(player.get("live_public_relays")),
+        "live_spectrum": bool(player.get("live_spectrum_enabled", True)),
     }
+    # Embed: welche Live-Kanäle (Ausgabe/Eingabe) im iframe erscheinen
+    try:
+        from live_publish import resolve_live_embed_relays
+        from config_loader import load_config
+
+        cfg = None
+        try:
+            cfg = load_config()
+        except Exception:  # noqa: BLE001
+            cfg = None
+        data["live_embed_relays"] = resolve_live_embed_relays(player, cfg)
+    except Exception:  # noqa: BLE001
+        data["live_embed_relays"] = list(player.get("live_public_relays") or [])
+    return data
 
 
 def write_branding_json(player: dict[str, Any], raw: Optional[dict[str, Any]] = None) -> Path:
