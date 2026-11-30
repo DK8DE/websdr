@@ -770,7 +770,7 @@
   "storage.player_embed_ancestors": "Erlaubte Embed-Domains (frame-ancestors)",
   "storage.player_embed_ancestors_help": "Leer = alle Domains. Sonst eine Domain pro Zeile (z. B. https://example.org). Braucht Apache mit mod_headers.",
   "storage.player_live_spectrum": "Live-Wasserfall / Spektrum mitübertragen",
-  "storage.player_live_spectrum_help": "Nur für Live-Mithören (Webplayer und Embed). Aus = nur Audio, kein Spektrum-Push, kein Live-Wasserfall. Die Zeitleiste der Archiv-Player bleibt davon unberührt.",
+  "storage.player_live_spectrum_help": "Wenn an: Wasserfall/Spektrum wird gepusht und im Live-Player immer angezeigt (kein Ein/Aus im Player). Aus = kein Spektrum-HTTPS, nur Audio. Archiv-Player unverändert.",
   "storage.player_live_embed_h": "Live einbinden (iframe)",
   "storage.player_live_embed_help": "Unten wählen, welche Ausgaben und Eingaben im Live-Panel erscheinen (Website, lokal und Embed). Darunter den iframe-Code für fremde Seiten kopieren – Höhe passt sich an.",
   "storage.player_live_embed_channels": "Kanäle im Live-Panel (Ausgabe und Eingabe getrennt):",

@@ -83,7 +83,7 @@ DEFAULT_PLAYER: dict[str, Any] = {
     "live_public_enabled": False,
     "live_public_relays": [],
     "live_embed_relays": None,  # None = alle öffentlichen Live-Kanäle; sonst explizite IDs inkl. -in
-    "live_spectrum_enabled": True,  # Wasserfall/Spektrum öffentlich pushen + anzeigen
+    "live_spectrum_enabled": False,  # HF-Wasserfall/Spektrum-Push (Anzeige entfernt; Audio-Analyse im Browser)
     "live_secret": "",
     "live_bitrate_kbps": 32,
     "live_segment_s": 1.0,

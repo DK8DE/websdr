@@ -7,6 +7,13 @@ declare(strict_types=1);
  */
 require_once __DIR__ . '/security-headers.php';
 websdr_security_headers();
+// Lokaler Pi-Player (/player/) liest Live vom öffentlichen Webspace (Cross-Origin)
+header('Access-Control-Allow-Origin: *');
+header('Access-Control-Allow-Headers: Authorization, Content-Type');
+if (($_SERVER['REQUEST_METHOD'] ?? '') === 'OPTIONS') {
+    http_response_code(204);
+    exit;
+}
 
 $config = __DIR__ . '/player-auth.php';
 if (is_file($config)) {
@@ -29,6 +36,7 @@ if ($enabled) {
         http_response_code(401);
         header('Content-Type: application/json; charset=utf-8');
         websdr_security_headers();
+        header('Access-Control-Allow-Origin: *');
         echo json_encode(['ok' => false, 'error' => 'auth'], JSON_UNESCAPED_UNICODE);
         exit;
     }

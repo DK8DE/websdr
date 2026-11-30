@@ -770,7 +770,7 @@
   "storage.player_embed_ancestors": "Allowed embed domains (frame-ancestors)",
   "storage.player_embed_ancestors_help": "Empty = any domain. Otherwise one domain per line (e.g. https://example.org). Requires Apache with mod_headers.",
   "storage.player_live_spectrum": "Transmit live waterfall / spectrum",
-  "storage.player_live_spectrum_help": "Only for live listening (web player and embed). Off = audio only, no spectrum push, no live waterfall. Archive player timelines are unchanged.",
+  "storage.player_live_spectrum_help": "When on: waterfall/spectrum is pushed and always shown in the live player (no on/off toggle there). Off = no spectrum HTTPS, audio only. Archive player unchanged.",
   "storage.player_live_embed_h": "Embed live (iframe)",
   "storage.player_live_embed_help": "Below, choose which outputs and inputs appear in the live panel (website, local, and embed). Then copy the iframe code for other sites – height adjusts automatically.",
   "storage.player_live_embed_channels": "Channels in the live panel (output and input separately):",

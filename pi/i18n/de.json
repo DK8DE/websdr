@@ -936,7 +936,7 @@
   "storage.player_live_channels": "Kanäle, die öffentlich live gehört werden dürfen:",
   "storage.player_live_stream_url": "Dauerstream (Icecast-ähnlich) für VLC, Radio-Apps und <audio>",
   "storage.player_live_spectrum": "Live-Wasserfall / Spektrum mitübertragen",
-  "storage.player_live_spectrum_help": "Nur für Live-Mithören (Webplayer und Embed). Aus = nur Audio, kein Spektrum-Push, kein Live-Wasserfall. Die Zeitleiste der Archiv-Player bleibt davon unberührt.",
+  "storage.player_live_spectrum_help": "Wenn an: Wasserfall/Spektrum wird gepusht und im Live-Player immer angezeigt (kein Ein/Aus im Player). Aus = kein Spektrum-HTTPS, nur Audio. Archiv-Player unverändert.",
   "storage.player_live_kbps": "MP3-Bitrate",
   "storage.player_live_segment": "Segmentlänge (kleiner = weniger Verzögerung)",
   "storage.player_live_max": "Max. gleichzeitige Live-Kanäle",

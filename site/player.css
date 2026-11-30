@@ -756,3 +756,71 @@ html[data-theme="light"] .p-kind.out { background: #d9f0e2; color: #007a33; }
 html[data-theme="light"] .p-sound { background: var(--brand); }
 html[data-theme="light"] .player.muted .p-sound { background: #d5e0e6; color: var(--muted); }
 html[data-theme="light"] body { color: var(--text); }
+
+/* --- Audio-Analyse (Archiv-Player + Embeds ohne live.css) --- */
+.btn-anal { min-width: 2.6rem; padding: 0 .55rem; }
+.btn-anal.on { border-color: var(--accent); color: var(--accent); }
+.p-anal[hidden] { display: none !important; }
+.player.anal-on .p-anal { display: block; margin-top: .45rem; }
+.anal-panel {
+  border: 1px solid var(--line); border-radius: 8px; padding: .45rem .55rem .55rem;
+  background: color-mix(in srgb, var(--help-bg) 80%, transparent);
+}
+.anal-head {
+  display: flex; flex-wrap: wrap; align-items: baseline; justify-content: flex-start;
+  gap: .35rem .75rem; margin-bottom: .4rem;
+}
+.anal-tabs { display: flex; flex-wrap: wrap; gap: .35rem; }
+.anal-foot {
+  display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between;
+  gap: .35rem .75rem; margin-top: .4rem;
+}
+.anal-legend {
+  flex: 1 1 12rem; text-align: right; color: var(--muted); font-size: .72rem;
+  line-height: 1.35; min-width: 10rem; margin-left: auto;
+}
+/* Meter/Scope/… wie Download/Markieren (.btn) */
+.anal-tab.btn,
+.anal-chip.btn {
+  height: 2.1rem; min-width: auto; padding: 0 .55rem;
+  font-size: .78rem; color: var(--muted);
+}
+.anal-tab.btn.on,
+.anal-chip.btn.on {
+  color: var(--text);
+  border-color: var(--accent);
+}
+.anal-toolbar { display: flex; flex-wrap: wrap; gap: .35rem; margin-bottom: .35rem; }
+.anal-canvas { display: block; width: 100%; height: 140px; border-radius: 6px; background: #050a14; }
+.anal-meters { display: flex; flex-direction: column; gap: .35rem; }
+.anal-meter { display: grid; grid-template-columns: 3.2rem 1fr 4.8rem; gap: .35rem; align-items: center; font-size: .78rem; }
+.anal-meter i { display: block; height: .45rem; border-radius: 99px; background: var(--line); overflow: hidden; }
+.anal-meter i b { display: block; height: 100%; background: linear-gradient(90deg, var(--brand-light), #e8c84a, var(--marker)); }
+.anal-meter i b.rms { background: linear-gradient(90deg, var(--brand), var(--accent)); }
+.anal-meter em { color: var(--muted); font-style: normal; text-align: right; font-variant-numeric: tabular-nums; }
+.anal-kpis { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: .35rem; margin-top: .35rem; }
+.anal-kpis div { background: var(--ctl); border-radius: 6px; padding: .3rem .4rem; text-align: center; }
+.anal-kpis small { display: block; color: var(--muted); font-size: .65rem; }
+.anal-kpis strong { font-size: .9rem; font-variant-numeric: tabular-nums; }
+.anal-vals { display: flex; flex-direction: column; gap: .2rem; }
+.anal-row { display: flex; justify-content: space-between; gap: .6rem; font-size: .8rem; border-bottom: 1px solid color-mix(in srgb, var(--line) 70%, transparent); padding: .15rem 0; }
+.anal-row span { color: var(--muted); }
+.anal-row strong { font-variant-numeric: tabular-nums; }
+.anal-note { margin: .4rem 0 0; color: var(--muted); font-size: .72rem; }
+.anal-bands { display: flex; flex-direction: column; gap: .25rem; }
+.anal-band { display: grid; grid-template-columns: 7.5rem 1fr 2.6rem; gap: .35rem; align-items: center; font-size: .72rem; }
+.anal-band i { display: block; height: .4rem; border-radius: 99px; background: var(--line); overflow: hidden; }
+.anal-band i b { display: block; height: 100%; background: var(--accent); }
+.anal-band em { text-align: right; color: var(--muted); font-style: normal; font-variant-numeric: tabular-nums; }
+.anal-hints { flex: 1 1 10rem; margin: 0; font-size: .75rem; color: var(--muted); min-width: 8rem; }
+.anal-hints.warn { color: #e07078; }
+.anal-toolbar[hidden],
+.anal-canvas[hidden],
+.anal-meters[hidden],
+.anal-vals[hidden],
+.anal-bands[hidden] { display: none !important; }
+@media (max-width: 640px) {
+  .anal-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .anal-band { grid-template-columns: 1fr 1fr auto; }
+  .anal-canvas { height: 120px; }
+}

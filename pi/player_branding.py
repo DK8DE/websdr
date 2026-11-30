@@ -250,7 +250,7 @@ def branding_from_player(player: dict[str, Any], raw: Optional[dict[str, Any]] =
         "live_enabled": bool(player.get("live_public_enabled"))
         and bool(player.get("live_secret"))
         and bool(player.get("live_public_relays")),
-        "live_spectrum": bool(player.get("live_spectrum_enabled", True)),
+        "live_spectrum": bool(player.get("live_spectrum_enabled", False)),
     }
     # Embed: welche Live-Kanäle (Ausgabe/Eingabe) im iframe erscheinen
     try:

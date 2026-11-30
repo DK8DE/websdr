@@ -12,14 +12,16 @@ from typing import Any, Optional
 from runtime_home import HOME
 
 EMBED_NAME_RE = re.compile(r"^[A-Z0-9][A-Z0-9_-]*\.html$")
-ASSET_V = "54"
+ASSET_V = "62"
+ANAL_JS_V = "6"
 LIVE_EMBED_NAME = "live.html"
 LIVE_ASSET = {
-    "player_css": "53",
-    "live_css": "20",
-    "player_js": "53",
-    "spectrum_js": "17",
-    "live_js": "25",
+    "player_css": "61",
+    "live_css": "29",
+    "player_js": "58",
+    "spectrum_js": "20",
+    "live_js": "44",
+    "anal_js": ANAL_JS_V,
     "embed_resize": "4",
 }
 
@@ -43,6 +45,7 @@ LIVE_EMBED_HTML = """\
 </head>
 <body>
 <section id="live-panel" class="live-panel" hidden></section>
+<script src="audio-analyzer.js?v={anal_js}"></script>
 <script src="player.js?v={player_js}"></script>
 <script src="spectrum.js?v={spectrum_js}"></script>
 <script src="live.js?v={live_js}"></script>
@@ -125,6 +128,9 @@ EMBED_HTML = """\
             <svg viewBox="0 0 24 24"><path d="M6 3h12a1 1 0 0 1 1 1v17l-7-4-7 4V4a1 1 0 0 1 1-1z"/></svg>
             <span class="mark-label" data-i18n="player.mark">Markieren</span>
           </button>
+          <button type="button" class="btn btn-anal" data-i18n-title="anal.toggle" data-i18n-aria="anal.toggle" title="Audioanalyse" aria-label="Audioanalyse" aria-pressed="false">
+            <svg viewBox="0 0 24 24"><path d="M3 3h2v18H3zM8 10h2v11H8zM13 6h2v15h-2zM18 13h2v8h-2z"/></svg>
+          </button>
           <span class="zoom" data-i18n-title="player.zoom_help" title="Zoom: Strg + Mausrad oder zwei Finger">
             <button type="button" class="btn btn-zoom-out" data-i18n-title="player.zoom_out_title" data-i18n-aria="player.zoom_out" title="Mehr Zeit anzeigen (bis 24 h)" aria-label="Herauszoomen">
               <svg viewBox="0 0 24 24"><path d="M10 3a7 7 0 0 1 5.6 11.2l5.1 5.1-1.4 1.4-5.1-5.1A7 7 0 1 1 10 3zm0 2a5 5 0 1 0 0 10 5 5 0 0 0 0-10zM7 9h6v2H7z"/></svg>
@@ -136,12 +142,14 @@ EMBED_HTML = """\
           </span>
           <span class="rec-info"></span>
         </div>
+        <div class="p-anal" hidden></div>
       </div>
     </div>
   </section>
 </template>
 
 <script src="marks-store.js?v=2"></script>
+<script src="audio-analyzer.js?v={anal_js}"></script>
 <script src="player.js?v={v}"></script>
 <script src="embed-resize.js?v=1"></script>
 
@@ -205,6 +213,7 @@ def write_embed_html(relay_id: str, *, title: str = "WebSDR") -> Optional[Path]:
     html = EMBED_HTML.format(
         title=page_title,
         v=ASSET_V,
+        anal_js=ANAL_JS_V,
         relay_js=json.dumps(rid),
     )
     out = site_dir() / name

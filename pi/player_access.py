@@ -79,6 +79,23 @@ def new_auth_rev() -> str:
     return secrets.token_hex(16)
 
 
+def make_player_token(player: dict[str, Any], *, ttl_s: int = 12 * 3600) -> str:
+    """
+    HMAC-Token wie site/player-token.php (websdr_make_token).
+    Für lokalen /player/: Live vom öffentlichen Webspace trotz Online-Kennwort.
+    """
+    import time
+
+    pw = str(player.get("access_password_hash") or "")
+    if not pw:
+        return ""
+    rev = str(player.get("access_auth_rev") or "")
+    exp = str(int(time.time()) + max(300, int(ttl_s)))
+    key = f"{pw}|{rev}".encode("utf-8")
+    sig = hmac.new(key, exp.encode("utf-8"), hashlib.sha256).hexdigest()
+    return f"{exp}.{sig}"
+
+
 def write_player_auth_php(
     site: Optional[Path] = None,
     *,

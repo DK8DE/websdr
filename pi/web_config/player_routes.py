@@ -131,9 +131,10 @@ def _display_timezone() -> str:
     return "Europe/Berlin"
 
 
-def _station_meta() -> tuple[str, str, dict]:
-    """(callsign, player_default_lang, branding)"""
+def _station_meta() -> tuple[str, str, dict, str]:
+    """(callsign, player_default_lang, branding, live_auth_token)"""
     try:
+        from player_access import access_protection_active, make_player_token
         from player_branding import branding_from_player
 
         path = current_app.config.get("WEBSDR_CONFIG")
@@ -143,13 +144,13 @@ def _station_meta() -> tuple[str, str, dict]:
         pl = get_player_cfg(raw)
         brand = branding_from_player(pl, raw)
         brand["callsign"] = call
-        # Lokaler /player/ nutzt Config-Login, nicht Online-Kennwort / media.php
+        # Lokaler /player/: Archiv ohne Online-Kennwort; Live vom öffentlichen Webspace
         brand["access_password_enabled"] = False
-        # Lokaler Player liest Live-Segmente vom öffentlichen Webspace (Pi-Port nie nötig)
         brand["live_base"] = str(pl.get("public_https_base") or "").rstrip("/") + "/"
-        if bool(pl.get("access_password_enabled")) and str(pl.get("access_password_hash") or "").strip():
-            brand["live_enabled"] = False  # Token-Login nur im öffentlichen Player
-        return call, str(pl.get("default_lang") or "de"), brand
+        live_tok = ""
+        if brand.get("live_enabled") and access_protection_active(pl):
+            live_tok = make_player_token(pl)
+        return call, str(pl.get("default_lang") or "de"), brand, live_tok
     except Exception:
         return "", "de", {
             "title": "WebSDR",
@@ -157,7 +158,7 @@ def _station_meta() -> tuple[str, str, dict]:
             "hide_header": False,
             "logo_v": 0,
             "access_password_enabled": False,
-        }
+        }, ""
 
 
 def _inject_player_tz(html: str) -> str:
@@ -167,7 +168,7 @@ def _inject_player_tz(html: str) -> str:
     from i18n_lib import COOKIE_NAME, normalize_lang, resolve_request_lang
 
     tz = _display_timezone()
-    call, default_lang, brand = _station_meta()
+    call, default_lang, brand, live_tok = _station_meta()
     default_lang = normalize_lang(default_lang)
     cookie_lang = request.cookies.get(COOKIE_NAME)
     # Nur gesetzte Nutzer-Präferenz als WEBSDR_LANG; Default separat
@@ -187,6 +188,7 @@ def _inject_player_tz(html: str) -> str:
         f"window.WEBSDR_DEFAULT_THEME={json.dumps(theme)};"
         f"window.WEBSDR_BRANDING={json.dumps(brand, ensure_ascii=False)};"
         + (f"window.WEBSDR_LANG={json.dumps(user_lang)};" if user_lang else "")
+        + (f"window.__websdrLiveAuthToken={json.dumps(live_tok)};" if live_tok else "")
         + "</script>\n"
     )
     lower = html.lower()
@@ -228,7 +230,7 @@ def marks():
 @player_bp.route("/data/station.json")
 @player_guard
 def data_station():
-    call, default_lang, brand = _station_meta()
+    call, default_lang, brand, _live_tok = _station_meta()
     heading = str(brand.get("title") or "WebSDR")
     doc_title = f"{heading} · {call}" if call and call not in heading.upper() else heading
     return _json_response(
@@ -242,6 +244,9 @@ def data_station():
             "logo_dark": bool(brand.get("logo_dark")),
             "logo_light": bool(brand.get("logo_light")),
             "default_lang": default_lang,
+            "live_enabled": bool(brand.get("live_enabled")),
+            "live_spectrum": bool(brand.get("live_spectrum")),
+            "live_base": str(brand.get("live_base") or ""),
         }
     )
 

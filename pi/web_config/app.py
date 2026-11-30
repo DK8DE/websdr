@@ -2220,7 +2220,7 @@ def _apply_player_form(raw: dict, cfg, note, log) -> dict:
     live_changed = live_prev != (pl["live_public_enabled"], tuple(pl["live_public_relays"])) or (
         "player_live_newsecret" in request.form
     ) or tuple(prev_pl.get("live_embed_relays") or []) != tuple(pl.get("live_embed_relays") or []) or (
-        bool(prev_pl.get("live_spectrum_enabled", True)) != bool(pl.get("live_spectrum_enabled"))
+        bool(prev_pl.get("live_spectrum_enabled", False)) != bool(pl.get("live_spectrum_enabled"))
     )
     # Online-Player-Kennwort (Hash lokal; PHP auf dem Webspace)
     from player_access import hash_player_password, new_auth_rev

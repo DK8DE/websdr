@@ -130,7 +130,7 @@ def demodulate(ch: RuntimeChannel, bb: np.ndarray) -> np.ndarray:
 # Feinheit kommt vor allem aus der Browser-Interpolation (spectrum.js).
 _SPEC_NFFT = 4096
 _SPEC_BINS = 96
-_SPEC_EVERY_S = 0.4
+_SPEC_EVERY_S = 0.4  # Spec nicht gegen Live-Audio-Push konkurrieren lassen
 
 
 def _resample_spectrum_bins(region: np.ndarray, out_bins: int) -> list[int]:

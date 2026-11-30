@@ -4,12 +4,12 @@
 Öffentliches Live-Hören ohne offenen Pi-Port (Push-Architektur).
 
 Der Pi baut ausschließlich ausgehende HTTPS-Verbindungen zum Webspace auf:
-  - alle ~2 s ein Status-POST (Kanäle, Squelch, Pegel); die Antwort nennt „want“
-    (Zuhörer) und „noise“ (Rauschsperre offen)
+  - Status-POST (~1–2 s); Antwort nennt „want“ (Zuhörer) und „noise“ (Rauschen mithören)
   - für alle freigegebenen Kanäle (gedeckelt durch live_max_streams) läuft dauerhaft
     ein Encoder (lame, CBR, ohne Bit-Reservoir) und pusht ~1 s lange MP3-Segmente
     an live-ingest.php – auch ohne Zuhörer, damit Mithören sofort starten kann
-  - „noise“ schaltet nur die Rauschsperre pro Kanal um
+  - Rauschsperre wie lokal: Hub force=0 → Stille wenn zu; force=1 → Rauschen.
+    Umschalten reconnectet nur den WAV-Eingang (kein kompletter Worker-Neustart)
 
 Besucher laden nur statische Dateien vom Webspace.
 """
@@ -40,8 +40,11 @@ from runtime_home import HOME
 
 HUB_URL = os.environ.get("WEBSDR_LIVE_HUB", "http://127.0.0.1:8090")
 STATUS_EVERY_S = 2.0
-SPEC_EVERY_S = 0.28  # Wasserfall füllt schneller; Spektrum bleibt klein (~kbit/s)
+STATUS_LISTEN_S = 0.8  # mit Zuhörer schneller auf Rauschsperre-Umschaltung reagieren
+SPEC_EVERY_S = 0.45  # Spec seltener – Audio-HTTPS hat Vorrang
 PREROLL_FRAMES = 3
+# Max. parallele Audio-Pushes (Hoster verkraftet keine 5× HTTPS gleichzeitig)
+_PUSH_SLOTS = threading.Semaphore(1)
 _VALID_KBPS = (8, 16, 24, 32, 40, 48, 56, 64)
 SPEC_WANT_ID = "_spec"
 
@@ -346,8 +349,10 @@ class _RelayWorker:
         self.secret = secret
         self.kbps = kbps
         self.seg_s = seg_s
-        self.force = bool(force)  # True = Rauschen inkl. (ohne Rauschsperre)
+        self.force = bool(force)  # False = Rauschsperre (Hub-Stille), True = inkl. Rauschen
+        self.push_enabled = False  # nur bei Zuhörer HTTPS pushen (sonst Hoster-Stau)
         self._stop = threading.Event()
+        self._reconnect = threading.Event()
         self._q: "queue.Queue[tuple[int, bytes, dict]]" = queue.Queue(maxsize=8)
         self._seq = int(time.time() * 10)
         self._proc: Optional[subprocess.Popen] = None
@@ -365,6 +370,7 @@ class _RelayWorker:
 
     def stop(self) -> None:
         self._stop.set()
+        self._reconnect.set()
         self.session.close()
         p = self._proc
         if p is not None:
@@ -373,15 +379,40 @@ class _RelayWorker:
             except OSError:
                 pass
 
+    def set_force(self, force: bool) -> None:
+        """Rauschsperre umschalten: WAV neu verbinden, Push-Thread bleibt."""
+        want = bool(force)
+        if want == self.force and not self._reconnect.is_set():
+            return
+        self.force = want
+        self._reconnect.set()
+        p = self._proc
+        if p is not None:
+            try:
+                p.kill()
+            except OSError:
+                pass
+        # Alte Segmente (Stille bzw. Rauschen) nicht nachschieben
+        try:
+            while True:
+                self._q.get_nowait()
+        except queue.Empty:
+            pass
+        mode = "mit Rauschen" if want else "Rauschsperre"
+        _log(f"{self.relay_id}: Live-Encoder → {mode}")
+
     # ---- Encoder
     def _encode_loop(self) -> None:
         while not self._stop.is_set():
+            self._reconnect.clear()
             try:
                 self._encode_once()
             except Exception as exc:  # noqa: BLE001
                 _warn(f"{self.relay_id}: Encoder-Fehler: {exc}")
-            if not self._stop.wait(2.0):
-                continue
+            if self._stop.is_set():
+                break
+            # Nach Force-Wechsel sofort neu, sonst kurze Pause
+            self._stop.wait(0.15 if self._reconnect.is_set() else 0.6)
 
     def _encode_once(self) -> None:
         force = "1" if self.force else "0"
@@ -412,7 +443,7 @@ class _RelayWorker:
 
     def _feed(self, src, proc: subprocess.Popen) -> None:
         try:
-            while not self._stop.is_set():
+            while not self._stop.is_set() and not self._reconnect.is_set():
                 chunk = src.read(3200)
                 if not chunk:
                     break
@@ -435,7 +466,7 @@ class _RelayWorker:
         target_samples = None
         out = proc.stdout
         assert out is not None
-        while not self._stop.is_set():
+        while not self._stop.is_set() and not self._reconnect.is_set():
             data = out.read(512)
             if not data:
                 return
@@ -494,19 +525,34 @@ class _RelayWorker:
     def _push_loop(self) -> None:
         fails = 0
         while not self._stop.is_set():
+            if not self.push_enabled:
+                # Ohne Zuhörer: Queue leeren, nicht zum Hoster pushen
+                try:
+                    while True:
+                        self._q.get_nowait()
+                except queue.Empty:
+                    pass
+                self._stop.wait(0.4)
+                continue
             try:
                 seq, body, meta = self._q.get(timeout=0.5)
             except queue.Empty:
                 continue
             # Stau abbauen: nur das neueste Segment senden, wenn sich mehrere angesammelt haben
-            while self._q.qsize() > 2 and not self._stop.is_set():
+            while self._q.qsize() > 1 and not self._stop.is_set():
                 try:
                     seq, body, meta = self._q.get_nowait()
                 except queue.Empty:
                     break
+            got_slot = False
             try:
+                # Global drosseln: sonst blockieren 5 HTTPS-Pushes gegenseitig (~25 s)
+                got_slot = _PUSH_SLOTS.acquire(timeout=2.0)
+                if not got_slot:
+                    # Slot voll → Segment verwerfen, nächstes ist frischer
+                    continue
                 t0 = time.time()
-                self.session.post("push", self.relay_id, str(seq), body, meta, timeout=6.0)
+                self.session.post("push", self.relay_id, str(seq), body, meta, timeout=8.0)
                 fails = 0
                 dt = time.time() - t0
                 self.push_ms = 0.8 * self.push_ms + 0.2 * dt * 1000 if self.push_ms else dt * 1000
@@ -518,6 +564,9 @@ class _RelayWorker:
                 if fails in (1, 5) or fails % 30 == 0:
                     _warn(f"{self.relay_id}: Push fehlgeschlagen ({fails}×): {exc}")
                 self._stop.wait(min(2.0, 0.3 * fails))
+            finally:
+                if got_slot:
+                    _PUSH_SLOTS.release()
 
 
 # ---------------------------------------------------------------- Publisher
@@ -566,7 +615,8 @@ class LivePublisher:
                 if time.time() - self._last_err > 60:
                     _warn(f"Live-Publisher: {exc}")
                     self._last_err = time.time()
-            self._stop.wait(max(0.3, STATUS_EVERY_S - (time.time() - t0)))
+            every = STATUS_LISTEN_S if self._want_listen else STATUS_EVERY_S
+            self._stop.wait(max(0.2, every - (time.time() - t0)))
 
     def _spec_loop(self) -> None:
         """Schneller Spektrum-Push getrennt vom Status-Tick (~5 Hz bei Bedarf)."""
@@ -671,7 +721,7 @@ class LivePublisher:
 
         sig = json.dumps(
             [pl.get("live_secret"), sorted(allowed_cfg), pl.get("live_segment_s"), pl.get("live_max_streams"),
-             pl.get("live_spectrum_enabled", True), access_protection_active(pl)]
+             pl.get("live_spectrum_enabled", False), access_protection_active(pl)]
         )
         if sig != self._files_sig:
             write_live_site_files(pl, protected=access_protection_active(pl), raw=cfg.raw)
@@ -716,8 +766,8 @@ class LivePublisher:
             raise
         want_raw = list(resp.get("want") or [])
         self._allowed = set(payload.keys())
-        # Spektrum dauerhaft, sobald in der Config an (auch ohne Zuhörer)
-        spec_ok = bool(pl.get("live_spectrum_enabled", True))
+        # HF-Spektrum-Push nur wenn Config an (Live-Anzeige entfernt; Standard aus)
+        spec_ok = bool(pl.get("live_spectrum_enabled", False))
         want_listen = [w for w in want_raw if w in payload]
         self._want_spec = spec_ok
         self.last_status = {
@@ -742,22 +792,30 @@ class LivePublisher:
         seg_s = float(pl.get("live_segment_s") or 1.0)
         for rid in list(self._workers):
             w = self._workers[rid]
-            force = rid in noise_want
-            same = (w.kbps, w.seg_s, w.base, w.secret, w.force) == (
-                kbps, seg_s, base, pl["live_secret"], force
-            )
+            same = (w.kbps, w.seg_s, w.base, w.secret) == (kbps, seg_s, base, pl["live_secret"])
             if rid not in want or not same:
                 w.stop()
                 del self._workers[rid]
                 _log(f"{rid}: Live-Encoder beendet")
         for rid in want:
+            force = rid in noise_want
             if rid not in self._workers:
-                force = rid in noise_want
                 w = _RelayWorker(rid, base, str(pl["live_secret"]), kbps, seg_s, force=force)
                 self._workers[rid] = w
                 w.start()
                 mode = "mit Rauschen" if force else "Rauschsperre"
                 _log(f"{rid}: Live-Encoder gestartet ({kbps} kbit/s, {seg_s:g}-s-Segmente, {mode})")
+            else:
+                self._workers[rid].set_force(force)
+        # HTTPS-Push nur für Kanäle mit Zuhörer – verhindert 5× parallelen Hoster-Stau
+        for rid, w in self._workers.items():
+            on = rid in self._want_listen
+            if w.push_enabled != on:
+                w.push_enabled = on
+                if on:
+                    _log(f"{rid}: Live-Push an (Zuhörer)")
+                else:
+                    _log(f"{rid}: Live-Push aus")
 
 
 _PUB: Optional[LivePublisher] = None

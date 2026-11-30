@@ -68,11 +68,12 @@
     let scratch = null;       // Audio-Wasserfall (horizontal)
     let wfPix = null;         // HF-Wasserfall: ImageData-Puffer (ohne Schrift)
     let timeMarks = [];       // {y, label} – Uhrzeit links je Slice, fließt mit
-    let lastMarkAt = 0;       // letzter 20-s-Rasterpunkt (ms)
-    const MARK_EVERY_MS = 20000;
+    let lastMarkAt = 0;       // letzter 5-s-Rasterpunkt (ms)
+    const MARK_EVERY_MS = 5000;
     let lastSliceRects = [];  // Slice-Layout für Zeitmarken in jedem Stream
     let rfPeaks = [];
-    let rfSmooth = [];
+    let rfSmooth = [];   // Balken: 0..1
+    let rfWfSmooth = []; // Wasserfall: 0..255
     let fogPhase = 0;
     let labelEls = null;      // HTML-Overlay für Kanalnamen
 
@@ -345,7 +346,8 @@
 
         for (let i = 0; i < n; i++) {
           let v = Math.min(1, Math.pow((bins[i] || 0) / 255, 1.15));
-          rfSmooth[ci][i] = v > rfSmooth[ci][i] ? v : rfSmooth[ci][i] * 0.85 + v * 0.15;
+          // Schnell den neuen Spec-Werten folgen (~3 Hz), ohne hartes Springen
+          rfSmooth[ci][i] += (v - rfSmooth[ci][i]) * (v >= rfSmooth[ci][i] ? 0.7 : 0.35);
           v = rfSmooth[ci][i] * dim;
           if (v > rfPeaks[ci][i]) rfPeaks[ci][i] = v;
           else rfPeaks[ci][i] = Math.max(0, rfPeaks[ci][i] - 0.01);
@@ -419,90 +421,102 @@
       ctx.restore();
     }
 
+    function ensureRfWfSmooth(chs) {
+      if (rfWfSmooth.length !== chs.length) {
+        rfWfSmooth = chs.map(c => new Array((c.bins || []).length || 96).fill(0));
+      }
+      for (let ci = 0; ci < chs.length; ci++) {
+        const bins = chs[ci].bins || [];
+        const n = bins.length || 1;
+        if (!rfWfSmooth[ci] || rfWfSmooth[ci].length !== n) {
+          rfWfSmooth[ci] = bins.slice();
+          continue;
+        }
+        // Zwischen ~3-Hz-Frames weich nachziehen → weniger Ruckeln
+        for (let i = 0; i < n; i++) {
+          const t = bins[i] || 0;
+          rfWfSmooth[ci][i] += (t - rfWfSmooth[ci][i]) * 0.45;
+        }
+      }
+    }
+
     function drawRfWaterfall(rx, now) {
       const chs = rx.ch || [];
       if (!chs.length) return;
       setChannelLabels(chs);
       ensureWfPix();
+      ensureRfWfSmooth(chs);
 
-      // Neue Zeile nur bei einem neuen Spektrum-Frame
       const stamp = rx.stamp || 0;
-      if (stamp) {
-        if (stamp === lastRfStamp) {
-          paintWfWithMarks();
-          return;
-        }
-        lastRfStamp = stamp;
-      } else if (now - lastWf < 500) {
+      if (stamp && stamp !== lastRfStamp) lastRfStamp = stamp;
+
+      // ~20 Zeilen/s mit interpolierten Bins (nicht nur Kopie derselben FFT)
+      if (now - lastWf < 50) {
         paintWfWithMarks();
         return;
       }
       lastWf = now;
-      {
-        // 1 CSS-Pixel pro Frame → dünne Linien, füllt auf HiDPI nicht doppelt so langsam
-        const step = Math.max(1, Math.round(dpr));
-        const data = wfPix.data;
-        const rowBytes = W * 4;
-        data.copyWithin(step * rowBytes, 0, (H - step) * rowBytes);
 
-        for (const m of timeMarks) m.y += step;
-        timeMarks = timeMarks.filter(m => m.y < H);
-        const wall = Date.now();
-        if (!lastMarkAt) lastMarkAt = wall - (wall % MARK_EVERY_MS);
-        while (wall - lastMarkAt >= MARK_EVERY_MS) {
-          lastMarkAt += MARK_EVERY_MS;
-          timeMarks.push({ y: 0, label: fmtMarkTime(lastMarkAt) });
+      const step = Math.max(1, Math.round(dpr));
+      const data = wfPix.data;
+      const rowBytes = W * 4;
+      data.copyWithin(step * rowBytes, 0, (H - step) * rowBytes);
+
+      for (const m of timeMarks) m.y += step;
+      timeMarks = timeMarks.filter(m => m.y < H);
+      const wall = Date.now();
+      if (!lastMarkAt) lastMarkAt = wall - (wall % MARK_EVERY_MS);
+      while (wall - lastMarkAt >= MARK_EVERY_MS) {
+        lastMarkAt += MARK_EVERY_MS;
+        timeMarks.push({ y: 0, label: fmtMarkTime(lastMarkAt) });
+      }
+
+      const rects = sliceLayout(chs.length);
+      lastSliceRects = rects;
+      fogPhase += 0.06;
+      for (let s = 0; s < step; s++) {
+        for (let x = 0; x < W; x++) {
+          const noise = 55 + Math.round(
+            18 * Math.sin(fogPhase + x * 0.05) + 10 * Math.sin(fogPhase * 1.3 + x * 0.017)
+          );
+          const c = PALETTE[Math.max(40, Math.min(95, noise))];
+          const o = (s * W + x) * 4;
+          data[o] = c[0]; data[o + 1] = c[1]; data[o + 2] = c[2]; data[o + 3] = 255;
         }
+      }
 
-        const rects = sliceLayout(chs.length);
-        lastSliceRects = rects;
-        fogPhase += 0.06;
-        for (let s = 0; s < step; s++) {
-          for (let x = 0; x < W; x++) {
-            const noise = 55 + Math.round(
-              18 * Math.sin(fogPhase + x * 0.05) + 10 * Math.sin(fogPhase * 1.3 + x * 0.017)
-            );
-            const c = PALETTE[Math.max(40, Math.min(95, noise))];
+      for (let ci = 0; ci < chs.length; ci++) {
+        const ch = chs[ci];
+        const r = rects[ci];
+        const bins = rfWfSmooth[ci] || ch.bins || [];
+        const n = bins.length || 1;
+        const open = !!ch.open;
+        const dim = open ? 1 : 0.92;
+        if (ci < chs.length - 1) {
+          const gx0 = Math.floor(r.x + r.w);
+          const gx1 = Math.min(W, Math.floor(r.x + r.w + r.gap));
+          for (let s = 0; s < step; s++) {
+            for (let x = gx0; x < gx1; x++) {
+              const o = (s * W + x) * 4;
+              data[o] = 8; data[o + 1] = 16; data[o + 2] = 36; data[o + 3] = 255;
+            }
+          }
+        }
+        const x0 = Math.max(0, Math.floor(r.x));
+        const x1 = Math.min(W, Math.ceil(r.x + r.w));
+        const nw = Math.max(1, n - 1);
+        for (let x = x0; x < x1; x++) {
+          const t = Math.min(1, Math.max(0, (x - r.x + 0.5) / Math.max(1, r.w)));
+          const pos = t * nw;
+          const i0 = Math.min(n - 1, Math.floor(pos));
+          const i1 = Math.min(n - 1, i0 + 1);
+          const f = 0.5 - 0.5 * Math.cos((pos - i0) * Math.PI);
+          const raw = (bins[i0] || 0) * (1 - f) + (bins[i1] || 0) * f;
+          const v = Math.min(255, Math.round(50 + 205 * Math.pow(raw / 255, 1.05) * dim));
+          const c = PALETTE[v];
+          for (let s = 0; s < step; s++) {
             const o = (s * W + x) * 4;
             data[o] = c[0]; data[o + 1] = c[1]; data[o + 2] = c[2]; data[o + 3] = 255;
-          }
-        }
-
-        for (let ci = 0; ci < chs.length; ci++) {
-          const ch = chs[ci];
-          const r = rects[ci];
-          const bins = ch.bins || [];
-          const n = bins.length || 1;
-          const open = !!ch.open;
-          // Geschlossen nur leicht abdunkeln – Idle-Rauschen sofort sichtbar
-          const dim = open ? 1 : 0.92;
-          if (ci < chs.length - 1) {
-            const gx0 = Math.floor(r.x + r.w);
-            const gx1 = Math.min(W, Math.floor(r.x + r.w + r.gap));
-            for (let s = 0; s < step; s++) {
-              for (let x = gx0; x < gx1; x++) {
-                const o = (s * W + x) * 4;
-                data[o] = 8; data[o + 1] = 16; data[o + 2] = 36; data[o + 3] = 255;
-              }
-            }
-          }
-          // Pro Pixel Cosine-Interp. → feiner als Klötzchen, ohne mehr Pi-Last
-          const x0 = Math.max(0, Math.floor(r.x));
-          const x1 = Math.min(W, Math.ceil(r.x + r.w));
-          const nw = Math.max(1, n - 1);
-          for (let x = x0; x < x1; x++) {
-            const t = Math.min(1, Math.max(0, (x - r.x + 0.5) / Math.max(1, r.w)));
-            const pos = t * nw;
-            const i0 = Math.min(n - 1, Math.floor(pos));
-            const i1 = Math.min(n - 1, i0 + 1);
-            const f = 0.5 - 0.5 * Math.cos((pos - i0) * Math.PI);
-            const raw = (bins[i0] || 0) * (1 - f) + (bins[i1] || 0) * f;
-            const v = Math.min(255, Math.round(50 + 205 * Math.pow(raw / 255, 1.05) * dim));
-            const c = PALETTE[v];
-            for (let s = 0; s < step; s++) {
-              const o = (s * W + x) * 4;
-              data[o] = c[0]; data[o + 1] = c[1]; data[o + 2] = c[2]; data[o + 3] = 255;
-            }
           }
         }
       }

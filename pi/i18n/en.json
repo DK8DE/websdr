@@ -936,7 +936,7 @@
   "storage.player_live_channels": "Channels that may be listened to publicly:",
   "storage.player_live_stream_url": "Continuous stream (Icecast-like) for VLC, radio apps and <audio>",
   "storage.player_live_spectrum": "Transmit live waterfall / spectrum",
-  "storage.player_live_spectrum_help": "Only for live listening (web player and embed). Off = audio only, no spectrum push, no live waterfall. Archive player timelines are unchanged.",
+  "storage.player_live_spectrum_help": "When on: waterfall/spectrum is pushed and always shown in the live player (no on/off toggle there). Off = no spectrum HTTPS, audio only. Archive player unchanged.",
   "storage.player_live_kbps": "MP3 bitrate",
   "storage.player_live_segment": "Segment length (smaller = less delay)",
   "storage.player_live_max": "Max. simultaneous live channels",

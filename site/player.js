@@ -33,7 +33,10 @@ function accessProtected() {
 /** Auth-Token nur im Speicher (kein Cookie, keine Consent-Pflicht). */
 var _playerAuthToken = "";
 try {
-  if (!isLocalPlayer()) {
+  if (isLocalPlayer() && window.__websdrLiveAuthToken) {
+    // Lokal: vom Pi injiziert, nur für Live vom öffentlichen Webspace (Online-Kennwort)
+    _playerAuthToken = String(window.__websdrLiveAuthToken || "");
+  } else if (!isLocalPlayer()) {
     _playerAuthToken = sessionStorage.getItem("websdr.player_auth") || "";
   }
 } catch (_) {
@@ -376,7 +379,8 @@ class RelayPlayer {
 
     this.audio = new Audio();
     this.audio.preload = "none";  // MP3 erst beim Abspielen laden
-    this.audio.volume = loadPlayerVolume(this.id);
+    this._vol = loadPlayerVolume(this.id);
+    this.audio.volume = 1; // Lautstärke über GainNode (Messpunkt davor)
     this.audio.addEventListener("ended", () => this.onEnded());
     // Pause/Play von außen (Medientasten, Headset, Browser-/Windows-Mediensteuerung)
     // übernehmen, sonst startet das nächste Verschieben die Wiedergabe wieder
@@ -441,12 +445,19 @@ class RelayPlayer {
     if (this.el.specBtn && this.el.spec) {
       this.el.specBtn.addEventListener("click", () => this.toggleSpec());
     }
+    this.el.analBtn = q(".btn-anal");
+    this.el.analHost = q(".p-anal");
+    if (this.el.analBtn && this.el.analHost) {
+      this.el.analBtn.addEventListener("click", () => this.toggleAnal());
+    }
     this.el.vol = q(".p-vol-range");
     if (this.el.vol) {
-      this.el.vol.value = String(this.audio.volume);
+      this.el.vol.value = String(this._vol);
       this.el.vol.addEventListener("input", e => {
         const v = Math.min(1, Math.max(0, parseFloat(e.target.value) || 0));
-        this.audio.volume = v;
+        this._vol = v;
+        if (this.volumeGain) this.volumeGain.gain.value = v;
+        else this.audio.volume = v;
         savePlayerVolume(this.id, v);
       });
     }
@@ -462,6 +473,36 @@ class RelayPlayer {
     new ResizeObserver(() => this.resize()).observe(tl);
   }
 
+  /** Web-Audio-Kette: Media → Analysator → Lautstärke → Ausgang (Messpunkt vor Gain). */
+  ensureAudioGraph() {
+    if (this.specCtx) {
+      if (this.specCtx.state === "suspended") this.specCtx.resume();
+      return true;
+    }
+    try {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      this.specCtx = new AC();
+      const src = this.specCtx.createMediaElementSource(this.audio);
+      this.analyser = this.specCtx.createAnalyser();
+      this.analyser.fftSize = 2048;
+      this.analyser.smoothingTimeConstant = 0.55;
+      this.analyser.minDecibels = -95;
+      this.analyser.maxDecibels = -28;
+      this.volumeGain = this.specCtx.createGain();
+      this.volumeGain.gain.value = this._vol != null ? this._vol : 0.9;
+      this.audio.volume = 1;
+      src.connect(this.analyser);
+      this.analyser.connect(this.volumeGain);
+      this.volumeGain.connect(this.specCtx.destination);
+      return true;
+    } catch (_) {
+      this.specCtx = null;
+      this.analyser = null;
+      this.volumeGain = null;
+      return false;
+    }
+  }
+
   /** Mini-Spektrum zur Archiv-Wiedergabe (Web Audio, nur gleiche Herkunft). */
   toggleSpec() {
     const on = !this.root.classList.contains("spec-on");
@@ -472,35 +513,42 @@ class RelayPlayer {
       if (this.spectrum) this.spectrum.stop();
       return;
     }
-    if (!this.specCtx) {
-      try {
-        const AC = window.AudioContext || window.webkitAudioContext;
-        this.specCtx = new AC();
-        const src = this.specCtx.createMediaElementSource(this.audio);
-        this.analyser = this.specCtx.createAnalyser();
-        this.analyser.fftSize = 1024;
-        this.analyser.smoothingTimeConstant = 0.6;
-        this.analyser.minDecibels = -95;
-        this.analyser.maxDecibels = -28;
-        src.connect(this.analyser);
-        this.analyser.connect(this.specCtx.destination);
-      } catch (_) {
-        this.root.classList.remove("spec-on");
-        this.el.specBtn.classList.remove("on");
-        return;
-      }
+    if (!this.ensureAudioGraph()) {
+      this.root.classList.remove("spec-on");
+      this.el.specBtn.classList.remove("on");
+      return;
     }
-    if (this.specCtx.state === "suspended") this.specCtx.resume();
     if (!this.spectrum && window.WebsdrSpectrum) {
       this.spectrum = WebsdrSpectrum.create(this.el.spec, () => (this.playing ? this.analyser : null), { mode: "bars" });
     }
     if (this.spectrum) this.spectrum.start();
   }
 
+  /** Ein-/ausblendbare Signalanalyse. */
+  toggleAnal() {
+    if (!this.el.analHost || !window.WebsdrAudioAnalyzer) return;
+    const on = !this.root.classList.contains("anal-on");
+    if (on && !this.ensureAudioGraph()) return;
+    this.root.classList.toggle("anal-on", on);
+    this.el.analBtn.classList.toggle("on", on);
+    this.el.analBtn.setAttribute("aria-pressed", String(on));
+    this.el.analHost.hidden = !on;
+    if (!this.audioAnal) {
+      this.audioAnal = WebsdrAudioAnalyzer.create({
+        host: this.el.analHost,
+        getAnalyser: () => this.analyser,
+        getPlaying: () => this.playing,
+        t,
+      });
+    }
+    if (this.audioAnal) this.audioAnal.setOpen(on);
+  }
+
   applyStaticI18n() {
     const kind = this.root.querySelector(".p-kind");
     if (kind) kind.textContent = kindLabel(this.relay.kind);
     if (window.WebsdrI18n && WebsdrI18n.applyDom) WebsdrI18n.applyDom(this.root);
+    if (this.audioAnal) this.audioAnal.applyI18n();
     this.lastDateText = "";
     this.renderCalendar();
     this.updateUi();
