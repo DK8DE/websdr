@@ -124,8 +124,11 @@ fi
 # systemd-Unit Display + sudoers nachziehen
 if [[ -d "$STAGING/packaging" ]]; then
   subst_unit() {
-    sed -e "s|__WEBSDR_USER__|${USER_NAME}|g" \
-        -e "s|/home/__WEBSDR_USER__/websdr|${APP_HOME}|g" \
+    # Wichtig: zuerst Home-Pfad ersetzen (noch mit __WEBSDR_USER__), danach User.
+    # Sonst wird …/websdr nach der User-Ersetzung nicht mehr auf APP_HOME (aufzeichnen) gemappt.
+    sed -e "s|/home/__WEBSDR_USER__/websdr|${APP_HOME}|g" \
+        -e "s|/home/__WEBSDR_USER__/aufzeichnen|${APP_HOME}|g" \
+        -e "s|__WEBSDR_USER__|${USER_NAME}|g" \
         "$1"
   }
   if [[ -f "$STAGING/packaging/systemd/websdr-display.service" ]]; then

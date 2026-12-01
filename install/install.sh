@@ -153,8 +153,10 @@ fi
 
 echo "[7/8] systemd + sudoers …"
 subst() {
-  sed -e "s|__WEBSDR_USER__|${REAL_USER}|g" \
-      -e "s|/home/__WEBSDR_USER__/websdr|${WEBSDR_HOME}|g" \
+  # Zuerst Home-Pfad (noch mit __WEBSDR_USER__), dann User – sonst bleibt …/websdr hängen.
+  sed -e "s|/home/__WEBSDR_USER__/websdr|${WEBSDR_HOME}|g" \
+      -e "s|/home/__WEBSDR_USER__/aufzeichnen|${WEBSDR_HOME}|g" \
+      -e "s|__WEBSDR_USER__|${REAL_USER}|g" \
       "$1"
 }
 
