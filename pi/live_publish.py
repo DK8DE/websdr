@@ -736,7 +736,8 @@ class LivePublisher:
         payload: dict[str, Any] = {}
         # Immer alle freigegebenen Kanäle melden (auch wenn Hub kurz leer ist),
         # sonst verschwinden die Stationszeilen im Player nach Reload.
-        for rid, r in channels.items():
+        # Reihenfolge = Config (Drag&Drop); ord für den Live-Player.
+        for ord_i, (rid, r) in enumerate(channels.items()):
             c = chans.get(rid) or {}
             payload[rid] = {
                 "name": str(c.get("name") or r.name or rid),
@@ -748,6 +749,7 @@ class LivePublisher:
                 "idle": float(c.get("idle_level") or 0.0),
                 "kind": str(getattr(r, "kind", "") or ""),
                 "parent": str(getattr(r, "parent_id", "") or ""),
+                "ord": int(ord_i),
             }
         body = json.dumps({"relays": payload}, ensure_ascii=False).encode("utf-8")
         try:

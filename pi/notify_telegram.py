@@ -31,7 +31,7 @@ STATE_PATH = HOME / "run" / "notify_state.json"
 API = "https://api.telegram.org"
 CHECK_EVERY_S = 60.0
 
-EVENT_KEYS = ("rx", "services", "storage", "db", "disk", "temp")
+EVENT_KEYS = ("rx", "services", "storage", "db", "disk", "fill", "temp")
 DEFAULT_NOTIFY: dict[str, Any] = {
     "telegram_enabled": False,
     "events": {k: True for k in EVENT_KEYS},
@@ -40,6 +40,9 @@ DEFAULT_NOTIFY: dict[str, Any] = {
     "recovery": True,
     "temp_c": 80,
     "pending_min": 20,
+    # NAS/USB-Füllstand (gemeinsame Grenzen, wenn Ziel aktiv)
+    "archive_warn_pct": 90,
+    "archive_error_pct": 98,
 }
 
 
@@ -58,11 +61,16 @@ def get_notify_cfg(raw: dict[str, Any]) -> dict[str, Any]:
         ("reminder_h", 0, 168, int),
         ("temp_c", 60, 95, int),
         ("pending_min", 5, 720, int),
+        ("archive_warn_pct", 50, 99, int),
+        ("archive_error_pct", 51, 100, int),
     ):
         try:
             out[key] = min(hi, max(lo, cast(src.get(key, out[key]))))
         except (TypeError, ValueError):
             pass
+    # Fehlergrenze nicht unter Warnung
+    if out["archive_error_pct"] < out["archive_warn_pct"]:
+        out["archive_error_pct"] = out["archive_warn_pct"]
     out["recovery"] = bool(src.get("recovery", True))
     return out
 
@@ -138,18 +146,86 @@ def bot_info(token: str) -> tuple[bool, str]:
     return False, str(r.get("description") or "Token ungültig")
 
 
-def discover_chat_id(token: str) -> tuple[str, str]:
-    """Neueste Chat-ID aus den letzten Nachrichten an den Bot (Nutzer muss /start gesendet haben)."""
-    r = _api(token, "getUpdates", {"timeout": 0, "limit": 20, "allowed_updates": ["message", "channel_post"]})
-    if not r.get("ok"):
-        return "", str(r.get("description") or "Fehler")
+def _chat_from_updates(updates: Any) -> Optional[dict[str, Any]]:
+    """Neueste Chat-Infos aus getUpdates-Ergebnis."""
     best = None
-    for upd in r.get("result") or []:
+    best_uid = -1
+    for upd in updates or []:
+        if not isinstance(upd, dict):
+            continue
+        try:
+            uid = int(upd.get("update_id") or -1)
+        except (TypeError, ValueError):
+            uid = -1
         msg = upd.get("message") or upd.get("channel_post")
-        if msg and msg.get("chat"):
-            best = msg["chat"]
+        if not msg:
+            mcm = upd.get("my_chat_member")
+            if isinstance(mcm, dict) and mcm.get("chat"):
+                msg = {"chat": mcm["chat"]}
+        chat = (msg or {}).get("chat") if isinstance(msg, dict) else None
+        if not isinstance(chat, dict) or chat.get("id") is None:
+            continue
+        if uid >= best_uid:
+            best_uid = uid
+            best = chat
+    return best
+
+
+def discover_chat_id(token: str) -> tuple[str, str]:
+    """
+    Chat-ID aus Bot-Updates ermitteln.
+    Alte Updates sind oft schon „verbraucht“ (pending=0) – deshalb bei leerer Queue
+    ~25 s long-pollen, damit der Nutzer jetzt /start schicken kann.
+    """
+    allow = ["message", "channel_post", "my_chat_member"]
+    # Webhook würde getUpdates blockieren
+    _api(token, "deleteWebhook", {"drop_pending_updates": False}, timeout=10)
+
+    r = _api(
+        token,
+        "getUpdates",
+        {"timeout": 0, "limit": 50, "allowed_updates": allow},
+        timeout=15,
+    )
+    if not r.get("ok"):
+        return "", str(r.get("description") or "Telegram-API-Fehler")
+
+    seen: list[Any] = list(r.get("result") or [])
+    best = _chat_from_updates(seen)
     if not best:
-        return "", "Keine Nachricht gefunden – bitte dem Bot in Telegram „/start“ schreiben und erneut versuchen."
+        # Warten auf frische Nachricht (währenddessen /start in Telegram tippen)
+        r2 = _api(
+            token,
+            "getUpdates",
+            {"timeout": 25, "limit": 50, "allowed_updates": allow},
+            timeout=35,
+        )
+        if not r2.get("ok"):
+            return "", str(r2.get("description") or "Telegram-API-Fehler")
+        seen.extend(r2.get("result") or [])
+        best = _chat_from_updates(r2.get("result"))
+
+    if not best:
+        return (
+            "",
+            "Keine Nachricht – „Chat-ID ermitteln“ klicken und in den nächsten ~25 s "
+            "dem Bot in Telegram „/start“ schreiben (Seite wartet auf die Nachricht).",
+        )
+    # Update bestätigen, damit die Queue nicht endlos anwächst
+    try:
+        last_id = None
+        for upd in seen:
+            if isinstance(upd, dict) and upd.get("update_id") is not None:
+                last_id = upd["update_id"]
+        if last_id is not None:
+            _api(
+                token,
+                "getUpdates",
+                {"offset": int(last_id) + 1, "timeout": 0, "limit": 1},
+                timeout=10,
+            )
+    except Exception:  # noqa: BLE001
+        pass
     name = best.get("first_name") or best.get("title") or best.get("username") or ""
     return str(best.get("id")), str(name)
 
@@ -273,6 +349,46 @@ def evaluate(cfg, ncfg: dict[str, Any]) -> dict[str, tuple[bool, str]]:
         except Exception:  # noqa: BLE001
             pass
 
+    if ev.get("fill"):
+        try:
+            from dashboard_info import storage_snapshot
+
+            snap = storage_snapshot(cfg) or {}
+            warn_pct = int(ncfg.get("archive_warn_pct") or 90)
+            err_pct = int(ncfg.get("archive_error_pct") or 98)
+            for target, title in (("usb", "USB"), ("nas", "NAS")):
+                info = snap.get(target) or {}
+                if not info.get("enabled"):
+                    continue
+                free = info.get("free_gb")
+                total = info.get("total_gb")
+                if free is None or total is None or float(total) <= 0:
+                    # nicht gemountet / Belegung unbekannt → kein Füllstand-Alarm
+                    continue
+                used = max(0.0, min(100.0, (1.0 - float(free) / float(total)) * 100.0))
+                if used >= err_pct:
+                    res[f"fill_{target}"] = (
+                        False,
+                        f"{title}-Füllstand {used:.0f}% – Fehlergrenze {err_pct}% erreicht "
+                        f"({free:.1f} von {total:.1f} GB frei).",
+                        "error",
+                    )
+                elif used >= warn_pct:
+                    res[f"fill_{target}"] = (
+                        False,
+                        f"{title}-Füllstand {used:.0f}% – Warnung ab {warn_pct}% "
+                        f"({free:.1f} von {total:.1f} GB frei).",
+                        "warn",
+                    )
+                else:
+                    res[f"fill_{target}"] = (
+                        True,
+                        f"{title}-Füllstand wieder ok ({used:.0f}%).",
+                        "ok",
+                    )
+        except Exception:  # noqa: BLE001
+            pass
+
     if ev.get("temp"):
         try:
             milli = int(Path("/sys/class/thermal/thermal_zone0/temp").read_text().strip())
@@ -329,7 +445,12 @@ class Monitor:
         now = time.time()
         res = evaluate(cfg, ncfg)
         changed = False
-        for key, (ok, text) in res.items():
+        for key, item in res.items():
+            if len(item) >= 3:
+                ok, text, level = item[0], item[1], item[2]
+            else:
+                ok, text = item[0], item[1]
+                level = "ok" if ok else "error"
             st = self.state.setdefault(key, {})
             if ok:
                 if st.get("notified") and ncfg["recovery"]:
@@ -343,20 +464,30 @@ class Monitor:
             if not st.get("since"):
                 st["since"] = now
                 changed = True
+            # Eskalation Warnung → Fehler: sofort erneut melden
+            if st.get("notified") and st.get("level") != level and level == "error":
+                st["notified"] = 0
+                changed = True
             down_min = (now - st["since"]) / 60.0
-            if down_min < ncfg["delay_min"]:
+            if down_min < ncfg["delay_min"] and not st.get("notified"):
                 continue
             remind = ncfg["reminder_h"] * 3600
+            icon = "🟡" if level == "warn" else "🔴"
             if not st.get("notified"):
-                good, msg = send(f"🔴 {label}\n{text}")
+                good, msg = send(f"{icon} {label}\n{text}")
                 _log(f"Meldung {key}: {'gesendet' if good else msg}")
                 st["notified"] = now
                 st["last"] = now
+                st["level"] = level
                 changed = True
             elif remind and now - st.get("last", now) >= remind:
-                good, msg = send(f"🔴 {label}\nWeiterhin gestört ({down_min / 60:.1f} h): {text}")
+                good, msg = send(f"{icon} {label}\nWeiterhin gestört ({down_min / 60:.1f} h): {text}")
                 _log(f"Erinnerung {key}: {'gesendet' if good else msg}")
                 st["last"] = now
+                st["level"] = level
+                changed = True
+            elif st.get("level") != level:
+                st["level"] = level
                 changed = True
         if changed:
             self._save()

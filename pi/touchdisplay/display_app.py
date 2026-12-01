@@ -9,6 +9,7 @@ import math
 import threading
 import time
 from datetime import datetime
+from pathlib import Path
 from typing import Any, Callable, Optional
 
 from .display_config import get_touchdisplay_cfg
@@ -53,11 +54,14 @@ class DisplayApp:
         *,
         audio_ctl: Any = None,
         status_provider: Optional[Callable[[], dict]] = None,
+        config_path: Optional[str | Path] = None,
     ) -> None:
         self._raw_cfg = cfg
         self.td = get_touchdisplay_cfg(cfg)
         self.audio = audio_ctl
         self.status_provider = status_provider or (lambda: {})
+        self._config_path = Path(config_path) if config_path else None
+        self._cfg_mtime: float = -1.0
         self._stop = threading.Event()
         self._thread: Optional[threading.Thread] = None
         self._lcd: Optional[ST7796] = None
@@ -85,6 +89,7 @@ class DisplayApp:
         self._ok = False
         self._error = ""
         self._lock = threading.Lock()
+        self._sync_cfg_from_disk(force=True)
 
     @property
     def ok(self) -> bool:
@@ -103,10 +108,42 @@ class DisplayApp:
     def reload(self, cfg: dict[str, Any]) -> None:
         self._raw_cfg = cfg
         self.td = get_touchdisplay_cfg(cfg)
+        if self._config_path:
+            try:
+                self._cfg_mtime = float(Path(self._config_path).stat().st_mtime)
+            except OSError:
+                pass
         if self._lcd and self._lcd.ok:
             self._lcd.set_brightness(int(self.td.get("brightness", 80)))
         player = cfg.get("player") if isinstance(cfg.get("player"), dict) else {}
         self._theme = Theme(self.td.get("theme", "dark"), player)
+        # Relais-Reihenfolge sofort neu aufbauen
+        self._relay_cache_t = 0.0
+        self._dirty.set()
+
+    def _sync_cfg_from_disk(self, *, force: bool = False) -> bool:
+        """Config von Disk lesen, sobald sich die Datei ändert (Drag&Drop-Reihenfolge)."""
+        path = self._config_path
+        if path is None:
+            return False
+        try:
+            mtime = float(Path(path).stat().st_mtime)
+        except OSError:
+            return False
+        if not force and mtime == self._cfg_mtime:
+            return False
+        try:
+            from config_loader import load_config
+
+            cfg = load_config(path)
+            self._raw_cfg = dict(cfg.raw)
+            self.td = get_touchdisplay_cfg(self._raw_cfg)
+            self._cfg_mtime = mtime
+            self._relay_cache_t = 0.0
+            return True
+        except Exception as exc:  # noqa: BLE001
+            log.debug("Display Config-Reload: %s", exc)
+            return False
 
     def start(self) -> bool:
         if not self.td.get("enabled"):
@@ -380,7 +417,26 @@ class DisplayApp:
         elif hit.name == "mute" and audio is not None:
             audio.toggle_mute()
 
+    @staticmethod
+    def _relay_rank(cfg_relays: list) -> dict[str, int]:
+        """Config-Reihenfolge (Drag&Drop): Ausgabe, dann Eingabe darunter – nicht A–Z."""
+        rank: dict[str, int] = {}
+        i = 0
+        for r in cfg_relays:
+            if not isinstance(r, dict):
+                continue
+            rid = str(r.get("id") or "").strip()
+            if not rid:
+                continue
+            rank[rid] = i
+            i += 1
+            rank[f"{rid}-in"] = i
+            i += 1
+        return rank
+
     def _collect_relays(self) -> tuple[list[dict], bool]:
+        # Reihenfolge aus aktueller config.json (nicht Hub-Registrierungsreihenfolge)
+        self._sync_cfg_from_disk()
         live = self.status_provider()
         sdr_ok = bool(live)
         relays = live.get("relays") or live.get("channels") or live.get("status") or []
@@ -399,7 +455,7 @@ class DisplayApp:
                             cand.append(item)
             if cand:
                 relays = cand
-        # Config-Relays als Fallback-Namen
+        # Config-Relays als Fallback-Namen + Sortierreihenfolge
         cfg_relays = self._raw_cfg.get("relays") if isinstance(self._raw_cfg.get("relays"), list) else []
         by_id = {str(r.get("id")): r for r in cfg_relays if isinstance(r, dict)}
         out = []
@@ -430,6 +486,14 @@ class DisplayApp:
                         "recording": False,
                     }
                 )
+        rank = self._relay_rank(cfg_relays)
+        if rank:
+            out.sort(
+                key=lambda row: (
+                    rank.get(str(row.get("id") or ""), 10_000),
+                    str(row.get("id") or ""),
+                )
+            )
         return self._add_demo_relays(out), sdr_ok
 
     @staticmethod

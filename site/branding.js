@@ -81,21 +81,23 @@
     } catch (_) {}
   }
 
-  if (typeof window !== "undefined" && window.WEBSDR_BRANDING && window.WEBSDR_BRANDING.title !== undefined) {
-    // Lokaler Pi-Player: Flag erzwingen, nie branding.json nachladen
-    if (window.WEBSDR_LOCAL_PLAYER) {
-      window.WEBSDR_BRANDING.access_password_enabled = false;
-    }
-    paint(window.WEBSDR_BRANDING);
+  if (typeof window !== "undefined" && window.WEBSDR_LOCAL_PLAYER) {
+    // Lokaler Pi-Player: Inject aus /player/ behalten (live_base, Token-Kontext)
+    var localBrand = Object.assign({}, window.WEBSDR_BRANDING || {}, {
+      access_password_enabled: false,
+    });
+    paint(localBrand);
     return;
   }
-  if (typeof window !== "undefined" && window.WEBSDR_LOCAL_PLAYER) {
-    paint(Object.assign({}, window.WEBSDR_BRANDING || {}, { access_password_enabled: false }));
+
+  if (typeof window !== "undefined" && window.WEBSDR_BRANDING && window.WEBSDR_BRANDING.title !== undefined) {
+    paint(window.WEBSDR_BRANDING);
     return;
   }
 
   function fromStation(d) {
     if (!d) return;
+    if (window.WEBSDR_LOCAL_PLAYER) return;
     paint({
       title: d.heading || d.title || "WebSDR",
       callsign: d.callsign || "",
@@ -117,6 +119,7 @@
   fetch("branding.json", { cache: "no-store" })
     .then(function (r) { return r.ok ? r.json() : null; })
     .then(function (b) {
+      if (window.WEBSDR_LOCAL_PLAYER) return;
       if (b) {
         paint(b);
         return;
@@ -126,6 +129,7 @@
         .then(fromStation);
     })
     .catch(function () {
+      if (window.WEBSDR_LOCAL_PLAYER) return;
       fetch("data/station.json", { cache: "no-store" })
         .then(function (r) { return r.ok ? r.json() : null; })
         .then(fromStation)

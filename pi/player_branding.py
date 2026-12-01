@@ -251,6 +251,7 @@ def branding_from_player(player: dict[str, Any], raw: Optional[dict[str, Any]] =
         and bool(player.get("live_secret"))
         and bool(player.get("live_public_relays")),
         "live_spectrum": bool(player.get("live_spectrum_enabled", False)),
+        "live_av_delay_s": max(0, min(30, int(player.get("live_av_delay_s", 4) or 0))),
     }
     # Embed: welche Live-Kanäle (Ausgabe/Eingabe) im iframe erscheinen
     try:

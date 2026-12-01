@@ -141,6 +141,13 @@
     <p class="muted">{{ _('storage.player_live_spectrum_help') }}</p>
     <div class="grid2">
       <div>
+        <label for="player_live_av_delay">{{ _('storage.player_live_av_delay') }}</label>
+        <select id="player_live_av_delay" name="player_live_av_delay">
+          {% for v in range(0, 16) %}<option value="{{ v }}" {% if player.live_av_delay_s == v %}selected{% endif %}>{{ v }} s</option>{% endfor %}
+        </select>
+        <p class="muted">{{ _('storage.player_live_av_delay_help') }}</p>
+      </div>
+      <div>
         <label for="player_live_kbps">{{ _('storage.player_live_kbps') }}</label>
         <select id="player_live_kbps" name="player_live_kbps">
           {% for v in (16, 24, 32, 40, 48, 64) %}<option value="{{ v }}" {% if player.live_bitrate_kbps == v %}selected{% endif %}>{{ v }} kbit/s</option>{% endfor %}

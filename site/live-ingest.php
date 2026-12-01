@@ -145,16 +145,31 @@ if ($act === 'status') {
         if (!in_array((string)$id, $allowed, true) || !is_array($r)) {
             continue;
         }
-        $clean[(string)$id] = [
-            'name' => substr((string)($r['name'] ?? $id), 0, 80),
+        $idStr = (string)$id;
+        $kind = substr((string)($r['kind'] ?? ''), 0, 16);
+        $parent = substr((string)($r['parent'] ?? ($r['parent_id'] ?? '')), 0, 64);
+        // Fallback: db0xk-in → db0xk (falls Push ohne parent kommt)
+        if ($parent === '' && substr($idStr, -3) === '-in') {
+            $parent = substr($idStr, 0, -3);
+        }
+        if ($kind === '' && $parent !== '') {
+            $kind = 'input';
+        }
+        $row = [
+            'name' => substr((string)($r['name'] ?? $idStr), 0, 80),
             'freq' => (float)($r['freq'] ?? 0),
             'open' => !empty($r['open']),
             'level' => round((float)($r['level'] ?? 0), 4),
             'thr' => round((float)($r['thr'] ?? 0), 4),
             'rec' => !empty($r['rec']),
             'idle' => round((float)($r['idle'] ?? 0), 4),
-            'kind' => substr((string)($r['kind'] ?? ''), 0, 16),
+            'kind' => $kind,
+            'parent' => $parent,
         ];
+        if (isset($r['ord']) && is_numeric($r['ord'])) {
+            $row['ord'] = (int)$r['ord'];
+        }
+        $clean[$idStr] = $row;
     }
     live_write_atomic($dir . '/status.json', json_encode(
         ['updated' => time(), 'relays' => $clean],

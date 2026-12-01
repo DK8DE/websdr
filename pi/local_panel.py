@@ -215,6 +215,7 @@ class LocalPanel:
             self.cfg_raw,
             audio_ctl=self.audio,
             status_provider=fetch_live_status,
+            config_path=self.config_path,
         )
         if app.start():
             self.display = app

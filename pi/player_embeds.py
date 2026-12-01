@@ -12,15 +12,15 @@ from typing import Any, Optional
 from runtime_home import HOME
 
 EMBED_NAME_RE = re.compile(r"^[A-Z0-9][A-Z0-9_-]*\.html$")
-ASSET_V = "62"
+ASSET_V = "66"
 ANAL_JS_V = "6"
 LIVE_EMBED_NAME = "live.html"
 LIVE_ASSET = {
-    "player_css": "61",
+    "player_css": "65",
     "live_css": "29",
-    "player_js": "58",
+    "player_js": "61",
     "spectrum_js": "20",
-    "live_js": "44",
+    "live_js": "62",
     "anal_js": ANAL_JS_V,
     "embed_resize": "4",
 }
@@ -84,9 +84,8 @@ EMBED_HTML = """\
     </header>
     <div class="player-body">
       <button type="button" class="cal-toggle" data-i18n-title="player.toggle_cal" data-i18n-aria="player.toggle_cal" aria-expanded="false">
-        <svg viewBox="0 0 24 24"><path d="M7 2h2v2h6V2h2v2h3a1 1 0 0 1 1 1v15a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1h3zm12 8H5v9h14zM5 6v2h14V6z"/></svg>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 2h2v2h6V2h2v2h3a1 1 0 0 1 1 1v15a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1h3zm12 8H5v9h14zM5 6v2h14V6z"/></svg>
         <span class="cal-toggle-date"></span>
-        <svg class="chev" viewBox="0 0 24 24"><path d="M7 9l5 5 5-5z"/></svg>
       </button>
       <div class="cal">
         <div class="cal-head">

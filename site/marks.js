@@ -407,8 +407,28 @@ document.addEventListener("websdr:lang", () => {
   render();
 });
 
+function initHelpDialog() {
+  const dlg = document.getElementById("help-dialog");
+  const openBtn = document.getElementById("help-open");
+  if (!dlg || !openBtn) return;
+  const closeBtn = dlg.querySelector("[data-help-close]");
+  const open = () => {
+    if (typeof dlg.showModal === "function") dlg.showModal();
+    else dlg.setAttribute("open", "");
+  };
+  const close = () => {
+    if (typeof dlg.close === "function") dlg.close();
+    else dlg.removeAttribute("open");
+  };
+  openBtn.addEventListener("click", open);
+  if (closeBtn) closeBtn.addEventListener("click", close);
+  dlg.addEventListener("click", (e) => { if (e.target === dlg) close(); });
+  dlg.addEventListener("cancel", (e) => { e.preventDefault(); close(); });
+}
+
 function boot() {
   const start = () => {
+    initHelpDialog();
     Marks.onChange(render);
     render();
   };

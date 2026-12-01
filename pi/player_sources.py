@@ -84,6 +84,7 @@ DEFAULT_PLAYER: dict[str, Any] = {
     "live_public_relays": [],
     "live_embed_relays": None,  # None = alle öffentlichen Live-Kanäle; sonst explizite IDs inkl. -in
     "live_spectrum_enabled": False,  # HF-Wasserfall/Spektrum-Push (Anzeige entfernt; Audio-Analyse im Browser)
+    "live_av_delay_s": 4,  # Trägeranzeige + Wasserfall hinter Live-Audio (Sekunden)
     "live_secret": "",
     "live_bitrate_kbps": 32,
     "live_segment_s": 1.0,
@@ -178,6 +179,10 @@ def get_player_cfg(raw: dict[str, Any]) -> dict[str, Any]:
         out["live_spectrum_enabled"] = bool(src.get("live_spectrum_enabled"))
     else:
         out["live_spectrum_enabled"] = True
+    try:
+        out["live_av_delay_s"] = min(30, max(0, int(src.get("live_av_delay_s", out["live_av_delay_s"]))))
+    except (TypeError, ValueError):
+        out["live_av_delay_s"] = int(DEFAULT_PLAYER["live_av_delay_s"])
     try:
         out["live_bitrate_kbps"] = min(64, max(16, int(src.get("live_bitrate_kbps", 32))))
     except (TypeError, ValueError):
@@ -570,9 +575,23 @@ def merge_relays(raw: dict[str, Any], cfg) -> dict[str, Any]:
         entry.update(meta)
         by_id[rid] = entry
 
-    # Orphans / Historie von USB/NAS behalten, Config-Felder nicht überschreiben
+    # Reihenfolge = Config-Liste (Drag&Drop); Eingabe immer direkt unter ihre Ausgabe
+    parent_rank = {
+        str(r.id): i for i, r in enumerate(getattr(cfg, "relays", None) or [])
+    }
     relays = list(by_id.values())
-    relays.sort(key=lambda r: (0 if r.get("kind") == "output" else 1, str(r.get("name") or r.get("id"))))
+
+    def _sort_key(entry: dict[str, Any]) -> tuple:
+        rid = str(entry.get("id") or "")
+        kind = str(entry.get("kind") or "")
+        parent = str(entry.get("parent_id") or "")
+        if kind == "input" and parent in parent_rank:
+            return (parent_rank[parent], 1, rid)
+        if rid in parent_rank:
+            return (parent_rank[rid], 0, rid)
+        return (10_000, 0 if kind == "output" else 1, str(entry.get("name") or rid))
+
+    relays.sort(key=_sort_key)
     return {
         "version": 1,
         "updated_utc": data.get("updated_utc") or "",

@@ -1635,6 +1635,7 @@ class RelayPlayer {
 // ------------------------------------------------------------------ Start
 
 async function main() {
+  initHelpDialog();
   const box = document.getElementById("players");
   const tpl = document.getElementById("player-tpl");
   await ensurePlayerAccess();
@@ -1656,9 +1657,43 @@ async function main() {
   const only = (typeof window !== "undefined" && window.WEBSDR_RELAY)
     ? String(window.WEBSDR_RELAY).trim().toLowerCase()
     : "";
-  let relays = idx.relays;
+  let relays = Array.isArray(idx.relays) ? idx.relays.slice() : [];
   if (only) {
     relays = relays.filter(r => r.id === only || r.parent_id === only);
+  }
+  // Eingabe immer direkt unter ihre Ausgabe (Index-Reihenfolge der Ausgaben beibehalten)
+  {
+    const outs = [];
+    const byParent = new Map();
+    const rest = [];
+    for (const r of relays) {
+      if (!r || !r.id) continue;
+      if (r.kind === "input" && r.parent_id) {
+        if (!byParent.has(r.parent_id)) byParent.set(r.parent_id, []);
+        byParent.get(r.parent_id).push(r);
+      } else if (r.kind === "input") {
+        rest.push(r);
+      } else {
+        outs.push(r);
+      }
+    }
+    const ordered = [];
+    const seen = new Set();
+    for (const o of outs) {
+      ordered.push(o);
+      seen.add(o.id);
+      for (const inn of (byParent.get(o.id) || [])) {
+        ordered.push(inn);
+        seen.add(inn.id);
+      }
+    }
+    for (const r of relays) {
+      if (r && r.id && !seen.has(r.id)) ordered.push(r);
+    }
+    for (const r of rest) {
+      if (r && r.id && !seen.has(r.id)) ordered.push(r);
+    }
+    relays = ordered;
   }
 
   box.textContent = "";
@@ -1730,7 +1765,7 @@ async function main() {
     if (scope.classList.contains("relay-group")) {
       scope.querySelectorAll(".player").forEach(pl => pl.classList.add("cal-ready"));
     }
-    side.innerHTML = '<svg viewBox="0 0 24 24"><path d="M14 7l-5 5 5 5z"/></svg>';
+    side.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 2h2v2h6V2h2v2h3a1 1 0 0 1 1 1v15a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1h3zm12 8H5v9h14zM5 6v2h14V6z"/></svg>';
     side.addEventListener("click", () => {
       const closed = scope.classList.toggle("cal-closed");
       side.setAttribute("aria-expanded", String(!closed));
@@ -1791,6 +1826,26 @@ function onLangChange() {
 }
 
 document.addEventListener("websdr:lang", onLangChange);
+
+/** Hilfe-Dialog (Fragezeichen neben dem Logo). */
+function initHelpDialog() {
+  const dlg = document.getElementById("help-dialog");
+  const openBtn = document.getElementById("help-open");
+  if (!dlg || !openBtn) return;
+  const closeBtn = dlg.querySelector("[data-help-close]");
+  const open = () => {
+    if (typeof dlg.showModal === "function") dlg.showModal();
+    else dlg.setAttribute("open", "");
+  };
+  const close = () => {
+    if (typeof dlg.close === "function") dlg.close();
+    else dlg.removeAttribute("open");
+  };
+  openBtn.addEventListener("click", open);
+  if (closeBtn) closeBtn.addEventListener("click", close);
+  dlg.addEventListener("click", (e) => { if (e.target === dlg) close(); });
+  dlg.addEventListener("cancel", (e) => { e.preventDefault(); close(); });
+}
 
 function boot() {
   // Live-iframe: nur Auth, kein Archiv-Player

@@ -1051,6 +1051,129 @@ def relays():
     )
 
 
+def _relay_order_moves(old_ids: list[str], new_ids: list[str]) -> list[dict]:
+    """Verschiebungen für die Queue-Anzeige (id von Platz x nach y)."""
+    old_pos = {rid: i for i, rid in enumerate(old_ids)}
+    moves: list[dict] = []
+    for i, rid in enumerate(new_ids):
+        prev = old_pos.get(rid)
+        if prev is None or prev == i:
+            continue
+        moves.append({"id": rid, "from": prev + 1, "to": i + 1})
+    return moves
+
+
+def _notify_display_reload() -> None:
+    """Display/Panel Config neu laden (Relais-Reihenfolge ohne Empfangs-Neustart)."""
+    try:
+        import urllib.request
+
+        req = urllib.request.Request(
+            "http://127.0.0.1:8091/reload",
+            data=b"{}",
+            headers={"Content-Type": "application/json", "Accept": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=2.5):
+            pass
+        return
+    except Exception:
+        pass
+    # Panel tot, Display aber gewünscht → Dienst anstoßen
+    try:
+        raw = load_config(CONFIG_PATH).raw
+        if panel_wanted(raw):
+            _sync_display_service(True)
+    except Exception:
+        pass
+
+
+def _relay_order_sync_bg(reason: str) -> None:
+    """Index + FTP-Sync + Display-Reload im Hintergrund (nach sofortigem Config-Save)."""
+    _notify_display_reload()
+    try:
+        from json_index import build_index
+
+        build_index(load_config(CONFIG_PATH))
+    except Exception as exc:  # noqa: BLE001
+        get_logger("WEB").warning("Relais-Index nach Sortierung: %s", exc)
+    try:
+        from ftp_upload import queue_site_resync
+
+        queue_site_resync(full=False, reason=reason)
+    except Exception as exc:  # noqa: BLE001
+        get_logger("WEB").warning("Relais-Sync nach Sortierung: %s", exc)
+
+
+@app.route("/relays/reorder", methods=["POST"])
+@login_required
+def relays_reorder():
+    """Relais-Reihenfolge: Config sofort speichern, Index/FTP in die Queue."""
+    from copy import deepcopy
+
+    loc = getattr(g, "locale", "de")
+    data = request.get_json(silent=True) or {}
+    token = data.get("csrf") or request.form.get("csrf") or ""
+    if not check_csrf(session, token):
+        return jsonify({"ok": False, "error": i18n_t("flash.csrf", loc)}), 400
+    order = data.get("order") or []
+    if not isinstance(order, list) or not order:
+        return jsonify({"ok": False, "error": i18n_t("relays.order_bad", loc)}), 400
+    cfg = _cfg()
+    raw = deepcopy(cfg.raw)
+    entries = list(raw.get("relays") or [])
+    old_ids = [str(e.get("id")) for e in entries if isinstance(e, dict) and e.get("id")]
+    by_id = {str(e.get("id")): e for e in entries if isinstance(e, dict) and e.get("id")}
+    new_list = []
+    seen = set()
+    for rid in order:
+        rid = str(rid or "").strip()
+        if not rid or rid in seen or rid not in by_id:
+            continue
+        new_list.append(by_id[rid])
+        seen.add(rid)
+    for rid, e in by_id.items():
+        if rid not in seen:
+            new_list.append(e)
+    if not new_list:
+        return jsonify({"ok": False, "error": i18n_t("relays.order_bad", loc)}), 400
+    new_ids = [str(e.get("id")) for e in new_list]
+    if new_ids == old_ids:
+        return jsonify({
+            "ok": True,
+            "message": i18n_t("relays.order_saved", loc),
+            "order": new_ids,
+            "moves": [],
+            "queue": [],
+        })
+    raw["relays"] = new_list
+    cfg.raw = raw
+    save_config(cfg, CONFIG_PATH)
+
+    moves = _relay_order_moves(old_ids, new_ids)
+    queue_lines = [
+        i18n_t("relays.order_move", loc, id=m["id"], frm=m["from"], to=m["to"])
+        for m in moves
+    ]
+    queue_lines.append(i18n_t("relays.order_queued", loc))
+    reason = "relay-order:" + ",".join(f'{m["id"]}:{m["from"]}->{m["to"]}' for m in moves[:8])
+    threading.Thread(
+        target=_relay_order_sync_bg,
+        args=(reason,),
+        name="relay-order-sync",
+        daemon=True,
+    ).start()
+
+    get_logger("WEB").info("Relais-Reihenfolge: %s", ",".join(new_ids))
+    return jsonify({
+        "ok": True,
+        "message": i18n_t("relays.order_saved", loc),
+        "order": new_ids,
+        "moves": moves,
+        "queue": queue_lines,
+    })
+
+
 @app.route("/relays/new", methods=["GET", "POST"])
 @login_required
 def relay_new():
@@ -1782,6 +1905,15 @@ def _db_service_row(loc: str) -> dict:
     from dashboard_info import db_health
 
     h = db_health(loc)
+    detail = (h.get("detail") or "").strip()
+    # Zwei Zeilen in der Laufzeit-Spalte, damit die Aktions-Buttons in einer Reihe bleiben
+    bits = [b.strip() for b in detail.split("·") if b.strip()]
+    if len(bits) >= 4:
+        runtime_lines = [" · ".join(bits[:3]), " · ".join(bits[3:])]
+    elif bits:
+        runtime_lines = [" · ".join(bits)]
+    else:
+        runtime_lines = []
     return {
         "key": "db",
         "label": i18n_t("services.db_label", loc),
@@ -1791,7 +1923,9 @@ def _db_service_row(loc: str) -> dict:
         "sub": i18n_t("services.db_sub", loc),
         "enabled": i18n_t("services.db_enabled", loc),
         "enabled_bool": True,
-        "runtime_human": h["detail"],
+        "runtime_human": "—",
+        "runtime_lines": runtime_lines,
+        "detail": detail,
         "last_error": "",
     }
 
@@ -1831,6 +1965,14 @@ def services_page():
 
     ncfg = _nt.get_notify_cfg(load_config().raw)
     cred = _nt.load_cred()
+    notify_banner = session.pop("notify_banner", None)
+    if not isinstance(notify_banner, dict):
+        notify_banner = None
+    storage_now = get_storage(load_config().raw)
+    notify_fill_targets = bool(
+        (storage_now.get("usb") or {}).get("enabled")
+        or (storage_now.get("nas") or {}).get("enabled")
+    )
     return render_template(
         "services.html",
         services=all_statuses(),
@@ -1839,6 +1981,8 @@ def services_page():
         notify_token_set=bool(cred["bot_token"]),
         notify_chat_id=cred["chat_id"],
         notify_event_keys=_nt.EVENT_KEYS,
+        notify_banner=notify_banner,
+        notify_fill_targets=notify_fill_targets,
     )
 
 
@@ -1861,37 +2005,94 @@ def notifications_save():
     n["telegram_enabled"] = "tg_enabled" in request.form
     n["events"] = {k: (f"tg_ev_{k}" in request.form) for k in nt.EVENT_KEYS}
     n["recovery"] = "tg_recovery" in request.form
-    for key, form_key in (("delay_min", "tg_delay"), ("reminder_h", "tg_reminder"), ("temp_c", "tg_temp"), ("pending_min", "tg_pending")):
+    for key, form_key in (
+        ("delay_min", "tg_delay"),
+        ("reminder_h", "tg_reminder"),
+        ("temp_c", "tg_temp"),
+        ("pending_min", "tg_pending"),
+        ("archive_warn_pct", "tg_archive_warn"),
+        ("archive_error_pct", "tg_archive_error"),
+    ):
+        raw_val = request.form.get(form_key)
+        if raw_val is None or str(raw_val).strip() == "":
+            # Felder nur sichtbar wenn USB/NAS aktiv – sonst bisherigen Wert behalten
+            if key in ("archive_warn_pct", "archive_error_pct") and key in n:
+                continue
+            n[key] = nt.DEFAULT_NOTIFY[key]
+            continue
         try:
-            n[key] = int(request.form.get(form_key) or n.get(key) or nt.DEFAULT_NOTIFY[key])
+            n[key] = int(raw_val)
         except (TypeError, ValueError):
             n[key] = nt.DEFAULT_NOTIFY[key]
     raw["notify"] = nt.get_notify_cfg(raw)
     cfg.raw = raw
     save_config(cfg, CONFIG_PATH)
-    nt.save_cred(bot_token=token_in or None, chat_id=chat_in)
+
+    # Chat-ID erst nach erfolgreichem Ermitteln überschreiben – leeres Formularfeld
+    # darf eine gespeicherte ID nicht löschen (discover/test).
+    if action == "discover":
+        if token_in:
+            nt.save_cred(bot_token=token_in)
+    elif action == "test":
+        kw: dict = {}
+        if token_in:
+            kw["bot_token"] = token_in
+        if chat_in:
+            kw["chat_id"] = chat_in
+        if kw:
+            nt.save_cred(**kw)
+    else:
+        nt.save_cred(bot_token=token_in or None, chat_id=chat_in)
+
     cred = nt.load_cred()
+    banner_cat = "ok"
+    banner_msg = ""
+    log_detail = "ok"
 
     if action == "discover":
         if not cred["bot_token"]:
-            flash(i18n_t("notify.need_token", loc), "err")
+            banner_cat = "err"
+            banner_msg = i18n_t("notify.need_token", loc)
+            log_detail = "need_token"
         else:
             cid, info = nt.discover_chat_id(cred["bot_token"])
             if cid:
                 nt.save_cred(chat_id=cid)
-                flash(i18n_t("notify.chat_found", loc, name=info, chat=cid), "ok")
+                banner_msg = i18n_t("notify.chat_found", loc, name=info, chat=cid)
+                log_detail = f"chat_found id={cid}"
             else:
-                flash(info, "err")
+                banner_cat = "err"
+                banner_msg = info
+                # Fehlergrund ohne Token/Zugangsdaten
+                safe = str(info or "unknown").replace("\n", " ")[:180]
+                log_detail = f"discover_fail: {safe}"
     elif action == "test":
         ok, msg = nt.send(i18n_t("notify.test_text", loc, station=nt._station_label(raw)))
-        flash(i18n_t("notify.test_ok", loc) if ok else i18n_t("notify.test_err", loc, err=msg), "ok" if ok else "err")
+        banner_cat = "ok" if ok else "err"
+        banner_msg = i18n_t("notify.test_ok", loc) if ok else i18n_t("notify.test_err", loc, err=msg)
+        log_detail = "test_ok" if ok else f"test_fail: {str(msg).replace(chr(10), ' ')[:120]}"
     else:
         if cred["bot_token"]:
             ok, who = nt.bot_info(cred["bot_token"])
-            flash(i18n_t("notify.saved_bot", loc, bot=who) if ok else i18n_t("notify.bad_token", loc, err=who), "ok" if ok else "err")
+            banner_cat = "ok" if ok else "err"
+            banner_msg = (
+                i18n_t("notify.saved_bot", loc, bot=who)
+                if ok
+                else i18n_t("notify.bad_token", loc, err=who)
+            )
+            log_detail = f"saved bot={'ok' if ok else str(who).replace(chr(10), ' ')[:80]}"
         else:
-            flash(i18n_t("notify.saved", loc), "ok")
-    get_logger("WEB").info("Telegram-Meldungen: action=%s enabled=%s", action, n["telegram_enabled"])
+            banner_msg = i18n_t("notify.saved", loc)
+            log_detail = "saved_no_token"
+
+    flash(banner_msg, banner_cat)
+    session["notify_banner"] = {"cat": banner_cat, "msg": banner_msg}
+    get_logger("WEB").info(
+        "Telegram-Meldungen: action=%s enabled=%s %s",
+        action,
+        n["telegram_enabled"],
+        log_detail,
+    )
     return redirect(url_for("services_page") + "#notify")
 
 
@@ -2191,6 +2392,10 @@ def _apply_player_form(raw: dict, cfg, note, log) -> dict:
         x for x in request.form.getlist("player_live_relay") if re.fullmatch(r"[A-Za-z0-9_-]{1,64}", x or "")
     ]
     pl["live_spectrum_enabled"] = "player_live_spectrum" in request.form
+    try:
+        pl["live_av_delay_s"] = min(30, max(0, int(request.form.get("player_live_av_delay") or 4)))
+    except (TypeError, ValueError):
+        pl["live_av_delay_s"] = int(prev_pl.get("live_av_delay_s", DEFAULT_PLAYER.get("live_av_delay_s", 4)))
     # Embed-Kanäle: Ausgabe und Eingabe getrennt (nur Teilmenge der Live-Kanäle)
     from live_publish import expand_live_relay_ids
 
@@ -2221,7 +2426,7 @@ def _apply_player_form(raw: dict, cfg, note, log) -> dict:
         "player_live_newsecret" in request.form
     ) or tuple(prev_pl.get("live_embed_relays") or []) != tuple(pl.get("live_embed_relays") or []) or (
         bool(prev_pl.get("live_spectrum_enabled", False)) != bool(pl.get("live_spectrum_enabled"))
-    )
+    ) or int(prev_pl.get("live_av_delay_s", 4) or 4) != int(pl.get("live_av_delay_s", 4) or 4)
     # Online-Player-Kennwort (Hash lokal; PHP auf dem Webspace)
     from player_access import hash_player_password, new_auth_rev
 

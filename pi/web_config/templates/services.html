@@ -4,7 +4,8 @@
 <div class="card">
   <h2>{{ _('services.systemd_h') }}</h2>
   <p class="muted">{{ _('services.systemd_help') }}</p>
-  <table>
+  <div class="svc-table-wrap">
+  <table class="svc-table">
     <thead>
       <tr>
         <th>{{ _('services.col_service') }}</th>
@@ -18,9 +19,9 @@
       {% for s in services %}
       <tr>
         <td>
-          <strong>{{ s.label }}</strong><br>
-          <span class="muted">{{ s.unit }}</span>
-          {% if s.last_error %}<br><span class="flash err" style="display:inline-block;margin-top:.35rem;padding:.25rem .5rem">{{ s.last_error }}</span>{% endif %}
+          <strong class="svc-name">{{ s.label }}</strong>
+          <span class="svc-meta muted">{{ s.unit }}</span>
+          {% if s.last_error %}<span class="flash err svc-err">{{ s.last_error }}</span>{% endif %}
         </td>
         <td>
           {% if s.active == 'active' %}
@@ -28,28 +29,37 @@
           {% else %}
           <span class="badge off">{{ s.active }}</span>
           {% endif %}
-          {% if s.result and s.result != 'success' %}<br><span class="muted">{{ _('services.result') }} {{ s.result }}</span>{% endif %}
+          {% if s.result and s.result != 'success' %}<span class="svc-meta muted">{{ _('services.result') }} {{ s.result }}</span>{% endif %}
         </td>
         <td>
           {% if s.enabled_bool %}<span class="badge on">{{ s.enabled }}</span>
           {% else %}<span class="badge off">{{ s.enabled }}</span>{% endif %}
         </td>
-        <td>{{ s.runtime_human }}</td>
+        <td class="svc-runtime">{{ s.runtime_human }}</td>
         <td>
-          <form method="post" class="actions" style="margin:0">
+          <form method="post" class="actions svc-actions svc-actions-nowrap">
             <input type="hidden" name="key" value="{{ s.key }}">
             {% if s.active != 'active' %}
+            <button class="btn small" type="submit" name="action" value="start">{{ _('services.restart') }}</button>
+            {% if s.key != 'web' %}
             <button class="btn small" type="submit" name="action" value="start">{{ _('services.start') }}</button>
+            {% endif %}
             {% else %}
             <button class="btn small secondary" type="submit" name="action" value="restart"
               {% if s.key == 'web' %}onclick="return confirm({{ _('services.confirm_web_restart')|tojson }});"{% endif %}>{{ _('services.restart') }}</button>
+            {% if s.key != 'web' %}
             <button class="btn small danger" type="submit" name="action" value="stop"
               onclick="return confirm({{ _('services.confirm_stop', label=s.label)|tojson }});">{{ _('services.stop') }}</button>
             {% endif %}
+            {% endif %}
+            {% if s.key != 'web' %}
             {% if s.enabled_bool %}
-            <button class="btn small secondary" type="submit" name="action" value="disable">{{ _('services.autostart_off') }}</button>
+            <button class="btn small svc-autostart-on" type="submit" name="action" value="disable"
+              title="{{ _('services.autostart_on') }}">{{ _('services.autostart') }}</button>
             {% else %}
-            <button class="btn small secondary" type="submit" name="action" value="enable">{{ _('services.autostart_on') }}</button>
+            <button class="btn small danger svc-autostart-off" type="submit" name="action" value="enable"
+              title="{{ _('services.autostart_off') }}">{{ _('services.autostart') }}</button>
+            {% endif %}
             {% endif %}
           </form>
         </td>
@@ -58,17 +68,21 @@
       {% if db_svc %}
       <tr data-svc="db">
         <td>
-          <strong>{{ db_svc.label }}</strong><br>
-          <span class="muted">{{ db_svc.unit }}</span>
+          <strong class="svc-name">{{ db_svc.label }}</strong>
+          <span class="svc-meta muted">{{ db_svc.unit }}</span>
         </td>
         <td>
-          {% if db_svc.ok %}<span class="badge on">{{ db_svc.active }} / {{ db_svc.sub }}</span>
-          {% else %}<span class="badge off">{{ db_svc.active }}</span>{% endif %}
+          {% if db_svc.ok %}<span class="badge on">{{ _('services.db_active') }}</span>
+          {% else %}<span class="badge off">{{ _('services.db_failed') }}</span>{% endif %}
         </td>
         <td><span class="badge on">{{ db_svc.enabled }}</span></td>
-        <td class="muted">{{ db_svc.runtime_human }}</td>
+        <td class="svc-runtime svc-runtime-db muted">
+          {% if db_svc.runtime_lines %}
+          {% for line in db_svc.runtime_lines %}<span class="svc-runtime-line">{{ line }}</span>{% endfor %}
+          {% else %}{{ db_svc.runtime_human }}{% endif %}
+        </td>
         <td>
-          <form method="post" class="actions" style="margin:0">
+          <form method="post" class="actions svc-actions svc-actions-nowrap">
             <input type="hidden" name="key" value="db">
             <button class="btn small secondary" type="submit" name="action" value="check">{{ _('services.db_check') }}</button>
             <button class="btn small secondary" type="submit" name="action" value="backup">{{ _('services.db_backup') }}</button>
@@ -79,11 +93,15 @@
       {% endif %}
     </tbody>
   </table>
+  </div>
 </div>
 
 <div class="card" id="notify">
   <h2>{{ _('notify.h') }}</h2>
   <p class="muted">{{ _('notify.help') }}</p>
+  {% if notify_banner and notify_banner.msg %}
+  <div class="flash {{ notify_banner.cat or 'ok' }}" style="margin:.5rem 0 .8rem">{{ notify_banner.msg }}</div>
+  {% endif %}
   <details style="margin:.4rem 0 .9rem">
     <summary><strong>{{ _('notify.setup_h') }}</strong></summary>
     <ol class="muted" style="line-height:1.6;margin:.5rem 0 0 1.1rem">
@@ -94,53 +112,65 @@
       <li>{{ _('notify.step5') }}</li>
     </ol>
   </details>
-  <form method="post" action="{{ url_for('notifications_save') }}">
+  <form method="post" action="{{ url_for('notifications_save') }}" class="notify-form">
     <input type="hidden" name="csrf" value="{{ csrf_token }}">
     <label class="row-check">
       <input type="checkbox" name="tg_enabled" value="1" {% if notify.telegram_enabled %}checked{% endif %}>
       {{ _('notify.enable') }}
     </label>
-    <div class="grid2">
-      <div>
+    <div class="notify-fields">
+      <div class="field">
         <label for="tg_token">{{ _('notify.token') }}</label>
         <input id="tg_token" name="tg_token" type="password" autocomplete="off" maxlength="120"
                placeholder="{{ '••••••••••  (' ~ _('notify.token_saved') ~ ')' if notify_token_set else '123456789:AA…' }}">
       </div>
-      <div>
+      <div class="field">
         <label for="tg_chat">{{ _('notify.chat') }}</label>
         <input id="tg_chat" name="tg_chat" type="text" value="{{ notify_chat_id }}" maxlength="40" placeholder="123456789">
       </div>
     </div>
-    <p class="muted" style="margin:.5rem 0 .2rem">{{ _('notify.events_h') }}</p>
+    <p class="muted notify-events-h">{{ _('notify.events_h') }}</p>
     {% for k in notify_event_keys %}
     <label class="row-check">
       <input type="checkbox" name="tg_ev_{{ k }}" value="1" {% if notify.events[k] %}checked{% endif %}>
       {{ _('notify.ev_' ~ k) }}
     </label>
     {% endfor %}
-    <div class="grid2">
-      <div>
+    <div class="notify-fields notify-nums">
+      <div class="field">
         <label for="tg_delay">{{ _('notify.delay') }}</label>
         <input id="tg_delay" name="tg_delay" type="number" min="1" max="120" value="{{ notify.delay_min }}">
       </div>
-      <div>
+      <div class="field">
         <label for="tg_reminder">{{ _('notify.reminder') }}</label>
         <input id="tg_reminder" name="tg_reminder" type="number" min="0" max="168" value="{{ notify.reminder_h }}">
       </div>
-      <div>
+      <div class="field">
         <label for="tg_pending">{{ _('notify.pending') }}</label>
         <input id="tg_pending" name="tg_pending" type="number" min="5" max="720" value="{{ notify.pending_min }}">
       </div>
-      <div>
+      <div class="field">
         <label for="tg_temp">{{ _('notify.temp') }}</label>
         <input id="tg_temp" name="tg_temp" type="number" min="60" max="95" value="{{ notify.temp_c }}">
       </div>
+      {% if notify_fill_targets %}
+      <div class="field">
+        <label for="tg_archive_warn">{{ _('notify.archive_warn') }}</label>
+        <input id="tg_archive_warn" name="tg_archive_warn" type="number" min="50" max="99" value="{{ notify.archive_warn_pct }}">
+        <p class="muted" style="margin:.25rem 0 0">{{ _('notify.archive_warn_help') }}</p>
+      </div>
+      <div class="field">
+        <label for="tg_archive_error">{{ _('notify.archive_error') }}</label>
+        <input id="tg_archive_error" name="tg_archive_error" type="number" min="51" max="100" value="{{ notify.archive_error_pct }}">
+        <p class="muted" style="margin:.25rem 0 0">{{ _('notify.archive_error_help') }}</p>
+      </div>
+      {% endif %}
     </div>
     <label class="row-check">
       <input type="checkbox" name="tg_recovery" value="1" {% if notify.recovery %}checked{% endif %}>
       {{ _('notify.recovery') }}
     </label>
-    <div class="actions" style="margin-top:.8rem">
+    <div class="actions notify-actions">
       <button class="btn" type="submit" name="action" value="save">{{ _('common.save') }}</button>
       <button class="btn secondary" type="submit" name="action" value="discover">{{ _('notify.discover') }}</button>
       <button class="btn secondary" type="submit" name="action" value="test">{{ _('notify.test') }}</button>

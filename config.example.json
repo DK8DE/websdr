@@ -89,7 +89,8 @@
     "https_timeout_s": 12,
     "default_lang": "de",
     "access_password_enabled": false,
-    "access_password_hash": ""
+    "access_password_hash": "",
+    "live_av_delay_s": 4
   },
 
   "local_audio": {

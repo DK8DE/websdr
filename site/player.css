@@ -130,7 +130,8 @@ html.bg-transparent body {
 }
 html.embed-mode .site-head,
 html.embed-mode .site-footer,
-html.embed-mode .help { display: none !important; }
+html.embed-mode .help-btn,
+html.embed-mode .help-dialog { display: none !important; }
 
 .site-footer {
   max-width: 1200px;
@@ -229,21 +230,81 @@ html.consent-open body { padding-bottom: 7.5rem; }
 .marks-link:hover { border-color: var(--mark); color: var(--mark-accent); }
 .marks-count { color: var(--muted); font-variant-numeric: tabular-nums; }
 
-.help {
-  max-width: 1200px; margin: 0 auto 1rem;
-  display: flex; gap: .6rem; align-items: flex-start;
-  padding: .6rem .85rem;
-  background: var(--help-bg); border: 1px solid var(--line); border-left: 3px solid var(--brand);
-  border-radius: 8px;
+.help-btn {
+  flex: none;
+  width: 2.1rem; height: 2.1rem; padding: 0;
+  border: 1px solid var(--line); border-radius: 999px;
+  background: var(--card); color: var(--brand-light);
+  cursor: pointer;
+  display: inline-flex; align-items: center; justify-content: center;
 }
-.help svg { width: 1.1rem; height: 1.1rem; flex: none; margin-top: .1rem; fill: var(--brand-light); }
-.help p { margin: 0; color: var(--muted); font-size: .88rem; line-height: 1.5; }
+.help-btn .help-q {
+  font-size: 1.15rem;
+  font-weight: 700;
+  line-height: 1;
+  font-family: Georgia, "Times New Roman", serif;
+}
+.help-btn:hover { border-color: var(--brand); color: var(--text); }
+.help-btn:focus { outline: none; }
+.help-btn:focus-visible { outline: 1px solid var(--brand-light); outline-offset: 2px; }
+
+.help-dialog {
+  border: none; padding: 0; margin: auto;
+  max-width: min(40rem, calc(100vw - 1.5rem));
+  width: 100%;
+  background: transparent;
+  color: var(--text);
+}
+.help-dialog::backdrop {
+  background: rgba(0, 0, 0, .55);
+  backdrop-filter: blur(2px);
+}
+.help-dialog-card {
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  box-shadow: 0 16px 48px rgba(0, 0, 0, .35);
+  max-height: min(85vh, 40rem);
+  display: flex; flex-direction: column;
+  overflow: hidden;
+}
+.help-dialog-head {
+  display: flex; align-items: center; justify-content: space-between;
+  gap: .75rem; padding: .9rem 1rem .75rem;
+  border-bottom: 1px solid var(--line);
+  flex: none;
+}
+.help-dialog-head h2 {
+  margin: 0; font-size: 1.1rem; font-weight: 700;
+}
+.help-dialog-close {
+  width: 2rem; height: 2rem; padding: 0;
+  border: 1px solid var(--line); border-radius: 999px;
+  background: var(--ctl, var(--card)); color: var(--muted);
+  font-size: 1.25rem; line-height: 1; cursor: pointer;
+}
+.help-dialog-close:hover { color: var(--text); border-color: var(--brand); }
+.help-dialog-body {
+  padding: .85rem 1rem 1.15rem;
+  overflow: auto;
+  font-size: .9rem; line-height: 1.5; color: var(--muted);
+}
+.help-dialog-body h3 {
+  margin: 1rem 0 .35rem; font-size: .95rem; color: var(--text); font-weight: 700;
+}
+.help-dialog-body h3:first-child { margin-top: 0; }
+.help-dialog-body p { margin: 0 0 .55rem; }
+.help-dialog-body ul {
+  margin: 0 0 .65rem; padding-left: 1.15rem;
+}
+.help-dialog-body li { margin: .2rem 0; }
+.help-dialog-body strong { color: var(--text); font-weight: 650; }
 
 @media (max-width: 760px) {
   .site-head { margin: -.6rem -.6rem .7rem; padding: .65rem .75rem .75rem; }
   .brand img { height: 34px; }
-  .help { margin-bottom: .7rem; }
-  .help p { font-size: .84rem; }
+  .help-btn { width: 1.9rem; height: 1.9rem; }
+  .help-btn .help-q { font-size: 1.05rem; }
   /* Titelleiste: Logo+Titel in Zeile 1, Aktionen in Zeile 2 */
   .head-inner {
     display: flex;
@@ -263,7 +324,7 @@ html.consent-open body { padding-bottom: 7.5rem; }
     text-overflow: ellipsis;
     white-space: nowrap;
   }
-  .brand:not([hidden]) + h1 {
+  .brand:not([hidden]) ~ h1 {
     padding-left: .65rem;
     border-left: 1px solid var(--h1-rule);
   }
@@ -275,8 +336,8 @@ html.consent-open body { padding-bottom: 7.5rem; }
     gap: .35rem;
   }
   .marks-link { height: 1.9rem; padding: 0 .65rem; font-size: .8rem; }
-  .lang-toggle, .theme-cycle, .player-logout { height: 1.9rem; }
-  .theme-cycle { width: 1.9rem; }
+  .lang-toggle, .theme-cycle, .help-btn, .player-logout { height: 1.9rem; }
+  .theme-cycle, .help-btn { width: 1.9rem; }
 }
 
 #players { max-width: 1200px; margin: 0 auto; }
@@ -449,15 +510,16 @@ html.consent-open body { padding-bottom: 7.5rem; }
   .cal-side {
     position: absolute; left: 0; top: 50%; transform: translate(-50%, -50%); z-index: 2;
     display: flex; align-items: center; justify-content: center;
-    width: 1.3rem; height: 2.6rem; padding: 0;
-    background: var(--card); border: 1px solid var(--line); border-radius: 999px;
-    color: var(--muted); cursor: pointer; transition: color .15s, border-color .15s;
+    width: 1.85rem; height: 1.85rem; padding: 0;
+    background: var(--card); border: 1px solid var(--line); border-radius: 6px;
+    color: var(--brand-light); cursor: pointer; transition: color .15s, border-color .15s, background .15s;
   }
-  .cal-side:hover { color: var(--brand-light); border-color: var(--brand); }
+  .cal-side:hover { color: var(--brand); border-color: var(--brand); }
   .cal-side:focus { outline: none; }
   .cal-side:focus-visible { outline: 1px solid var(--brand-light); outline-offset: 1px; }
-  .cal-side svg { width: .95rem; height: .95rem; fill: currentColor; transition: transform .2s; }
-  .player.cal-closed .cal-side svg, .relay-group.cal-closed .cal-side svg { transform: rotate(180deg); }
+  .cal-side svg { width: 1.05rem; height: 1.05rem; fill: currentColor; }
+  .player.cal-closed .cal-side,
+  .relay-group.cal-closed .cal-side { color: var(--muted); }
 }
 
 /* Kalender-Klappleiste: nur auf schmalen Bildschirmen */
@@ -477,10 +539,9 @@ html.consent-open body { padding-bottom: 7.5rem; }
     background: var(--ctl); border: 1px solid var(--line); border-radius: 6px;
     color: var(--text); font: inherit; cursor: pointer; text-align: left;
   }
-  .cal-toggle svg { width: 1.15rem; height: 1.15rem; fill: currentColor; flex: none; }
+  .cal-toggle svg { width: 1.15rem; height: 1.15rem; fill: currentColor; flex: none; color: var(--muted); }
   .cal-toggle .cal-toggle-date { flex: 1; }
-  .cal-toggle .chev { transition: transform .15s; }
-  .player.cal-open .cal-toggle .chev { transform: rotate(180deg); }
+  .player.cal-open .cal-toggle svg { color: var(--brand-light); }
 
   .cal { display: none; max-width: 360px; width: 100%; margin: 0 auto; }
   .player.cal-open .cal { display: block; }

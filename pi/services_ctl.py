@@ -37,7 +37,7 @@ SERVICE_LABELS = {
     "multi-rx": "Empfang (multi_rx)",
     "upload": "Upload",
     "web": "Config-Web",
-    "display": "Display / Lokal-Audio",
+    "display": "Display & Audio",
 }
 
 
@@ -221,6 +221,9 @@ def control(key: str, action: str) -> tuple[bool, str]:
         return False, "Unbekannter Dienst."
     if action not in ACTIONS:
         return False, f"Aktion nicht erlaubt: {action}"
+    # Config-Web muss laufen bleiben (kein Stop / Autostart-Umschalten)
+    if key == "web" and action in ("stop", "disable", "enable"):
+        return False, "Config-Web kann nicht gestoppt oder im Autostart geändert werden."
     # Start-Limit nach wiederholtem Fehler zurücksetzen
     if action in ("start", "restart"):
         _run(["systemctl", "reset-failed", unit], sudo=True, timeout=30)

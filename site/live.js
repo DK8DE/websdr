@@ -18,12 +18,17 @@
   const STALE_MS = 12000;
   const SPEC_HIST_MS = 8000;    // Ringpuffer
   const SPEC_BURST_MS = 180;    // nach Start Spec aggressiv pollen
-  // Open/VU in den Zeilen ebenfalls ~2 s verzögern
-  const UI_DELAY_MS = 2000;
-  const STATUS_HIST_MS = 8000;
+  // Trägeranzeige + Wasserfall: Versatz aus Webplayer-Config (live_av_delay_s, Default 4)
+  const STATUS_HIST_MS = 32000;
+  const SPEC_DELAY_HIST_MS = 32000;
   const MAX_AHEAD_S = 2.8;
 
   const brand = () => window.WEBSDR_BRANDING || {};
+  function avDelayMs() {
+    const s = Number(brand().live_av_delay_s);
+    const sec = Number.isFinite(s) ? s : 4;
+    return Math.max(0, Math.min(30, Math.round(sec))) * 1000;
+  }
   const sleep = ms => new Promise(r => setTimeout(r, ms));
   const esc = s => String(s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 
@@ -257,11 +262,11 @@
       return out;
     },
 
-    /** Relais-Status für die UI: beim Mithören Open/Pegel verzögert. */
+    /** Relais-Status für die UI: Open/Pegel immer um AV_DELAY verzögert. */
     displayRelays() {
       const live = this.filterEmbedRelays((this.status && this.status.relays) || {});
-      if (!this.chans.size || !this.statusHist.length) return live;
-      const want = Date.now() - UI_DELAY_MS;
+      if (!this.statusHist.length) return live;
+      const want = Date.now() - avDelayMs();
       let snap = null;
       for (let i = this.statusHist.length - 1; i >= 0; i--) {
         if (this.statusHist[i].t <= want) { snap = this.statusHist[i]; break; }
@@ -394,13 +399,21 @@
       }
     },
 
+    /** Wasserfall: immer um AV_DELAY verzögert (auch ohne Mithören). */
     displaySpec() {
+      if (this.specHist.length) {
+        const want = Date.now() - avDelayMs();
+        let snap = null;
+        for (let i = this.specHist.length - 1; i >= 0; i--) {
+          if (this.specHist[i].t <= want) { snap = this.specHist[i]; break; }
+        }
+        if (!snap) snap = this.specHist[0];
+        if (snap && snap.data && snap.data.rx && snap.data.rx.length) return snap.data;
+      }
       if (this.specData && this.specData.rx && this.specData.rx.length
           && (Date.now() - this.specSeen) < 20000) {
         return this.specData;
       }
-      const last = this.specHist.length ? this.specHist[this.specHist.length - 1] : null;
-      if (last && last.data && last.data.rx && last.data.rx.length) return last.data;
       return null;
     },
 
@@ -410,18 +423,63 @@
       if (wrap) wrap.hidden = !this.spectrumAllowed();
     },
 
-    /** Gleiche Reihenfolge wie die Live-Liste (Ausgabe, dann Eingabe darunter). */
+    /** Eingabe (kind input/in) immer direkt unter ihre Ausgabe – nie A–Z. */
+    isInputRelay(r) {
+      const k = String((r && r.kind) || "");
+      return k === "input" || k === "in";
+    },
+
     orderedRelayIds(relays) {
       const ids = Object.keys(relays || {});
-      return ids.slice().sort((a, b) => {
-        const ra = relays[a] || {}, rb = relays[b] || {};
-        const pa = ra.kind === "input" ? (ra.parent || a) : a;
-        const pb = rb.kind === "input" ? (rb.parent || b) : b;
-        if (pa !== pb) return String(pa).localeCompare(String(pb));
-        const ka = ra.kind === "input" ? 1 : 0;
-        const kb = rb.kind === "input" ? 1 : 0;
-        return ka - kb;
-      });
+      const outs = [];
+      const byParent = new Map();
+      const orphans = [];
+      for (const id of ids) {
+        const r = relays[id] || {};
+        if (this.isInputRelay(r) || /-in$/i.test(id)) {
+          let p = String(r.parent || r.parent_id || "");
+          if (!p && /-in$/i.test(id)) p = id.slice(0, -3);
+          if (p && relays[p]) {
+            if (!byParent.has(p)) byParent.set(p, []);
+            byParent.get(p).push(id);
+          } else {
+            orphans.push(id);
+          }
+        } else {
+          outs.push(id);
+        }
+      }
+      const hasOrd = outs.some(id => relays[id] && relays[id].ord != null);
+      if (hasOrd) {
+        outs.sort((a, b) => {
+          const oa = Number((relays[a] || {}).ord);
+          const ob = Number((relays[b] || {}).ord);
+          if (oa === oa && ob === ob && oa !== ob) return oa - ob;
+          return String(a).localeCompare(String(b));
+        });
+      }
+      const out = [];
+      const seen = new Set();
+      for (const id of outs) {
+        out.push(id);
+        seen.add(id);
+        const kids = (byParent.get(id) || []).slice();
+        if (hasOrd) {
+          kids.sort((a, b) => {
+            const oa = Number((relays[a] || {}).ord);
+            const ob = Number((relays[b] || {}).ord);
+            if (oa === oa && ob === ob && oa !== ob) return oa - ob;
+            return String(a).localeCompare(String(b));
+          });
+        }
+        for (const iid of kids) {
+          out.push(iid);
+          seen.add(iid);
+        }
+      }
+      for (const id of orphans) if (!seen.has(id)) out.push(id);
+      for (const id of ids) if (!seen.has(id)) out.push(id);
+      return out;
     },
 
     relayOrderIndex() {
@@ -563,7 +621,7 @@
 
     toggleChannelAnal(id) {
       if (!window.WebsdrAudioAnalyzer) return;
-      this.ensureAudio(16000);
+      this.ensureAudio();
       const entry = this.rows.get(id);
       if (!entry || !entry.analHost || !entry.analBtn) return;
       const on = entry.analHost.hidden;
@@ -665,11 +723,13 @@
         row.classList.toggle("open", !!r.open);
         row.classList.toggle("rec", !!r.rec);
         row.classList.toggle("listening", !!ch);
-        row.classList.toggle("input", r.kind === "input");
+        const isIn = this.isInputRelay(r);
+        row.classList.toggle("input", isIn);
         const kindEl = row.querySelector(".kind");
         if (kindEl) {
-          kindEl.textContent = r.kind === "input" ? t("live.kind_in") : (r.kind === "output" ? t("live.kind_out") : "");
-          kindEl.hidden = !r.kind;
+          const k = String(r.kind || "");
+          kindEl.textContent = isIn ? t("live.kind_in") : (k === "output" || k === "out" ? t("live.kind_out") : "");
+          kindEl.hidden = !k;
         }
         row.querySelector("b").textContent = r.name;
         row.querySelector(".fq").textContent = fmtFreq(r.freq);
@@ -746,7 +806,7 @@
         this.specData = j;
         this.specSeen = now;
         this.specHist.push({ t: now, data: j });
-        const cut = now - SPEC_HIST_MS;
+        const cut = now - Math.max(SPEC_HIST_MS, SPEC_DELAY_HIST_MS);
         while (this.specHist.length && this.specHist[0].t < cut) this.specHist.shift();
         this.syncSpecPanels();
       }
@@ -768,8 +828,8 @@
       specTick();
       if (this.spectrumAllowed()) this.burstSpec();
       setInterval(() => this.heartbeat(), LISTEN_MS);
-      // Verzögerte Open/VU-Anzeige weiterschieben, auch ohne neuen Status-Push
-      setInterval(() => { if (this.chans.size) this.render(); }, 250);
+      // Verzögerte Träger-/Wasserfall-Anzeige weiterschieben (auch ohne Mithören)
+      setInterval(() => this.render(), 250);
       document.addEventListener("websdr:lang", () => this.applyI18n());
     },
   };

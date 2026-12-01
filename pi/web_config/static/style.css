@@ -392,6 +392,253 @@ header.app.nav-open .nav-toggle-bars i:nth-child(3) {
   gap: 1rem;
 }
 .grid2 > div > label:first-child { margin-top: 0; }
+
+/* --- Dienste: Systemdienste-Tabelle --- */
+.svc-table-wrap {
+  overflow-x: auto;
+  margin: 0 -.25rem;
+  padding: 0 .25rem;
+}
+.svc-table {
+  table-layout: fixed;
+  width: 100%;
+}
+.svc-table th:nth-child(1),
+.svc-table td:nth-child(1) { width: 20%; }
+.svc-table th:nth-child(2),
+.svc-table td:nth-child(2) { width: 12%; }
+.svc-table th:nth-child(3),
+.svc-table td:nth-child(3) { width: 12%; }
+.svc-table th:nth-child(4),
+.svc-table td:nth-child(4) { width: 22%; }
+.svc-table th:nth-child(5),
+.svc-table td:nth-child(5) { width: 34%; }
+.svc-table td {
+  vertical-align: middle;
+}
+.svc-name {
+  display: block;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.svc-meta {
+  display: block;
+  margin-top: .15rem;
+  line-height: 1.35;
+  word-break: break-word;
+}
+.svc-err {
+  display: inline-block;
+  margin-top: .35rem;
+  padding: .25rem .5rem;
+}
+.svc-runtime {
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.svc-runtime-db {
+  white-space: normal;
+  line-height: 1.35;
+  font-size: .92em;
+}
+.svc-runtime-line {
+  display: block;
+}
+.svc-actions {
+  margin: 0;
+  flex-wrap: wrap;
+  gap: .35rem;
+}
+.svc-actions-nowrap {
+  flex-wrap: nowrap;
+}
+.svc-actions .btn {
+  white-space: nowrap;
+  min-width: 5.6rem;
+}
+.svc-actions .btn:disabled {
+  opacity: .35;
+  cursor: default;
+  pointer-events: none;
+}
+.svc-actions .btn.svc-autostart-on {
+  background: var(--accent);
+  color: #fff;
+}
+.svc-actions .btn.svc-autostart-on:hover {
+  background: var(--accent2);
+}
+tr[data-svc="db"] .svc-actions .btn {
+  padding-left: .55rem;
+  padding-right: .55rem;
+  min-width: 0;
+}
+
+/* --- Relaisverwaltung: Drag & Drop --- */
+.relay-list {
+  display: flex;
+  flex-direction: column;
+  gap: .55rem;
+  margin: .75rem 0 1rem;
+}
+.relay-block {
+  display: flex;
+  flex-direction: column;
+  gap: .28rem;
+}
+.relay-block.dragging {
+  opacity: .55;
+}
+.relay-block.drag-over > .relay-row {
+  border-color: var(--accent);
+}
+.relay-row {
+  display: flex;
+  align-items: center;
+  gap: .75rem;
+  padding: .65rem .75rem;
+  background: var(--status-bg);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  cursor: grab;
+}
+.relay-row:active {
+  cursor: grabbing;
+}
+.relay-drag {
+  flex: none;
+  width: 1.2rem;
+  text-align: center;
+  color: var(--muted);
+  letter-spacing: -.15em;
+  user-select: none;
+  font-size: 1rem;
+  line-height: 1;
+}
+.relay-main {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.relay-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: .35rem .65rem;
+}
+.relay-id {
+  font-size: .85rem;
+}
+.relay-meta {
+  margin-top: .2rem;
+  font-size: .85rem;
+}
+.relay-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .3rem;
+  margin-top: .35rem;
+}
+.relay-input-row {
+  display: flex;
+  align-items: center;
+  gap: .65rem;
+  margin-left: 1.55rem;
+  padding: .45rem .7rem;
+  background: var(--input-bg);
+  border: 1px dashed var(--line);
+  border-radius: 8px;
+}
+.relay-input-mark {
+  flex: none;
+  width: 1.1rem;
+  text-align: center;
+  color: var(--muted);
+  font-size: 1rem;
+  line-height: 1;
+}
+.relay-order-status {
+  display: none;
+  margin: .35rem 0 .5rem;
+  padding: .45rem .7rem;
+}
+.relay-order-status:not([hidden]) {
+  display: block;
+}
+.relay-order-status.flash {
+  display: block;
+}
+.relay-order-queue {
+  list-style: none;
+  margin: 0 0 .85rem;
+  padding: .55rem .7rem;
+  border: 1px dashed var(--line);
+  border-radius: 8px;
+  background: var(--status-bg);
+  color: var(--muted);
+  font-size: .9rem;
+  opacity: 1;
+  transition: opacity 2.2s ease;
+}
+.relay-order-queue.fade-out {
+  opacity: 0;
+}
+.relay-order-queue[hidden] {
+  display: none;
+}
+.relay-order-queue li {
+  margin: .2rem 0;
+}
+.relay-order-queue li::before {
+  content: "→ ";
+  color: var(--accent);
+}
+
+/* --- Dienste: Telegram-Formular --- */
+.notify-fields {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: .75rem 1rem;
+  margin-top: .35rem;
+  align-items: end;
+}
+.notify-fields.notify-nums {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+.notify-fields .field {
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  min-width: 0;
+}
+.notify-fields .field > label {
+  margin-top: 0;
+  margin-bottom: .3rem;
+  min-height: 1.35rem;
+  line-height: 1.3;
+}
+.notify-nums .field > label {
+  min-height: 2.5rem;
+  display: flex;
+  align-items: flex-end;
+}
+.notify-events-h {
+  margin: .85rem 0 .15rem;
+}
+.notify-actions {
+  margin-top: .9rem;
+}
+@media (max-width: 720px) {
+  .notify-fields,
+  .notify-fields.notify-nums {
+    grid-template-columns: 1fr;
+  }
+  .notify-nums .field > label {
+    min-height: 0;
+  }
+  .svc-table th:nth-child(4),
+  .svc-table td:nth-child(4) { width: 12%; }
+}
 .grid2-check {
   display: flex;
   align-items: flex-end;

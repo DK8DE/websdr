@@ -191,7 +191,15 @@ def _inject_player_tz(html: str) -> str:
         + (f"window.__websdrLiveAuthToken={json.dumps(live_tok)};" if live_tok else "")
         + "</script>\n"
     )
+    # Vor branding.js injizieren – sonst startet branding.js einen branding.json-Fetch
+    # und überschreibt live_base / access_password_enabled asynchron.
     lower = html.lower()
+    marker = "<script src=\"branding.js"
+    idx = lower.find(marker)
+    if idx < 0:
+        idx = lower.find("<script src='branding.js")
+    if idx >= 0:
+        return html[:idx] + snip + html[idx:]
     idx = lower.find("</head>")
     if idx >= 0:
         return html[:idx] + snip + html[idx:]
@@ -246,6 +254,7 @@ def data_station():
             "default_lang": default_lang,
             "live_enabled": bool(brand.get("live_enabled")),
             "live_spectrum": bool(brand.get("live_spectrum")),
+            "live_av_delay_s": int(brand.get("live_av_delay_s", 4) or 0),
             "live_base": str(brand.get("live_base") or ""),
         }
     )
