@@ -29,7 +29,12 @@ Cmnd_Alias WEBSDR_CTL = \
   /bin/systemctl disable aufzeichnen-display, /bin/systemctl disable aufzeichnen-display.service, \
   /bin/systemctl start websdr-net-rollback.timer, \
   /bin/systemctl stop websdr-net-rollback.timer, \
-  /bin/systemctl restart websdr-net-rollback.timer
+  /bin/systemctl restart websdr-net-rollback.timer, \
+  /bin/systemctl start websdr-fallback-ap.timer, \
+  /bin/systemctl stop websdr-fallback-ap.timer, \
+  /bin/systemctl restart websdr-fallback-ap.timer, \
+  /bin/systemctl start websdr-fallback-ap.service, \
+  /bin/systemctl stop websdr-fallback-ap.service
 
 Cmnd_Alias WEBSDR_MOUNT = \
   /bin/mount, /bin/umount, /usr/bin/mount, /usr/bin/umount, \
@@ -41,12 +46,14 @@ Cmnd_Alias WEBSDR_USB = \
   /bin/bash /home/__WEBSDR_USER__/websdr/bin/usb_fstab.sh *
 
 Cmnd_Alias WEBSDR_NM = \
+  /usr/bin/nmcli connection add *, \
   /usr/bin/nmcli connection modify *, \
   /usr/bin/nmcli connection up *, \
   /usr/bin/nmcli connection down *, \
   /usr/bin/nmcli connection delete *, \
   /usr/bin/nmcli device wifi rescan *, \
   /usr/bin/nmcli device wifi connect *, \
+  /usr/bin/nmcli device wifi hotspot *, \
   /usr/bin/nmcli device disconnect *, \
   /usr/bin/nmcli radio wifi *
 

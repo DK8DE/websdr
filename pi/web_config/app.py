@@ -109,11 +109,14 @@ from network_nm import (  # noqa: E402
     confirm_network,
     device_detail,
     ensure_wifi_autoconnect,
+    fallback_ap_cfg,
+    fallback_ap_status,
     get_hostname,
     list_devices,
     nm_available,
     pending_info,
     set_hostname,
+    sync_fallback_ap_from_config,
     wifi_connect,
     wifi_disconnect,
     wifi_forget,
@@ -2155,6 +2158,7 @@ def network_page():
             ensure_wifi_autoconnect()
         except Exception:
             pass
+        cfg = _cfg()
         wifi = wifi_status()
         devices = list_devices()
         device = (open_device or "").strip()
@@ -2173,10 +2177,13 @@ def network_page():
             wifi_ssid=wifi_ssid,
             wifi_saved=wifi_saved_connections(),
             hostname=get_hostname(),
+            fallback_ap=fallback_ap_status(cfg.raw),
+            fallback_ap_cfg=fallback_ap_cfg(cfg.raw),
         )
 
     if not nm_available():
         _flash("flash.nm_inactive", "err")
+        cfg = _cfg()
         return render_template(
             "network.html",
             devices=[],
@@ -2189,6 +2196,8 @@ def network_page():
             wifi_ssid="",
             wifi_saved=[],
             hostname=get_hostname(),
+            fallback_ap=fallback_ap_status(cfg.raw),
+            fallback_ap_cfg=fallback_ap_cfg(cfg.raw),
         )
 
     wifi_ssid = (request.args.get("ssid") or "").strip()
@@ -2246,6 +2255,35 @@ def network_page():
             ok, msg = set_hostname(request.form.get("hostname") or "")
             flash(msg, "ok" if ok else "err")
             log.info("Hostname: %s", msg)
+            return redirect(url_for("network_page"))
+        if action == "fallback_ap":
+            cfg = _cfg()
+            net = cfg.raw.setdefault("network", {})
+            if not isinstance(net, dict):
+                cfg.raw["network"] = {}
+                net = cfg.raw["network"]
+            ap = net.setdefault("fallback_ap", {})
+            if not isinstance(ap, dict):
+                net["fallback_ap"] = {}
+                ap = net["fallback_ap"]
+            ap["enabled"] = "fallback_ap_enabled" in request.form
+            ssid = (request.form.get("fallback_ap_ssid") or "").strip()
+            if ssid:
+                ap["ssid"] = ssid[:32]
+            new_pw = request.form.get("fallback_ap_password") or ""
+            if new_pw.strip():
+                if len(new_pw.strip()) < 8:
+                    flash("AP-Passwort mindestens 8 Zeichen.", "err")
+                    return redirect(url_for("network_page"))
+                ap["password"] = new_pw.strip()[:63]
+            elif not str(ap.get("password") or "").strip():
+                ap["password"] = "hamradio"
+            if not str(ap.get("ssid") or "").strip():
+                ap["ssid"] = "WebSDR"
+            save_config(cfg, CONFIG_PATH)
+            ok, msg = sync_fallback_ap_from_config(cfg.raw)
+            flash(msg, "ok" if ok else "err")
+            log.info("Fallback-AP: enabled=%s ssid=%s %s", ap.get("enabled"), ap.get("ssid"), msg)
             return redirect(url_for("network_page"))
 
     do_scan = request.args.get("scan") in ("1", "true", "yes")

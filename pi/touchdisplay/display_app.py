@@ -769,6 +769,12 @@ class DisplayApp:
             return
         if ev.kind != "tap" or self._dragging or self._hdragging or self._slide_anim or abs(self._slide_x) > 4:
             return
+        # Analyse: Tippen irgendwo → zurück (Player oder Waterfall)
+        if self._page == "analyze":
+            back_page, back_idx = self._anal_return
+            self._set_page(back_page, back_idx)
+            self._dirty.set()
+            return
         hit = self._hit_at(ev.x, ev.y)
         if hit is None:
             return
@@ -1377,8 +1383,54 @@ class DisplayApp:
         self._dash_cache_t = now
         return data
 
+    def _file_playing_for_anal(self) -> bool:
+        """True, wenn FilePlayer das Analyse-Relais gerade abspielt."""
+        fp = self.file_player
+        if fp is None:
+            return False
+        try:
+            st = fp.status()
+        except Exception:
+            return False
+        if not st.get("playing"):
+            return False
+        rid = str(st.get("relay_id") or "")
+        return (not rid) or rid == str(self._anal_relay or "")
+
+    def _apply_anal_pcm(self, pcm: bytes) -> None:
+        m = analyze_pcm16(pcm)
+        if not m.get("ok"):
+            # zu wenig PCM / noch puffern – alte Werte halten, nicht auf Null springen
+            if self._anal_metrics and not self._anal_metrics.get("gated"):
+                return
+            self._anal_metrics = m
+            return
+        fft_db = self._anal_fft.update(list(m.get("fft") or []))
+        m["fft_db"] = fft_db
+        fft_n = self._anal_fft_scale.update(fft_db)
+        m["fft"] = fft_n
+        m["fft_hold"] = self._anal_hold.update(fft_n)
+        bands_db = self._anal_bands.update(list(m.get("bands") or []))
+        m["bands_db"] = bands_db
+        # Anzeige: relativ zu Rauschboden/Decke (0…1), nicht feste dB-Skala
+        m["bands"] = self._anal_scale.update(bands_db)
+        m["gated"] = False
+        self._anal_metrics = m
+
     def _update_anal_metrics(self) -> None:
-        # Geschlossen → alle Anzeigen leer (kein Rausch-Vollanschlag)
+        # Dateiwiedergabe: PCM vom FilePlayer (kein Live-Hub / keine Rauschsperre)
+        if self._file_playing_for_anal():
+            pcm = b""
+            fp = self.file_player
+            if fp is not None and hasattr(fp, "peek_pcm"):
+                try:
+                    pcm = fp.peek_pcm(3072) or b""
+                except Exception:
+                    pcm = b""
+            self._apply_anal_pcm(pcm)
+            return
+
+        # Live: geschlossen → alle Anzeigen leer (kein Rausch-Vollanschlag)
         if not self._anal_relay_open():
             if not self._anal_metrics.get("gated"):
                 self._reset_anal_smoothing()
@@ -1401,24 +1453,7 @@ class DisplayApp:
                 pcm = sr.peek_latest(3072)
             except Exception:
                 pcm = b""
-        m = analyze_pcm16(pcm)
-        if not m.get("ok"):
-            # zu wenig PCM / noch puffern – alte Werte halten, nicht auf Null springen
-            if self._anal_metrics and not self._anal_metrics.get("gated"):
-                return
-            self._anal_metrics = m
-            return
-        fft_db = self._anal_fft.update(list(m.get("fft") or []))
-        m["fft_db"] = fft_db
-        fft_n = self._anal_fft_scale.update(fft_db)
-        m["fft"] = fft_n
-        m["fft_hold"] = self._anal_hold.update(fft_n)
-        bands_db = self._anal_bands.update(list(m.get("bands") or []))
-        m["bands_db"] = bands_db
-        # Anzeige: relativ zu Rauschboden/Decke (0…1), nicht feste dB-Skala
-        m["bands"] = self._anal_scale.update(bands_db)
-        m["gated"] = False
-        self._anal_metrics = m
+        self._apply_anal_pcm(pcm)
 
     # ------------------------------------------------------------------ Render
 

@@ -1,0 +1,12 @@
+[Unit]
+Description=WebSDR Fallback-AP Watchdog alle 30s
+
+[Timer]
+OnBootSec=95
+OnUnitActiveSec=30
+AccuracySec=5s
+Unit=websdr-fallback-ap.service
+Persistent=true
+
+[Install]
+WantedBy=timers.target

@@ -613,6 +613,9 @@ The table also contains a **Database (SQLite)** row. It is not a separate system
 | Wi‑Fi scan / connect | SSID + password |
 | Saved networks | Autoconnect, forget |
 | Network confirm | After risky changes, confirm within ~120 s or rollback |
+| Fallback access point | Hotspot with no LAN/Wi‑Fi uplink; DHCP; default SSID `WebSDR`, password `hamradio`; UI at `http://192.168.4.1:8088/` |
+
+The fallback AP starts only when enabled and neither client Wi‑Fi is configured nor LAN has a live or static IP. Installation seeds the defaults and the NetworkManager profile.
 
 ---
 

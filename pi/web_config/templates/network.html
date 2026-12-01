@@ -121,6 +121,55 @@
   </form>
 </dialog>
 
+{% set ap = fallback_ap or {} %}
+{% set apcfg = fallback_ap_cfg or {} %}
+<div class="card" id="fallback-ap-card">
+  <h2>{{ _('network.fallback_ap_h') }}</h2>
+  <p class="muted">{{ _('network.fallback_ap_help') }}</p>
+  {% if not ap.wifi_available %}
+  <p class="flash warn">{{ _('network.fallback_ap_no_wifi') }}</p>
+  {% endif %}
+  <p class="muted">
+    {{ _('network.fallback_ap_status') }}
+    {% if ap.active %}
+    <span class="badge on">{{ _('network.fallback_ap_on') }}</span>
+    {% else %}
+    <span class="badge off">{{ _('network.fallback_ap_off') }}</span>
+    {% endif %}
+    · DHCP · <code>{{ ap.address or '192.168.4.1' }}</code>
+    {% if ap.url %}· <a href="{{ ap.url }}" rel="noopener">{{ ap.url }}</a>{% endif %}
+  </p>
+  <form method="post" autocomplete="off">
+    <input type="hidden" name="action" value="fallback_ap">
+    <label class="row-check">
+      <input type="checkbox" name="fallback_ap_enabled" value="1"
+             {% if apcfg.enabled %}checked{% endif %}
+             {% if not ap.wifi_available %}disabled{% endif %}>
+      {{ _('network.fallback_ap_enable') }}
+    </label>
+    <div class="grid2">
+      <div>
+        <label for="fallback_ap_ssid">{{ _('network.fallback_ap_ssid') }}</label>
+        <input id="fallback_ap_ssid" name="fallback_ap_ssid" type="text" maxlength="32"
+               value="{{ apcfg.ssid or 'WebSDR' }}" required
+               {% if not ap.wifi_available %}disabled{% endif %}>
+      </div>
+      <div>
+        <label for="fallback_ap_password">{{ _('network.fallback_ap_password') }}</label>
+        <input id="fallback_ap_password" name="fallback_ap_password" type="password" maxlength="63"
+               autocomplete="new-password"
+               placeholder="{{ _('network.fallback_ap_password_ph') }}"
+               {% if not ap.wifi_available %}disabled{% endif %}>
+      </div>
+    </div>
+    <div class="actions">
+      <button class="btn" type="submit" {% if not ap.wifi_available %}disabled{% endif %}>
+        {{ _('network.fallback_ap_save') }}
+      </button>
+    </div>
+  </form>
+</div>
+
 <div class="card" id="wifi-card">
   <h2>{{ _('network.wifi_h') }}</h2>
   {% set w = wifi or {} %}

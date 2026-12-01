@@ -827,24 +827,25 @@ def draw_analyze_page(
     hits: list[HitRect],
     locale: str = "de",
 ) -> None:
-    """EQ-Meter volle Breite oben + 2×2 Peak|RMS / Histo|FFT + Zurück."""
+    """EQ-Meter volle Breite oben + 2×2 Peak|RMS / Histo|FFT; Tippen → zurück."""
     draw = ImageDraw.Draw(img)
     w, h = img.width, img.height
-    # Toolbar unter Header
+    # Tippen irgendwo schließt die Analyse (Hit nur als Fallback / Doku)
+    hits.append(HitRect("anal_back", 0, 0, w, h))
+    # Titelzeile unter Header (kein Zurück-Button)
     bar_y0 = HEADER_H + 2
     bar_y1 = bar_y0 + 28
-    back = (6, bar_y0, 86, bar_y1)
-    draw.rounded_rectangle(list(back), radius=6, fill=theme.rgb("button"), outline=theme.rgb("button_border"), width=1)
-    draw_text_centered(draw, back, _t(locale, "lcd.back"), theme.font_sm, theme.rgb("button_text"))
-    hits.append(HitRect("anal_back", back[0], back[1], back[2] - back[0], back[3] - back[1]))
     _text(
-        draw, (94, bar_y0 + 2),
-        fit_text(draw, title, theme.font_name, w - 100),
+        draw, (8, bar_y0 + 2),
+        fit_text(draw, title, theme.font_name, w - 16),
         theme.font_name, theme.rgb("text"),
     )
+    hint = _t(locale, "lcd.anal_tap_back")
+    sub = subtitle.strip()
+    line2 = f"{sub} · {hint}" if sub else hint
     _text(
-        draw, (94, bar_y0 + 16),
-        fit_text(draw, subtitle, theme.font_xs, w - 100),
+        draw, (8, bar_y0 + 16),
+        fit_text(draw, line2, theme.font_xs, w - 16),
         theme.font_xs, theme.rgb("muted"),
     )
 

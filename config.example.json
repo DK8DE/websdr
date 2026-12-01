@@ -83,6 +83,14 @@
     "default_lang": "de"
   },
 
+  "network": {
+    "fallback_ap": {
+      "enabled": true,
+      "ssid": "WebSDR",
+      "password": "hamradio"
+    }
+  },
+
   "player": {
     "enabled": true,
     "public_https_base": "",

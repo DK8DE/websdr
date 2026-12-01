@@ -27,6 +27,13 @@ from runtime_home import SERVICE_PREFIX  # noqa: E402
 
 TIMER_UNIT = f"{SERVICE_PREFIX}-net-rollback.timer"
 
+# Fallback-Access-Point (Hotspot ohne Uplink)
+FALLBACK_AP_CONN = "websdr-fallback-ap"
+FALLBACK_AP_SSID = "WebSDR"
+FALLBACK_AP_PASSWORD = "hamradio"
+FALLBACK_AP_ADDRESS = "192.168.4.1/24"
+FALLBACK_AP_GRACE_S = 90
+
 IPV4_RE = re.compile(
     r"^(?:(?:25[0-5]|2[0-4]\d|[01]?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|[01]?\d?\d)$"
 )
@@ -300,6 +307,8 @@ def wifi_connect(
         sudo=True,
     )
     ensure_wifi_autoconnect()
+    # Client-WLAN hat Vorrang vor Fallback-AP
+    fallback_ap_down()
     return True, out or f"Verbunden mit „{ssid}“ (Autoconnect an)."
 
 
@@ -398,8 +407,15 @@ def wifi_forget(name_or_uuid: str) -> tuple[bool, str]:
     return True, f"„{ssid}“ vergessen" + (" und getrennt." if in_use else ".")
 
 
+def _wifi_conn_mode(uuid_or_name: str) -> str:
+    code, out, _ = _run(
+        ["nmcli", "-g", "802-11-wireless.mode", "connection", "show", uuid_or_name]
+    )
+    return (out or "").strip().lower() if code == 0 else ""
+
+
 def wifi_saved_connections() -> list[dict[str, Any]]:
-    """Gespeicherte WLAN-Profile (für Vergessen-Liste)."""
+    """Gespeicherte WLAN-Client-Profile (für Vergessen-Liste; ohne Fallback-AP)."""
     code, out, _ = _run(
         ["nmcli", "-t", "-f", "NAME,UUID,TYPE,AUTOCONNECT,DEVICE", "connection", "show"]
     )
@@ -414,6 +430,8 @@ def wifi_saved_connections() -> list[dict[str, Any]]:
         name, uuid, typ, autoconnect = parts[0], parts[1], parts[2], parts[3]
         device = parts[4] if len(parts) > 4 else ""
         if typ not in ("802-11-wireless", "wifi", "wireless"):
+            continue
+        if name == FALLBACK_AP_CONN or _wifi_conn_mode(uuid) == "ap":
             continue
         device = device if device not in ("", "--") else ""
         active = bool(device) or name == active_name or (
@@ -634,6 +652,57 @@ def _nm_up(uuid_or_name: str) -> tuple[bool, str]:
     return True, "ok"
 
 
+def _device_has_carrier(device: str) -> bool:
+    path = Path(f"/sys/class/net/{device}/carrier")
+    try:
+        return path.read_text(encoding="utf-8").strip() == "1"
+    except OSError:
+        return False
+
+
+def ensure_device_connection(device: str) -> tuple[bool, str, str]:
+    """
+    NM-Profil für Gerät sicherstellen.
+    Rückgabe: (ok, uuid_or_name, meldung).
+    """
+    device = (device or "").strip()
+    if not device:
+        return False, "", "Gerät fehlt."
+    detail = device_detail(device)
+    uuid = (detail.get("uuid") or detail.get("connection") or "").strip()
+    if uuid:
+        return True, uuid, detail.get("connection") or uuid
+
+    devices = {d["device"]: d for d in list_devices()}
+    info = devices.get(device) or {}
+    if info.get("is_wifi"):
+        return False, "", "Keine WLAN-Verbindung – zuerst mit einem Netz verbinden."
+
+    conn_name = f"websdr-{device}"
+    code, out, err = _run(
+        [
+            "nmcli",
+            "connection",
+            "add",
+            "type",
+            "ethernet",
+            "ifname",
+            device,
+            "con-name",
+            conn_name,
+            "connection.autoconnect",
+            "yes",
+        ],
+        sudo=True,
+        timeout=45,
+    )
+    if code != 0:
+        return False, "", err or out or f"Ethernet-Profil für {device} konnte nicht angelegt werden."
+    detail2 = device_detail(device)
+    uuid2 = (detail2.get("uuid") or detail2.get("connection") or conn_name).strip()
+    return True, uuid2, conn_name
+
+
 def apply_settings(
     *,
     device: str,
@@ -646,11 +715,14 @@ def apply_settings(
     """Backup, Apply, Pending + Rollback-Timer starten."""
     if not nm_available():
         return False, "NetworkManager ist nicht aktiv."
+    device = (device or "").strip()
+    ok_c, uuid, conn = ensure_device_connection(device)
+    if not ok_c or not uuid:
+        return False, conn or f"Keine NetworkManager-Verbindung für {device}."
     detail = device_detail(device)
-    conn = detail.get("connection") or ""
-    uuid = detail.get("uuid") or conn
-    if not uuid:
-        return False, f"Keine NetworkManager-Verbindung für {device}."
+    if not detail.get("connection"):
+        detail["connection"] = conn
+        detail["uuid"] = uuid
 
     method = (method or "").strip().lower()
     if method in ("dhcp", "auto"):
@@ -701,6 +773,9 @@ def apply_settings(
         ok, msg = _nm_mod(uuid, *args)
         if not ok:
             return False, msg
+        # Feste LAN-IP → Fallback-AP aus (auch ohne Link)
+        if not (detail.get("type") == "wifi" or "wireless" in (detail.get("type") or "")):
+            fallback_ap_down()
 
     # Pending vor up – falls up die Session killt
     RUN_DIR.mkdir(parents=True, exist_ok=True)
@@ -734,6 +809,12 @@ def apply_settings(
 
     ok, msg = _nm_up(uuid)
     if not ok:
+        if method == "manual" and not _device_has_carrier(device):
+            return (
+                True,
+                f"Feste IP gespeichert (ohne Link – gilt ab Kabel). "
+                f"Bitte in {ROLLBACK_SECONDS}s bestätigen, sonst Rollback.",
+            )
         # Soft-Fail: Config ist geändert, up kann verzögert sein
         return False, f"Einstellungen geschrieben, Aktivierung: {msg}. Bitte in {ROLLBACK_SECONDS}s bestätigen oder Rollback abwarten."
 
@@ -865,3 +946,260 @@ def set_hostname(name: str) -> tuple[bool, str]:
     if code != 0:
         return False, (err or out or "hostnamectl fehlgeschlagen").strip()
     return True, out or f"Hostname: {name.lower()}"
+
+
+def _uptime_s() -> float:
+    try:
+        return float(Path("/proc/uptime").read_text(encoding="utf-8").split()[0])
+    except (OSError, ValueError, IndexError):
+        return 9999.0
+
+
+def fallback_ap_cfg(raw: Optional[dict[str, Any]] = None) -> dict[str, Any]:
+    """Defaults + Config-Block network.fallback_ap."""
+    block: dict[str, Any] = {}
+    if isinstance(raw, dict):
+        net = raw.get("network") or {}
+        if isinstance(net, dict):
+            block = dict(net.get("fallback_ap") or {})
+    enabled = block.get("enabled")
+    if enabled is None:
+        enabled = True
+    ssid = str(block.get("ssid") or FALLBACK_AP_SSID).strip() or FALLBACK_AP_SSID
+    password = str(block.get("password") or FALLBACK_AP_PASSWORD)
+    if len(password) < 8:
+        password = FALLBACK_AP_PASSWORD
+    return {
+        "enabled": bool(enabled),
+        "ssid": ssid[:32],
+        "password": password[:63],
+    }
+
+
+def lan_has_runtime_ipv4() -> bool:
+    for d in list_devices():
+        if d.get("is_wifi"):
+            continue
+        if (d.get("type") or "") == "ethernet" and d.get("ipv4"):
+            return True
+    return False
+
+
+def lan_has_static_profile() -> bool:
+    """Ethernet-NM-Profil mit fester IPv4 (auch ohne Link/ohne aktive Device-Zuordnung)."""
+    code, out, _ = _run(
+        ["nmcli", "-t", "-f", "NAME,UUID,TYPE", "connection", "show"]
+    )
+    if code != 0:
+        return False
+    for line in out.splitlines():
+        parts = _split_nmcli_terse(line)
+        if len(parts) < 3:
+            continue
+        name, uuid, typ = parts[0], parts[1], parts[2]
+        if typ not in ("802-3-ethernet", "ethernet"):
+            continue
+        snap = connection_snapshot(uuid or name)
+        method = (snap.get("ipv4.method") or "").lower()
+        addrs = (snap.get("ipv4.addresses") or "").strip()
+        if method == "manual" and addrs and addrs != "--":
+            return True
+    return False
+
+
+def wifi_client_configured() -> bool:
+    """Gespeicherte Client-WLAN-Profile und/oder aktive Client-Verbindung."""
+    if wifi_saved_connections():
+        return True
+    st = wifi_status()
+    state = (st.get("state") or "").lower()
+    conn = (st.get("connection") or "").strip()
+    if conn and conn != FALLBACK_AP_CONN and "connected" in state:
+        if _wifi_conn_mode(conn) != "ap":
+            return True
+    return False
+
+
+def should_run_fallback_ap(raw: Optional[dict[str, Any]] = None) -> tuple[bool, str]:
+    """Ob der Fallback-AP jetzt laufen soll."""
+    cfg = fallback_ap_cfg(raw)
+    if not cfg["enabled"]:
+        return False, "deaktiviert"
+    if not nm_available():
+        return False, "NetworkManager inaktiv"
+    st = wifi_status()
+    if st["hw"] in ("missing", "unavailable") or not st.get("devices"):
+        return False, "kein WLAN"
+    if _uptime_s() < FALLBACK_AP_GRACE_S:
+        return False, "boot-grace"
+    if wifi_client_configured():
+        return False, "wlan-konfiguriert"
+    if lan_has_runtime_ipv4():
+        return False, "lan-ip"
+    if lan_has_static_profile():
+        return False, "lan-static"
+    return True, "ok"
+
+
+def fallback_ap_active() -> bool:
+    code, out, _ = _run(
+        ["nmcli", "-t", "-f", "NAME,TYPE,DEVICE", "connection", "show", "--active"]
+    )
+    if code != 0:
+        return False
+    for line in out.splitlines():
+        parts = _split_nmcli_terse(line)
+        if not parts:
+            continue
+        if parts[0] == FALLBACK_AP_CONN:
+            return True
+    return False
+
+
+def fallback_ap_status(raw: Optional[dict[str, Any]] = None) -> dict[str, Any]:
+    cfg = fallback_ap_cfg(raw)
+    want, reason = should_run_fallback_ap(raw)
+    st = wifi_status()
+    active = fallback_ap_active()
+    return {
+        "enabled": cfg["enabled"],
+        "ssid": cfg["ssid"],
+        "password_set": bool(cfg["password"]),
+        "address": FALLBACK_AP_ADDRESS.split("/")[0],
+        "cidr": FALLBACK_AP_ADDRESS,
+        "dhcp": True,
+        "active": active,
+        "should_run": want,
+        "reason": reason,
+        "wifi_available": bool(st.get("available")),
+        "wifi_hw": st.get("hw") or "",
+        "grace_s": FALLBACK_AP_GRACE_S,
+        "url": f"http://{FALLBACK_AP_ADDRESS.split('/')[0]}:8088/",
+    }
+
+
+def _fallback_ap_exists() -> bool:
+    code, _out, _ = _run(["nmcli", "-g", "connection.id", "connection", "show", FALLBACK_AP_CONN])
+    return code == 0
+
+
+def ensure_fallback_ap_profile(
+    ssid: str = FALLBACK_AP_SSID,
+    password: str = FALLBACK_AP_PASSWORD,
+) -> tuple[bool, str]:
+    """NM-Profil anlegen/aktualisieren (autoconnect no, shared DHCP)."""
+    if not nm_available():
+        return False, "NetworkManager nicht aktiv."
+    ssid = (ssid or FALLBACK_AP_SSID).strip()[:32] or FALLBACK_AP_SSID
+    password = (password or FALLBACK_AP_PASSWORD).strip()
+    if len(password) < 8:
+        return False, "AP-Passwort mindestens 8 Zeichen."
+    st = wifi_status()
+    ifname = (st.get("device") or "").strip()
+    if not ifname:
+        devs = wifi_devices()
+        ifname = (devs[0].get("device") if devs else "") or ""
+    if not ifname:
+        # Profil ohne Interface-Bindung möglich; up braucht später ein Gerät
+        ifname = "*"
+
+    if not _fallback_ap_exists():
+        add_cmd = [
+            "nmcli",
+            "connection",
+            "add",
+            "type",
+            "wifi",
+            "con-name",
+            FALLBACK_AP_CONN,
+            "autoconnect",
+            "no",
+            "ssid",
+            ssid,
+        ]
+        if ifname and ifname != "*":
+            add_cmd += ["ifname", ifname]
+        else:
+            add_cmd += ["ifname", "*"]
+        code, out, err = _run(add_cmd, sudo=True, timeout=45)
+        if code != 0:
+            return False, err or out or "AP-Profil anlegen fehlgeschlagen"
+
+    mod = [
+        "connection.autoconnect",
+        "no",
+        "connection.id",
+        FALLBACK_AP_CONN,
+        "802-11-wireless.mode",
+        "ap",
+        "802-11-wireless.ssid",
+        ssid,
+        "ipv4.method",
+        "shared",
+        "ipv4.addresses",
+        FALLBACK_AP_ADDRESS,
+        "ipv6.method",
+        "ignore",
+        "wifi-sec.key-mgmt",
+        "wpa-psk",
+        "wifi-sec.psk",
+        password,
+    ]
+    if ifname and ifname != "*":
+        mod = ["connection.interface-name", ifname, *mod]
+    ok, msg = _nm_mod(FALLBACK_AP_CONN, *mod)
+    if not ok:
+        return False, msg
+    return True, f"AP-Profil {FALLBACK_AP_CONN} bereit ({ssid})."
+
+
+def fallback_ap_down() -> tuple[bool, str]:
+    if not _fallback_ap_exists():
+        return True, "AP-Profil nicht vorhanden."
+    if not fallback_ap_active():
+        return True, "AP bereits aus."
+    code, out, err = _run(
+        ["nmcli", "connection", "down", FALLBACK_AP_CONN], sudo=True, timeout=45
+    )
+    if code != 0:
+        return False, err or out or "AP down fehlgeschlagen"
+    return True, "Fallback-AP aus."
+
+
+def fallback_ap_up(
+    ssid: str = FALLBACK_AP_SSID,
+    password: str = FALLBACK_AP_PASSWORD,
+) -> tuple[bool, str]:
+    ok, msg = ensure_fallback_ap_profile(ssid, password)
+    if not ok:
+        return False, msg
+    st = wifi_status()
+    if st["radio"] == "disabled":
+        wifi_radio_on()
+    # Client-Verbindungen am WLAN-Interface trennen, sonst kein AP
+    ifname = (st.get("device") or "").strip()
+    if ifname and st.get("connection") and st["connection"] != FALLBACK_AP_CONN:
+        _run(["nmcli", "device", "disconnect", ifname], sudo=True, timeout=30)
+    code, out, err = _run(
+        ["nmcli", "connection", "up", FALLBACK_AP_CONN], sudo=True, timeout=60
+    )
+    if code != 0:
+        return False, err or out or "AP up fehlgeschlagen"
+    return True, f"Fallback-AP aktiv ({ssid} · {FALLBACK_AP_ADDRESS.split('/')[0]})."
+
+
+def sync_fallback_ap_from_config(raw: Optional[dict[str, Any]] = None) -> tuple[bool, str]:
+    """Profil an Config anpassen und je nach Kriterien up/down."""
+    cfg = fallback_ap_cfg(raw)
+    ok, msg = ensure_fallback_ap_profile(cfg["ssid"], cfg["password"])
+    if not ok:
+        return False, msg
+    want, reason = should_run_fallback_ap(raw)
+    if want:
+        if fallback_ap_active():
+            return True, f"AP läuft ({reason})"
+        return fallback_ap_up(cfg["ssid"], cfg["password"])
+    if fallback_ap_active():
+        ok_d, msg_d = fallback_ap_down()
+        return ok_d, f"{msg_d} ({reason})"
+    return True, f"AP aus ({reason})"

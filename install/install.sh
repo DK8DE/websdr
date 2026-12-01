@@ -86,6 +86,41 @@ install -m 644 "$ROOT/requirements.txt" "$WEBSDR_HOME/requirements.txt"
 if [[ ! -f "$WEBSDR_HOME/config.json" && -f "$ROOT/config.example.json" ]]; then
   install -m 644 "$ROOT/config.example.json" "$WEBSDR_HOME/config.json"
 fi
+# network.fallback_ap Defaults nur ergänzen (bestehende Werte nicht überschreiben)
+if [[ -f "$WEBSDR_HOME/config.json" ]]; then
+  python3 - "$WEBSDR_HOME/config.json" <<'PY' || true
+import json, sys
+from pathlib import Path
+p = Path(sys.argv[1])
+try:
+    raw = json.loads(p.read_text(encoding="utf-8"))
+except Exception:
+    raise SystemExit(0)
+if not isinstance(raw, dict):
+    raise SystemExit(0)
+net = raw.setdefault("network", {})
+if not isinstance(net, dict):
+    raw["network"] = {}
+    net = raw["network"]
+ap = net.setdefault("fallback_ap", {})
+if not isinstance(ap, dict):
+    net["fallback_ap"] = {}
+    ap = net["fallback_ap"]
+changed = False
+if "enabled" not in ap:
+    ap["enabled"] = True
+    changed = True
+if not str(ap.get("ssid") or "").strip():
+    ap["ssid"] = "WebSDR"
+    changed = True
+if not str(ap.get("password") or "").strip():
+    ap["password"] = "hamradio"
+    changed = True
+if changed:
+    p.write_text(json.dumps(raw, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    print("Config: network.fallback_ap Defaults ergänzt (WebSDR / hamradio).")
+PY
+fi
 if [[ ! -f "$WEBSDR_HOME/ftp.json" && -f "$ROOT/ftp.example.json" ]]; then
   install -m 600 "$ROOT/ftp.example.json" "$WEBSDR_HOME/ftp.json"
 fi
@@ -163,7 +198,8 @@ subst() {
 
 for unit in websdr-multi-rx.service websdr-upload.service websdr-web.service \
             websdr-display.service \
-            websdr-net-rollback.service websdr-net-rollback.timer; do
+            websdr-net-rollback.service websdr-net-rollback.timer \
+            websdr-fallback-ap.service websdr-fallback-ap.timer; do
   src="$ROOT/packaging/systemd/$unit"
   [[ -f "$src" ]] || src="$ROOT/pi/$unit"
   [[ -f "$src" ]] || continue
@@ -194,6 +230,26 @@ sys.exit(0 if ((c.get('local_audio') or {}).get('enabled') or (c.get('touchdispl
 else
   systemctl disable --now websdr-display.service 2>/dev/null || true
 fi
+# Fallback-AP: NM-Profil (SSID WebSDR / Passwort hamradio) + Watchdog-Timer
+echo "Fallback-AP Profil + Timer …"
+sudo -u "$REAL_USER" "$WEBSDR_HOME/venv/bin/python" - "$WEBSDR_HOME" <<'PY' || true
+import json, sys
+from pathlib import Path
+home = Path(sys.argv[1])
+sys.path.insert(0, str(home / "bin"))
+from network_nm import ensure_fallback_ap_profile, fallback_ap_cfg
+raw = {}
+cfg_path = home / "config.json"
+try:
+    raw = json.loads(cfg_path.read_text(encoding="utf-8"))
+except Exception:
+    pass
+ap = fallback_ap_cfg(raw if isinstance(raw, dict) else {})
+ok, msg = ensure_fallback_ap_profile(ap["ssid"], ap["password"])
+print(msg if ok else f"Fallback-AP Profil: {msg}")
+PY
+systemctl enable websdr-fallback-ap.timer 2>/dev/null || true
+systemctl restart websdr-fallback-ap.timer || systemctl start websdr-fallback-ap.timer || true
 systemctl restart websdr-web.service || systemctl start websdr-web.service
 systemctl restart websdr-upload.service || systemctl start websdr-upload.service
 systemctl restart websdr-multi-rx.service || systemctl start websdr-multi-rx.service || true

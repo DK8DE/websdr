@@ -613,6 +613,9 @@ Zusätzlich steht in der Tabelle die Zeile **Datenbank (SQLite)**. Sie ist kein 
 | WLAN suchen / verbinden | SSID + Passwort |
 | Gespeicherte Netze | Autoconnect, vergessen |
 | Netz-Bestätigung | Nach riskanten Änderungen innerhalb ~120 s bestätigen, sonst Rollback |
+| Fallback-Access-Point | Hotspot ohne LAN/WLAN-Uplink; DHCP; Standard SSID `WebSDR`, Passwort `hamradio`; UI unter `http://192.168.4.1:8088/` |
+
+Der Fallback-AP startet nur, wenn er aktiviert ist und weder Client-WLAN konfiguriert noch LAN mit laufender oder fester IP vorliegt. Bei Installation werden Defaults und das NetworkManager-Profil mit eingerichtet.
 
 ---
 

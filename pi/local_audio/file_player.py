@@ -47,9 +47,38 @@ class FilePlayer:
         self._auto_release = True
         # Callback bei natürlichem Ende: True = nächste Datei gestartet (kein Live-Resume)
         self._on_ended: Optional[Callable[[dict[str, Any]], bool]] = None
+        # PCM-Ringpuffer für Display-Analyse (16 kHz mono s16le)
+        self._anal_lock = threading.Lock()
+        self._anal_buf = bytearray()
+        self._anal_max = SAMPLE_RATE * 2 // 4  # ~0.25 s
 
     def attach_live(self, live_sink: Any) -> None:
         self._live = live_sink
+
+    def peek_pcm(self, nbytes: int = 3072) -> bytes:
+        """Letzte PCM-Bytes der laufenden Wiedergabe (für Audio-Analyse)."""
+        n = max(0, int(nbytes))
+        if n <= 0:
+            return b""
+        with self._anal_lock:
+            if not self._anal_buf:
+                return b""
+            if len(self._anal_buf) <= n:
+                return bytes(self._anal_buf)
+            return bytes(self._anal_buf[-n:])
+
+    def _clear_anal_buf(self) -> None:
+        with self._anal_lock:
+            self._anal_buf.clear()
+
+    def _push_anal(self, chunk: bytes) -> None:
+        if not chunk:
+            return
+        with self._anal_lock:
+            self._anal_buf.extend(chunk)
+            overflow = len(self._anal_buf) - self._anal_max
+            if overflow > 0:
+                del self._anal_buf[:overflow]
 
     def set_on_ended(self, cb: Optional[Callable[[dict[str, Any]], bool]]) -> None:
         self._on_ended = cb
@@ -108,6 +137,7 @@ class FilePlayer:
             self._auto_release = True
             self._error = ""
             self._stop.clear()
+        self._clear_anal_buf()
         self._thread = threading.Thread(target=self._run, name="file-player", daemon=True)
         self._thread.start()
         return True
@@ -131,10 +161,16 @@ class FilePlayer:
         with self._lock:
             self._position_s = pos
             self._paused = True
-        self._kill_proc()
-        with self._lock:
             self._playing = True  # active but paused
             self._t0 = 0.0
+        # _stop setzen, damit _run kein Auto-Next auslöst
+        self._stop.set()
+        self._kill_proc()
+        t = self._thread
+        if t and t.is_alive() and t is not threading.current_thread():
+            t.join(timeout=1.5)
+        self._thread = None
+        self._clear_anal_buf()
 
     def resume(self) -> bool:
         st = self.status()
@@ -148,20 +184,21 @@ class FilePlayer:
         )
 
     def stop(self, *, release_live: bool = True) -> None:
+        # _playing sofort aus → _run-finally startet kein Auto-Next
         with self._lock:
             self._auto_release = bool(release_live)
+            self._playing = False
+            self._paused = False
+            self._t0 = 0.0
         self._stop.set()
         self._kill_proc()
+        self._clear_anal_buf()
         t = self._thread
         if t and t.is_alive() and t is not threading.current_thread():
             t.join(timeout=1.5)
         self._thread = None
         with self._lock:
-            self._playing = False
-            self._paused = False
-            self._t0 = 0.0
-            path_clear = release_live
-            if path_clear:
+            if release_live:
                 self._path = ""
                 self._relay_id = ""
         if release_live and self._live is not None:
@@ -219,6 +256,7 @@ class FilePlayer:
                     pass
             return
         plug = resolved.stable_id
+        natural_end = False
         # Lautstärke als ffmpeg volume filter
         gain = 0.0 if muted or volume <= 0 else (volume / 100.0) ** 1.5
         vol_f = f"volume={gain:.4f}"
@@ -265,21 +303,57 @@ class FilePlayer:
             )
             ap = subprocess.Popen(
                 aplay_cmd,
-                stdin=ff.stdout,
+                stdin=subprocess.PIPE,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
             )
-            if ff.stdout:
-                ff.stdout.close()
             self._proc = ap
             with self._lock:
                 self._t0 = time.time()
-            while not self._stop.is_set():
-                rc = ap.poll()
-                if rc is not None:
+
+            def _tee() -> None:
+                out = ff.stdout
+                inp = ap.stdin
+                if out is None or inp is None:
+                    return
+                try:
+                    while not self._stop.is_set():
+                        chunk = out.read(4096)
+                        if not chunk:
+                            break
+                        self._push_anal(chunk)
+                        try:
+                            inp.write(chunk)
+                        except BrokenPipeError:
+                            break
+                finally:
+                    try:
+                        inp.close()
+                    except Exception:
+                        pass
+                    try:
+                        out.close()
+                    except Exception:
+                        pass
+
+            tee = threading.Thread(target=_tee, name="file-player-tee", daemon=True)
+            tee.start()
+            # Nur natürliches Dateiende → Auto-Next; Stop/Pause setzen _stop
+            natural_end = False
+            while True:
+                if self._stop.is_set():
+                    natural_end = False
+                    break
+                if ap.poll() is not None:
+                    natural_end = True
                     break
                 time.sleep(0.05)
+            self._stop.set()
             self._kill_proc()
+            try:
+                tee.join(timeout=0.5)
+            except Exception:
+                pass
             try:
                 ff.terminate()
                 ff.wait(timeout=0.5)
@@ -288,12 +362,15 @@ class FilePlayer:
                     ff.kill()
                 except Exception:
                     pass
+            self._clear_anal_buf()
         except FileNotFoundError as e:
+            natural_end = False
             with self._lock:
                 self._error = "ffmpeg/aplay fehlt"
                 self._playing = False
             log.error("FilePlayer: Binary fehlt: %s", e)
         except Exception as e:
+            natural_end = False
             with self._lock:
                 self._error = str(e)
                 self._playing = False
@@ -302,7 +379,7 @@ class FilePlayer:
             release = False
             ended_info: Optional[dict[str, Any]] = None
             with self._lock:
-                if self._playing and not self._paused:
+                if natural_end and self._playing and not self._paused:
                     ended_info = {
                         "path": self._path,
                         "relay_id": self._relay_id,
@@ -315,6 +392,9 @@ class FilePlayer:
                     self._path = ""
                     self._relay_id = ""
                     release = bool(self._auto_release)
+                elif not natural_end:
+                    # Stop/Pause: Zustand kommt von außen; kein Auto-Next
+                    pass
             continued = False
             if release and ended_info is not None and self._on_ended is not None:
                 try:
