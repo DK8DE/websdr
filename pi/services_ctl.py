@@ -161,6 +161,14 @@ def _status_from_props(key: str, unit: str, props: dict[str, str]) -> dict[str, 
         except (OSError, ValueError):
             runtime_s = None
 
+    enabled_bool = enabled in ("enabled", "enabled-runtime", "static")
+    # Alte Journal-Fehler nicht anzeigen, wenn der Dienst absichtlich aus ist
+    # (z. B. Display/Audio deaktiviert → inactive/disabled, aber alte EXEC-Meldung im Log).
+    show_err = False
+    if active == "failed":
+        show_err = True
+    elif active != "active" and enabled_bool:
+        show_err = True
     return {
         "key": key,
         "unit": unit,
@@ -169,14 +177,14 @@ def _status_from_props(key: str, unit: str, props: dict[str, str]) -> dict[str, 
         "active": active,
         "sub": props.get("SubState", ""),
         "enabled": enabled,
-        "enabled_bool": enabled in ("enabled", "enabled-runtime", "static"),
+        "enabled_bool": enabled_bool,
         "result": props.get("Result", ""),
         "restarts": int(props.get("NRestarts") or 0),
         "pid": int(props.get("MainPID") or 0),
         "active_since": entered if entered != "n/a" else "",
         "runtime_s": runtime_s,
         "runtime_human": _fmt_runtime(runtime_s),
-        "last_error": _last_journal_error(unit) if active != "active" else "",
+        "last_error": _last_journal_error(unit) if show_err else "",
     }
 
 
@@ -224,8 +232,8 @@ def control(key: str, action: str) -> tuple[bool, str]:
     # Config-Web muss laufen bleiben (kein Stop / Autostart-Umschalten)
     if key == "web" and action in ("stop", "disable", "enable"):
         return False, "Config-Web kann nicht gestoppt oder im Autostart geändert werden."
-    # Start-Limit nach wiederholtem Fehler zurücksetzen
-    if action in ("start", "restart"):
+    # Start-Limit / alte Fail-Anzeige zurücksetzen
+    if action in ("start", "restart", "stop", "disable"):
         _run(["systemctl", "reset-failed", unit], sudo=True, timeout=30)
     code, _out, err = _run(["systemctl", action, unit], sudo=True, timeout=90)
     _STATUS_CACHE.clear()

@@ -167,9 +167,11 @@ c=json.load(open(sys.argv[1]))
 sys.exit(0 if ((c.get('local_audio') or {}).get('enabled') or (c.get('touchdisplay') or {}).get('enabled')) else 1)
 " "$APP_HOME/config.json" 2>/dev/null; then
   systemctl enable "${PREFIX}-display.service" 2>/dev/null || true
+  systemctl reset-failed "${PREFIX}-display.service" 2>/dev/null || true
   systemctl restart "${PREFIX}-display.service" || true
 else
   systemctl disable --now "${PREFIX}-display.service" 2>/dev/null || true
+  systemctl reset-failed "${PREFIX}-display.service" 2>/dev/null || true
 fi
 nohup bash -c "sleep 8; systemctl restart '${PREFIX}-web.service' || true" >/dev/null 2>&1 &
 

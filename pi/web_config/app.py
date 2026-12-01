@@ -2805,6 +2805,16 @@ def _sync_display_service(wanted: bool) -> tuple[bool, str]:
         return service_control("display", "restart")
     ok, msg = service_control("display", "stop")
     service_control("display", "disable")
+    # Alte EXEC-/Fail-Meldungen von der Dienste-Seite nehmen
+    try:
+        from services_ctl import unit_name as _unit_name
+        from services_ctl import _run as _svc_run
+
+        u = _unit_name("display")
+        if u:
+            _svc_run(["systemctl", "reset-failed", u], sudo=True, timeout=30)
+    except Exception:
+        pass
     return ok, msg
 
 
