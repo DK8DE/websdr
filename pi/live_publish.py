@@ -113,47 +113,57 @@ def expand_live_relay_ids(player: dict[str, Any], cfg: Any = None) -> list[str]:
     """
     Öffentliche Live-Kanäle inkl. Eingaben: ist die Ausgabe freigegeben und
     input_enabled, gehört auch ``<id>-in`` dazu.
+
+    Reihenfolge = Relaisverwaltung (Config), nicht A–Z / Speicherreihenfolge.
     """
-    base = [str(x) for x in (player.get("live_public_relays") or [])]
+    allowed = {str(x) for x in (player.get("live_public_relays") or [])}
     out: list[str] = []
     seen: set[str] = set()
-    relays_by_id: dict[str, Any] = {}
-    if cfg is not None:
-        for r in getattr(cfg, "relays", None) or []:
-            relays_by_id[str(r.id)] = r
-    for rid in base:
+    relays_list = list(getattr(cfg, "relays", None) or []) if cfg is not None else []
+    if relays_list:
+        for r in relays_list:
+            rid = str(r.id)
+            if rid not in allowed or rid in seen:
+                continue
+            seen.add(rid)
+            out.append(rid)
+            if getattr(r, "input_enabled", False) and getattr(r, "enabled", True):
+                iid = f"{rid}-in"
+                if iid not in seen:
+                    seen.add(iid)
+                    out.append(iid)
+        return out
+    # Fallback ohne Config: gespeicherte Liste
+    for rid in (str(x) for x in (player.get("live_public_relays") or [])):
         if rid in seen:
             continue
         seen.add(rid)
         out.append(rid)
-        r = relays_by_id.get(rid)
-        if r is not None and getattr(r, "input_enabled", False) and getattr(r, "enabled", True):
-            iid = f"{rid}-in"
-            if iid not in seen:
-                seen.add(iid)
-                out.append(iid)
     return out
 
 
 def live_embed_channel_options(player: dict[str, Any], cfg: Any = None) -> list[dict[str, Any]]:
-    """UI-Zeilen für Embed-Kanalwahl (Ausgabe und Eingabe getrennt)."""
-    base = [str(x) for x in (player.get("live_public_relays") or [])]
-    relays_by_id: dict[str, Any] = {}
-    if cfg is not None:
-        for r in getattr(cfg, "relays", None) or []:
-            relays_by_id[str(r.id)] = r
+    """UI-Zeilen für Embed-Kanalwahl (Ausgabe und Eingabe getrennt, Config-Reihenfolge)."""
+    allowed = {str(x) for x in (player.get("live_public_relays") or [])}
     rows: list[dict[str, Any]] = []
-    for rid in base:
-        r = relays_by_id.get(rid)
-        name = str(getattr(r, "name", None) or rid)
-        rows.append({"id": rid, "name": name, "kind": "out", "parent": rid})
-        if r is not None and getattr(r, "input_enabled", False) and getattr(r, "enabled", True):
-            rows.append({
-                "id": f"{rid}-in",
-                "name": name,
-                "kind": "in",
-                "parent": rid,
-            })
+    relays_list = list(getattr(cfg, "relays", None) or []) if cfg is not None else []
+    if relays_list:
+        for r in relays_list:
+            rid = str(r.id)
+            if rid not in allowed:
+                continue
+            name = str(getattr(r, "name", None) or rid)
+            rows.append({"id": rid, "name": name, "kind": "out", "parent": rid})
+            if getattr(r, "input_enabled", False) and getattr(r, "enabled", True):
+                rows.append({
+                    "id": f"{rid}-in",
+                    "name": name,
+                    "kind": "in",
+                    "parent": rid,
+                })
+        return rows
+    for rid in (str(x) for x in (player.get("live_public_relays") or [])):
+        rows.append({"id": rid, "name": rid, "kind": "out", "parent": rid})
     return rows
 
 

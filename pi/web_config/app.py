@@ -580,10 +580,8 @@ def dashboard():
     # Light-SSR: Seite sofort; Queue/heavy nachladen per /api/dashboard?heavy=1
     status = build_dashboard(cfg, heavy=False)
     relays = [_relay_view(e, cfg.defaults) for e in cfg.raw.get("relays", [])]
-    live_channels = [
-        {"id": c.id, "name": c.name, "frequency_hz": c.frequency_hz, "kind": c.kind}
-        for c in cfg.channels
-    ]
+    # Live-Mithören: gleiche Reihenfolge wie Relaisverwaltung (Ausgabe, Eingabe darunter)
+    live_channels = _live_listen_channels(cfg)
     return render_template(
         "dashboard.html",
         status=status,
@@ -1051,6 +1049,49 @@ def relays():
     )
 
 
+def _live_listen_channels(cfg) -> list[dict]:
+    """Dashboard Live-Mithören: Config-Reihenfolge (Ausgabe, dann Eingabe)."""
+    return [
+        {"id": c.id, "name": c.name, "frequency_hz": c.frequency_hz, "kind": c.kind}
+        for c in (getattr(cfg, "channels", None) or [])
+    ]
+
+
+def _order_ids_like_relays(raw: dict, ids: list) -> list[str]:
+    """IDs in Relaisverwaltungs-Reihenfolge (…-in direkt unter Parent)."""
+    rank = {
+        str(e.get("id")): i
+        for i, e in enumerate(raw.get("relays") or [])
+        if isinstance(e, dict) and e.get("id")
+    }
+
+    def key(x: object) -> tuple:
+        sid = str(x)
+        parent = sid[:-3] if sid.endswith("-in") else sid
+        return (rank.get(parent, 10_000), 1 if sid.endswith("-in") else 0, sid)
+
+    out: list[str] = []
+    seen: set[str] = set()
+    for x in sorted((str(i) for i in ids), key=key):
+        if x and x not in seen:
+            seen.add(x)
+            out.append(x)
+    return out
+
+
+def _sync_player_lists_to_relay_order(raw: dict) -> None:
+    """live_public_relays / live_embed_relays an Relais-Sortierung anpassen."""
+    pl = raw.get("player")
+    if not isinstance(pl, dict):
+        return
+    pub = pl.get("live_public_relays")
+    if isinstance(pub, list) and pub:
+        pl["live_public_relays"] = _order_ids_like_relays(raw, pub)
+    emb = pl.get("live_embed_relays")
+    if isinstance(emb, list) and emb:
+        pl["live_embed_relays"] = _order_ids_like_relays(raw, emb)
+
+
 def _relay_order_moves(old_ids: list[str], new_ids: list[str]) -> list[dict]:
     """Verschiebungen für die Queue-Anzeige (id von Platz x nach y)."""
     old_pos = {rid: i for i, rid in enumerate(old_ids)}
@@ -1147,6 +1188,7 @@ def relays_reorder():
             "queue": [],
         })
     raw["relays"] = new_list
+    _sync_player_lists_to_relay_order(raw)
     cfg.raw = raw
     save_config(cfg, CONFIG_PATH)
 
@@ -2388,9 +2430,14 @@ def _apply_player_form(raw: dict, cfg, note, log) -> dict:
         bool(prev_pl.get("access_password_enabled")),
     )
     pl["live_public_enabled"] = "player_live_enabled" in request.form
-    pl["live_public_relays"] = [
-        x for x in request.form.getlist("player_live_relay") if re.fullmatch(r"[A-Za-z0-9_-]{1,64}", x or "")
-    ]
+    pl["live_public_relays"] = _order_ids_like_relays(
+        raw,
+        [
+            x
+            for x in request.form.getlist("player_live_relay")
+            if re.fullmatch(r"[A-Za-z0-9_-]{1,64}", x or "")
+        ],
+    )
     pl["live_spectrum_enabled"] = "player_live_spectrum" in request.form
     try:
         pl["live_av_delay_s"] = min(30, max(0, int(request.form.get("player_live_av_delay") or 4)))
@@ -2400,11 +2447,14 @@ def _apply_player_form(raw: dict, cfg, note, log) -> dict:
     from live_publish import expand_live_relay_ids
 
     allow_embed = set(expand_live_relay_ids(pl, cfg))
-    pl["live_embed_relays"] = [
-        x
-        for x in request.form.getlist("player_live_embed_relay")
-        if re.fullmatch(r"[A-Za-z0-9_-]{1,64}", x or "") and x in allow_embed
-    ]
+    pl["live_embed_relays"] = _order_ids_like_relays(
+        raw,
+        [
+            x
+            for x in request.form.getlist("player_live_embed_relay")
+            if re.fullmatch(r"[A-Za-z0-9_-]{1,64}", x or "") and x in allow_embed
+        ],
+    )
     sec = re.sub(r"[^A-Fa-f0-9]", "", str(prev_pl.get("live_secret") or pl.get("live_secret") or ""))
     if "player_live_newsecret" in request.form or (pl["live_public_enabled"] and not sec):
         from live_publish import new_secret
