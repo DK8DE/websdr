@@ -20,9 +20,18 @@ LIVE_BASE = "http://127.0.0.1:8090"
 class StreamReader:
     """Ein Live-Kanal: liest PCM16 aus /live/<id>.wav?force=0."""
 
-    def __init__(self, relay_id: str, *, sample_rate: int = 16000) -> None:
+    def __init__(
+        self,
+        relay_id: str,
+        *,
+        sample_rate: int = 16000,
+        force: bool = False,
+        max_buffer_s: float = 0.5,
+    ) -> None:
         self.relay_id = str(relay_id)
         self.sample_rate = int(sample_rate)
+        self.force = bool(force)
+        self.max_buffer_s = max(0.12, float(max_buffer_s))
         self._stop = threading.Event()
         self._thread: Optional[threading.Thread] = None
         self._lock = threading.Lock()
@@ -68,12 +77,23 @@ class StreamReader:
             del self._buf[:nbytes]
             return out
 
+    def peek_latest(self, nbytes: int) -> bytes:
+        """Letzte N Bytes ohne Verbrauch (für Analyse)."""
+        n = max(0, int(nbytes))
+        with self._lock:
+            if n <= 0 or not self._buf:
+                return b""
+            if len(self._buf) <= n:
+                return bytes(self._buf)
+            return bytes(self._buf[-n:])
+
     def available(self) -> int:
         with self._lock:
             return len(self._buf)
 
     def _run(self) -> None:
-        url = f"{LIVE_BASE}/live/{self.relay_id}.wav?force=0"
+        force_q = "1" if self.force else "0"
+        url = f"{LIVE_BASE}/live/{self.relay_id}.wav?force={force_q}"
         while not self._stop.is_set():
             try:
                 req = urllib.request.Request(url, headers={"Connection": "close", "User-Agent": "websdr-local-audio/1"})
@@ -111,11 +131,12 @@ class StreamReader:
                             carry = b""
                         with self._lock:
                             self._buf.extend(chunk)
-                            # Überlaufschutz: Latenz auf ~0,5 s begrenzen (Clock-Drift Karte/Quelle),
+                            # Überlaufschutz (Wiedergabe ~0,5 s, Analyse kürzer),
                             # immer auf gerader Byte-Grenze kürzen
-                            max_b = int(self.sample_rate * 2 * 0.5)
+                            max_b = int(self.sample_rate * 2 * self.max_buffer_s)
                             if len(self._buf) > max_b:
-                                drop = (len(self._buf) - int(max_b * 0.6)) & ~1
+                                keep = int(max_b * 0.6)
+                                drop = (len(self._buf) - keep) & ~1
                                 del self._buf[:drop]
                                 self.dropped += 1
             except Exception as e:
@@ -134,5 +155,17 @@ def fetch_live_status() -> dict:
             import json
 
             return json.loads(resp.read().decode("utf-8", errors="replace"))
+    except Exception:
+        return {}
+
+
+def fetch_live_spectrum() -> dict:
+    """HF-Spektrum vom LiveHub (hält wants_spectrum warm)."""
+    try:
+        with urllib.request.urlopen(f"{LIVE_BASE}/spectrum", timeout=2) as resp:
+            import json
+
+            data = json.loads(resp.read().decode("utf-8", errors="replace"))
+            return data if isinstance(data, dict) else {}
     except Exception:
         return {}

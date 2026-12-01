@@ -1508,6 +1508,7 @@ def account():
             cfg.raw = raw
             save_config(cfg, CONFIG_PATH)
             g.locale = lang
+            _notify_display_reload()
             resp = redirect(url_for("account"))
             resp.set_cookie(
                 I18N_COOKIE,

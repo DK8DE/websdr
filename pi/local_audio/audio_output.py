@@ -58,22 +58,53 @@ class AlsaOutputSink:
         self._last_device_ok = False
         self._on_runtime_change = on_runtime_change
         self._persist_suppress = False
+        self._file_hold = False  # True: Dateiwiedergabe hat ALSA – kein Live
 
     def status(self) -> dict:
         with self._lock:
             return {
-                "playing": self._playing,
+                "playing": self._playing and not self._file_hold,
                 "muted": self._muted,
                 "volume": self._volume,
                 "device": self._device,
-                "relay_id": self._relay_id,
+                "relay_id": "" if self._file_hold else self._relay_id,
                 "monitored_relays": list(self._monitored),
-                "monitoring": bool(self._monitored),
+                "monitoring": bool(self._monitored) and not self._file_hold,
                 "error": self._error,
                 "device_ok": self._last_device_ok,
                 "latency_ms": self._latency_ms,
                 "stream_connected": bool(self._stream and self._stream.connected),
+                "file_hold": self._file_hold,
             }
+
+    def suspend_for_file(self) -> None:
+        """Live-Ausgabe freigeben (ALSA), Beobachtungsliste behalten."""
+        stop_stream = None
+        with self._lock:
+            self._file_hold = True
+            stop_stream = self._stream
+            self._stream = None
+            self._relay_id = ""
+        if stop_stream is not None:
+            try:
+                stop_stream.stop()
+            except Exception:
+                pass
+        # Worker schließt aplay bei file_hold
+        for _ in range(30):
+            with self._lock:
+                if self._aplay is None:
+                    break
+            time.sleep(0.02)
+
+    def resume_after_file(self) -> None:
+        with self._lock:
+            self._file_hold = False
+            self._playing = bool(self._monitored)
+        if self._monitored:
+            self._ensure_worker()
+            self._ensure_monitor()
+        self._notify_runtime()
 
     def _notify_runtime(self) -> None:
         if self._persist_suppress or not self._on_runtime_change:
@@ -118,6 +149,8 @@ class AlsaOutputSink:
         if not relay_id:
             return
         with self._lock:
+            if self._file_hold:
+                return
             self._monitored = [relay_id]
             self._playing = True
         self._ensure_worker()
@@ -158,6 +191,9 @@ class AlsaOutputSink:
             return self.status().get("monitored_relays", [])
         stop_stream = None
         with self._lock:
+            if self._file_hold and relay_id not in self._monitored:
+                # Während Dateiwiedergabe kein neues Live-Mithören starten
+                return list(self._monitored)
             if relay_id in self._monitored:
                 self._monitored.remove(relay_id)
                 if self._relay_id == relay_id:
@@ -166,7 +202,7 @@ class AlsaOutputSink:
                     self._relay_id = ""
             else:
                 self._monitored.append(relay_id)
-            self._playing = bool(self._monitored)
+            self._playing = bool(self._monitored) and not self._file_hold
             monitored = list(self._monitored)
         if stop_stream is not None:
             stop_stream.stop()
@@ -278,6 +314,12 @@ class AlsaOutputSink:
                 monitored = list(self._monitored)
                 active = self._relay_id
                 stream_ok = bool(self._stream and self._stream.connected)
+                file_hold = self._file_hold
+            if file_hold:
+                if active:
+                    self._set_active_relay("")
+                time.sleep(0.1)
+                continue
             if not monitored:
                 previous_open.clear()
                 hub_down = False
@@ -460,7 +502,9 @@ class AlsaOutputSink:
                 muted = self._muted
                 stream = self._stream
 
-            if not playing and not testing:
+            with self._lock:
+                file_hold = self._file_hold
+            if file_hold or (not playing and not testing):
                 self._close_aplay()
                 time.sleep(0.05)
                 continue

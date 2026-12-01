@@ -29,7 +29,8 @@ if str(_BIN) not in sys.path:
 from config_loader import load_config  # noqa: E402
 from local_audio.audio_devices import list_output_devices, resolve_device  # noqa: E402
 from local_audio.audio_output import AlsaOutputSink  # noqa: E402
-from local_audio.live_stream import fetch_live_status  # noqa: E402
+from local_audio.file_player import FilePlayer  # noqa: E402
+from local_audio.live_stream import fetch_live_spectrum, fetch_live_status  # noqa: E402
 from touchdisplay.display_app import DisplayApp  # noqa: E402
 from touchdisplay.display_config import (  # noqa: E402
     get_local_audio_cfg,
@@ -49,6 +50,7 @@ class LocalPanel:
         self.config_path = Path(config_path) if config_path else None
         self.cfg_raw: dict[str, Any] = {}
         self.audio = AlsaOutputSink(on_runtime_change=self._on_audio_runtime_change)
+        self.file_player = FilePlayer(self.audio)
         self.display: Optional[DisplayApp] = None
         self._httpd: Optional[ThreadingHTTPServer] = None
         self._stop = threading.Event()
@@ -87,11 +89,26 @@ class LocalPanel:
         except (TypeError, ValueError):
             volume = 50
         muted = bool(st.get("muted"))
+        # Bestehende Display-Seite nicht überschreiben
+        prev: dict[str, Any] = {}
+        try:
+            if path.is_file():
+                raw_prev = json.loads(path.read_text(encoding="utf-8"))
+                if isinstance(raw_prev, dict):
+                    prev = raw_prev
+        except Exception:
+            prev = {}
         payload = {
             "monitored_relays": [str(x) for x in (st.get("monitored_relays") or []) if str(x).strip()],
             "muted": muted,
             "volume": volume,
         }
+        if "display_page" in prev:
+            payload["display_page"] = prev.get("display_page")
+        if "display_wf_page" in prev:
+            payload["display_wf_page"] = prev.get("display_wf_page")
+        if "display_player_page" in prev:
+            payload["display_player_page"] = prev.get("display_player_page")
         tmp = path.with_suffix(".tmp")
         try:
             tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
@@ -176,8 +193,11 @@ class LocalPanel:
                 volume=volume,
                 latency_ms=int(la.get("latency_ms", 100)),
             )
+            self.file_player.configure(device=str(la.get("device") or ""), volume=volume)
+            self.file_player.set_mute(muted)
             if not la.get("enabled"):
                 self.audio.stop()
+                self.file_player.stop()
                 return
             self.audio.set_mute(muted)
             monitored = runtime.get("monitored_relays")
@@ -214,7 +234,9 @@ class LocalPanel:
         app = DisplayApp(
             self.cfg_raw,
             audio_ctl=self.audio,
+            file_player=self.file_player,
             status_provider=fetch_live_status,
+            spectrum_provider=fetch_live_spectrum,
             config_path=self.config_path,
         )
         if app.start():

@@ -1,19 +1,30 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""Touchdisplay-Renderloop: Dirty-Rects, Standby, Wake-on-Touch."""
+"""Touchdisplay-Renderloop: Dirty-Rects, Standby, Wake-on-Touch, Swipe-Seiten."""
 
 from __future__ import annotations
 
+import json
 import logging
 import math
+import socket
+import subprocess
 import threading
 import time
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, Optional
 
+from .audio_anal import BandEma, BandScale, PeakHold, analyze_pcm16
 from .display_config import get_touchdisplay_cfg
 from .ft6336u import FT6336U, TouchEvent
+from .rec_browser import (
+    PlayerPageState,
+    build_player_slots,
+    nearest_segment,
+    pack_all_player_rows,
+    segment_at,
+)
 from .st7796 import ST7796
 from .theme import Theme
 from . import widgets
@@ -25,6 +36,13 @@ try:
 except Exception:
     Image = None  # type: ignore
     ImageDraw = None  # type: ignore
+
+WF_MAX_COLS = 4
+WF_HISTORY = 120
+SWIPE_PX = 40
+SWIPE_COMMIT_FRAC = 0.28  # Anteil der Breite bis Commit
+SWIPE_FLING_VX = 900.0  # px/s
+RUNTIME_STATE_NAME = "local_audio_state.json"
 
 
 def _to_rgb565(img) -> bytes:
@@ -47,20 +65,52 @@ def _to_rgb565(img) -> bytes:
         return bytes(out)
 
 
+def _spec_palette() -> list[tuple[int, int, int]]:
+    """Einfache HF-Palette 0…255 (blau→cyan→gelb→rot)."""
+    out: list[tuple[int, int, int]] = []
+    for i in range(256):
+        t = i / 255.0
+        if t < 0.25:
+            u = t / 0.25
+            out.append((0, int(20 + 80 * u), int(40 + 160 * u)))
+        elif t < 0.5:
+            u = (t - 0.25) / 0.25
+            out.append((0, int(100 + 155 * u), int(200 - 80 * u)))
+        elif t < 0.75:
+            u = (t - 0.5) / 0.25
+            out.append((int(40 + 215 * u), int(255 - 40 * u), 20))
+        else:
+            u = (t - 0.75) / 0.25
+            out.append((255, int(215 - 180 * u), int(20 + 40 * u)))
+    return out
+
+
+_PALETTE = _spec_palette()
+
+
 class DisplayApp:
     def __init__(
         self,
         cfg: dict[str, Any],
         *,
         audio_ctl: Any = None,
+        file_player: Any = None,
         status_provider: Optional[Callable[[], dict]] = None,
+        spectrum_provider: Optional[Callable[[], dict]] = None,
         config_path: Optional[str | Path] = None,
     ) -> None:
         self._raw_cfg = cfg
         self.td = get_touchdisplay_cfg(cfg)
         self.audio = audio_ctl
+        self.file_player = file_player
         self.status_provider = status_provider or (lambda: {})
+        self.spectrum_provider = spectrum_provider
         self._config_path = Path(config_path) if config_path else None
+        if self.file_player is not None and hasattr(self.file_player, "set_on_ended"):
+            try:
+                self.file_player.set_on_ended(self._on_file_ended)
+            except Exception:
+                pass
         self._cfg_mtime: float = -1.0
         self._stop = threading.Event()
         self._thread: Optional[threading.Thread] = None
@@ -77,9 +127,17 @@ class DisplayApp:
         self._wake_lock = threading.Lock()
         self._dirty = threading.Event()
         self._dragging = False
+        self._hdragging = False
         self._drag_x0 = self._drag_y0 = self._drag_last = 0
         self._samples: list[tuple[float, int]] = []
+        self._hsamples: list[tuple[float, int]] = []
         self._vel = 0.0
+        # Horizontales Seiten-Schieben: Offset der aktuellen Seite in px
+        self._slide_x = 0.0
+        self._slide_to: Optional[tuple[str, int]] = None
+        self._slide_anim = False
+        self._slide_target = 0.0
+        self._slide_vx = 0.0
         self._relay_cache: tuple[list[dict], bool] = ([], False)
         self._relay_cache_t = 0.0
         self._last_frame_t = time.time()
@@ -89,7 +147,36 @@ class DisplayApp:
         self._ok = False
         self._error = ""
         self._lock = threading.Lock()
+        # Seiten: player | waterfall | relays | dashboard | recordings | analyze
+        self._page = "relays"
+        self._wf_page = 0
+        self._player_page = 0
+        self._player_pages: list[list[dict]] = []
+        self._player_rows: list[dict] = []
+        self._player_pages_t = 0.0
+        self._player_state = PlayerPageState()
+        self._player_scrubbing = False
+        self._player_scrub_x0 = 0
+        self._player_scroll = 0
+        self._rec_scroll = 0
+        self._anal_relay = ""
+        self._anal_return: tuple[str, int] = ("waterfall", 0)
+        self._anal_stream = None
+        self._anal_hold = PeakHold(64, decay=0.96)
+        self._anal_fft = BandEma(64, attack=0.5, release=0.25)
+        self._anal_fft_scale = BandScale(min_span_db=28.0)
+        self._anal_bands = BandEma(18, attack=0.55, release=0.28)
+        self._anal_scale = BandScale(min_span_db=24.0)
+        self._anal_metrics: dict[str, Any] = {}
+        self._wf_imgs: dict[str, Any] = {}
+        self._wf_last_bins: dict[str, tuple] = {}
+        self._spec_cache: dict = {}
+        self._spec_cache_t = 0.0
+        self._dash_cache: dict[str, Any] = {}
+        self._dash_cache_t = 0.0
+        self._page_persist_timer: Optional[threading.Timer] = None
         self._sync_cfg_from_disk(force=True)
+        self._load_persisted_page()
 
     @property
     def ok(self) -> bool:
@@ -103,6 +190,9 @@ class DisplayApp:
             "enabled": bool(self.td.get("enabled")),
             "lcd": bool(self._lcd and self._lcd.ok),
             "touch": bool(self._touch and self._touch.ok),
+            "page": self._page,
+            "wf_page": self._wf_page,
+            "player_page": self._player_page,
         }
 
     def reload(self, cfg: dict[str, Any]) -> None:
@@ -117,9 +207,90 @@ class DisplayApp:
             self._lcd.set_brightness(int(self.td.get("brightness", 80)))
         player = cfg.get("player") if isinstance(cfg.get("player"), dict) else {}
         self._theme = Theme(self.td.get("theme", "dark"), player)
-        # Relais-Reihenfolge sofort neu aufbauen
         self._relay_cache_t = 0.0
+        self._dash_cache_t = 0.0
         self._dirty.set()
+
+    def _locale(self) -> str:
+        """Standardsprache der Config-UI (ui.default_lang)."""
+        try:
+            from i18n_lib import ui_default_lang
+
+            return ui_default_lang(self._raw_cfg if isinstance(self._raw_cfg, dict) else {})
+        except Exception:
+            return "de"
+
+    def _runtime_path(self) -> Optional[Path]:
+        if not self._config_path:
+            return None
+        return Path(self._config_path).expanduser().resolve().parent / RUNTIME_STATE_NAME
+
+    def _load_persisted_page(self) -> None:
+        path = self._runtime_path()
+        if not path or not path.is_file():
+            return
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except Exception:
+            return
+        if not isinstance(data, dict):
+            return
+        page = str(data.get("display_page") or "relays").strip().lower()
+        if page not in ("relays", "dashboard", "recordings", "waterfall", "player"):
+            page = "relays"
+        try:
+            wf = int(data.get("display_wf_page", 0))
+        except (TypeError, ValueError):
+            wf = 0
+        try:
+            pp = int(data.get("display_player_page", 0))
+        except (TypeError, ValueError):
+            pp = 0
+        self._page = page
+        self._wf_page = max(0, wf)
+        self._player_page = max(0, pp)
+
+    def _persist_page(self) -> None:
+        path = self._runtime_path()
+        if not path:
+            return
+        page = (
+            self._page
+            if self._page in ("relays", "dashboard", "recordings", "waterfall", "player")
+            else "waterfall"
+        )
+        try:
+            data: dict[str, Any] = {}
+            if path.is_file():
+                try:
+                    raw = json.loads(path.read_text(encoding="utf-8"))
+                    if isinstance(raw, dict):
+                        data = raw
+                except Exception:
+                    data = {}
+            data["display_page"] = page
+            data["display_wf_page"] = int(self._wf_page)
+            data["display_player_page"] = int(self._player_page)
+            # Audio-Felder nicht verlieren
+            data.setdefault("monitored_relays", data.get("monitored_relays") or [])
+            data.setdefault("muted", bool(data.get("muted")))
+            data.setdefault("volume", int(data.get("volume", 50)) if "volume" in data else 50)
+            tmp = path.with_suffix(".tmp")
+            tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+            tmp.replace(path)
+        except Exception as e:
+            log.debug("Display-Seite speichern: %s", e)
+
+    def _schedule_persist_page(self) -> None:
+        if self._page_persist_timer is not None:
+            try:
+                self._page_persist_timer.cancel()
+            except Exception:
+                pass
+        t = threading.Timer(0.2, self._persist_page)
+        t.daemon = True
+        self._page_persist_timer = t
+        t.start()
 
     def _sync_cfg_from_disk(self, *, force: bool = False) -> bool:
         """Config von Disk lesen, sobald sich die Datei ändert (Drag&Drop-Reihenfolge)."""
@@ -140,6 +311,7 @@ class DisplayApp:
             self.td = get_touchdisplay_cfg(self._raw_cfg)
             self._cfg_mtime = mtime
             self._relay_cache_t = 0.0
+            self._dash_cache_t = 0.0
             return True
         except Exception as exc:  # noqa: BLE001
             log.debug("Display Config-Reload: %s", exc)
@@ -171,8 +343,6 @@ class DisplayApp:
         if not self._lcd.open():
             self._error = "ST7796 nicht erreichbar"
             return False
-        # Zuerst bei ausgeschaltetem Backlight den alten GRAM-Inhalt löschen.
-        # Sonst blitzt beim Einschalten die Oberfläche vom vorherigen Prozess auf.
         self._lcd.fill(self._theme.c565["bg"])
         show_boot = self._claim_boot_screen()
         boot_shown_at = 0.0
@@ -195,15 +365,12 @@ class DisplayApp:
             self._touch.set_callback(self._on_touch)
             self._touch.start()
         if not show_boot:
-            # Bei Dienst-/Theme-Neustart die neue Oberfläche vollständig im
-            # Dunkeln rendern und erst danach das Backlight einschalten.
             try:
                 self._render()
             except Exception as e:
                 log.debug("Startbild rendern: %s", e)
             self._lcd.set_brightness(int(self.td.get("brightness", 80)))
         elif boot_shown_at:
-            # Bootanzeige mindestens drei Sekunden sichtbar lassen.
             remaining = 3.0 - (time.monotonic() - boot_shown_at)
             if remaining > 0:
                 time.sleep(remaining)
@@ -221,7 +388,7 @@ class DisplayApp:
             w, h = int(self.td["width"]), int(self.td["height"])
             img = Image.new("RGB", (w, h), self._theme.rgb("bg"))
             draw = ImageDraw.Draw(img)
-            title = "WebSDR booting"
+            title = widgets._t(self._locale(), "lcd.booting")
             callsign = str(self.td.get("callsign") or "DK8DE").strip() or "DK8DE"
             subtitle = f"by {callsign}"
             widgets.draw_text_centered(
@@ -262,6 +429,17 @@ class DisplayApp:
 
     def stop(self) -> None:
         self._stop.set()
+        self._stop_anal_stream()
+        if self._page_persist_timer is not None:
+            try:
+                self._page_persist_timer.cancel()
+            except Exception:
+                pass
+            self._page_persist_timer = None
+        try:
+            self._persist_page()
+        except Exception:
+            pass
         t = self._thread
         if t and t.is_alive():
             t.join(timeout=2.0)
@@ -286,16 +464,14 @@ class DisplayApp:
         self._standby = True
         if self._lcd:
             try:
-                self._lcd.sleep()  # Display aus + Backlight aus (Helligkeit bleibt gespeichert)
+                self._lcd.sleep()
             except Exception:
                 pass
         self._wake_evt.clear()
-        # INT als Wecksignal nur nutzen, wenn die Leitung im Ruhezustand HIGH ist
         self._int_usable = bool(self._touch and not self._touch.int_active())
         log.info("Display Standby")
 
     def _active_speech_relay(self) -> str:
-        """Relais-ID, die gerade mitgehört wird und offen/sprechend ist; sonst leer."""
         if not self.audio:
             return ""
         try:
@@ -320,80 +496,488 @@ class DisplayApp:
             self._standby = False
             self._last_frame_hash = b""
             if from_speech:
-                # Nach Aufwachen durch Sprache erneut zur aktiven Zeile zentrieren
                 self._last_active_id = ""
             self._wake_evt.set()
             log.info("Display aufgewacht%s", " (Sprache)" if from_speech else "")
 
+    # ------------------------------------------------------------------ Navigation
+
+    def _wf_page_count(self, n_channels: int) -> int:
+        if n_channels <= 0:
+            return 1
+        return max(1, (n_channels + WF_MAX_COLS - 1) // WF_MAX_COLS)
+
+    def _swipe_stack(self, n_channels: int) -> list[tuple[str, int]]:
+        """Links → rechts: player | wf… | relays | dashboard | recordings."""
+        self._ensure_player_pages()
+        n_pages = self._wf_page_count(n_channels) if n_channels else 0
+        stack: list[tuple[str, int]] = []
+        if self._player_rows:
+            stack.append(("player", 0))
+        for i in range(n_pages - 1, -1, -1):
+            stack.append(("waterfall", i))
+        stack.append(("relays", 0))
+        stack.append(("dashboard", 0))
+        stack.append(("recordings", 0))
+        return stack
+
+    def _current_stack_index(self, stack: list[tuple[str, int]]) -> int:
+        page = "waterfall" if self._page == "analyze" else self._page
+        for i, (pname, pwf) in enumerate(stack):
+            if pname != page:
+                continue
+            if page == "waterfall" and pwf == self._wf_page:
+                return i
+            if page == "player":
+                return i
+            if page not in ("waterfall", "player"):
+                return i
+        for i, (pname, _pwf) in enumerate(stack):
+            if pname == "relays":
+                return i
+        return max(0, len(stack) - 2)
+
+    def _set_page(self, page: str, wf_page: int = 0) -> None:
+        page = str(page or "relays")
+        if page not in ("relays", "dashboard", "recordings", "waterfall", "analyze", "player"):
+            page = "relays"
+        self._page = page
+        if page == "player":
+            self._player_page = 0
+        else:
+            self._wf_page = max(0, int(wf_page))
+        if page != "analyze":
+            self._stop_anal_stream()
+            self._anal_relay = ""
+        if page not in ("relays", "recordings", "player"):
+            self._vel = 0.0
+            self._auto_scroll_to = None
+        if page in ("relays", "dashboard", "recordings", "waterfall", "player"):
+            self._schedule_persist_page()
+        self._dirty.set()
+
+    def _ensure_player_pages(self, *, force: bool = False) -> None:
+        now = time.time()
+        if not force and self._player_rows and now - self._player_pages_t < 30:
+            return
+        try:
+            from config_loader import load_config
+
+            cfg = load_config(self._config_path) if self._config_path else None
+            raw = dict(self._raw_cfg or {})
+            relays, _ = self._relay_cache
+            if cfg is None:
+                self._player_rows = []
+                self._player_pages = []
+            else:
+                slots = build_player_slots(raw, cfg, relays)
+                self._player_rows = pack_all_player_rows(slots)
+                self._player_pages = [self._player_rows] if self._player_rows else []
+            self._player_pages_t = now
+            self._player_page = 0
+        except Exception as e:
+            log.debug("player pages: %s", e)
+            self._player_rows = []
+            self._player_pages = []
+            self._player_pages_t = now
+
+    def _slide_neighbors(self) -> tuple[Optional[tuple[str, int]], Optional[tuple[str, int]]]:
+        """(linke Nachbarseite, rechte Nachbarseite) im Swipe-Stack."""
+        if self._page == "analyze":
+            return None, None
+        relays, _ = self._relay_cache
+        stack = self._swipe_stack(len(relays))
+        if not stack:
+            return None, None
+        idx = self._current_stack_index(stack)
+        left = stack[idx - 1] if idx > 0 else None
+        right = stack[idx + 1] if idx + 1 < len(stack) else None
+        return left, right
+
+    def _update_slide_from_finger(self, dx: float) -> None:
+        """Seite dem Finger nachziehen; Nachbarseite wählen."""
+        w = float(int(self.td.get("width", 480)))
+        left, right = self._slide_neighbors()
+        x = float(dx)
+        # Gummi-Band an den Rändern
+        if x > 0 and left is None:
+            x *= 0.28
+        elif x < 0 and right is None:
+            x *= 0.28
+        else:
+            x = max(-w, min(w, x))
+        self._slide_x = x
+        if x > 1 and left is not None:
+            self._slide_to = left
+        elif x < -1 and right is not None:
+            self._slide_to = right
+        else:
+            self._slide_to = None
+
+    def _begin_slide_settle(self) -> None:
+        """Nach Finger-Loslassen: einrasten oder zurückfedern."""
+        w = float(int(self.td.get("width", 480)))
+        x = float(self._slide_x)
+        vx = float(self._slide_vx)
+        left, right = self._slide_neighbors()
+        commit = False
+        target = 0.0
+        if x > 0 and left is not None:
+            if x >= w * SWIPE_COMMIT_FRAC or vx >= SWIPE_FLING_VX:
+                commit = True
+                target = w
+                self._slide_to = left
+        elif x < 0 and right is not None:
+            if x <= -w * SWIPE_COMMIT_FRAC or vx <= -SWIPE_FLING_VX:
+                commit = True
+                target = -w
+                self._slide_to = right
+        if not commit:
+            target = 0.0
+            # Nachbar während Rückfederung behalten, solange Offset sichtbar
+            if abs(x) < 2:
+                self._slide_to = None
+        self._slide_target = target
+        self._slide_anim = True
+        self._hdragging = False
+        self._dirty.set()
+
+    def _finish_slide_anim(self) -> None:
+        """Animation zu Ende: Seite wechseln oder Offset nullen."""
+        target = float(self._slide_target)
+        to = self._slide_to
+        self._slide_anim = False
+        self._slide_x = 0.0
+        self._slide_vx = 0.0
+        self._slide_target = 0.0
+        self._slide_to = None
+        self._hdragging = False
+        if abs(target) >= 2 and to is not None:
+            page, wf = to
+            self._set_page(page, wf)
+        else:
+            self._dirty.set()
+
     def _on_touch(self, ev: TouchEvent) -> None:
         if self._standby:
-            # jede Berührung weckt (nur der Touch-Thread liest den Chip)
             if self.td.get("wake_on_touch", True):
                 self._wake()
             return
-        # Antippen, das das Display geweckt hat, nicht als Bedienung werten
         if time.time() - self._wake_t < 0.6:
             self._last_activity = time.time()
             return
         now = time.time()
         self._last_activity = now
-        # --- Liste per Touch schieben (Pixel-Scroll mit Auslauf) ---
+        if ev.kind == "pinch":
+            if self._page == "player":
+                self._player_scrubbing = False
+                self._hdragging = False
+                self._player_state.pinch_zoom(float(ev.scale or 1.0))
+                self._player_state.clear_cache()
+                self._dirty.set()
+            return
+        if ev.kind == "multi_up":
+            return
         if ev.kind == "down":
+            if self._slide_anim:
+                self._slide_anim = False
             self._vel = 0.0
             self._dragging = False
+            self._hdragging = False
+            self._player_scrubbing = False
             self._auto_scroll_to = None
             self._drag_x0, self._drag_y0 = ev.x, ev.y
             self._drag_last = ev.y
             self._samples = [(now, ev.y)]
+            self._hsamples = [(now, ev.x)]
+            # Timeline-Hit → Scrub statt Seiten-Swipe
+            if self._page == "player":
+                hit = self._hit_at(ev.x, ev.y)
+                if hit and hit.name == "player_timeline":
+                    self._player_scrubbing = True
+                    self._player_scrub_x0 = ev.x
+                    payload = hit.payload if isinstance(hit.payload, dict) else {}
+                    rid = str(payload.get("relay") or "")
+                    if rid:
+                        self._player_state.active_relay = rid
+                    self._player_seek_at_x(hit, ev.x)
             return
         if ev.kind == "move":
-            if not self._dragging:
-                dy0 = ev.y - self._drag_y0
-                dx0 = ev.x - self._drag_x0
-                if abs(dy0) > 8 and abs(dy0) > abs(dx0):
+            if self._player_scrubbing and self._page == "player":
+                dx = ev.x - self._player_scrub_x0
+                self._player_scrub_x0 = ev.x
+                # Timeline-Breite ~ Bildschirm
+                self._player_state.scrub_dx(float(dx), float(int(self.td.get("width", 480)) - 60))
+                self._player_follow_scrub()
+                self._dirty.set()
+                return
+            dy0 = ev.y - self._drag_y0
+            dx0 = ev.x - self._drag_x0
+            if not self._dragging and not self._hdragging and not self._slide_anim:
+                if abs(dx0) > 8 and abs(dx0) > abs(dy0) and self._page != "analyze":
+                    self._hdragging = True
+                    self._auto_scroll_to = None
+                    self._vel = 0.0
+                elif self._page in ("relays", "recordings", "player") and abs(dy0) > 8 and abs(dy0) > abs(dx0):
                     self._dragging = True
                     self._auto_scroll_to = None
-            if self._dragging:
-                self._scroll -= ev.y - self._drag_last
+            if self._hdragging:
+                self._hsamples.append((now, ev.x))
+                self._hsamples = [s for s in self._hsamples if now - s[0] <= 0.12]
+                self._update_slide_from_finger(float(ev.x - self._drag_x0))
+                self._dirty.set()
+                return
+            if self._dragging and self._page in ("relays", "recordings", "player"):
+                dy = ev.y - self._drag_last
+                if self._page == "relays":
+                    self._scroll -= dy
+                elif self._page == "recordings":
+                    self._rec_scroll -= dy
+                else:
+                    self._player_scroll -= dy
                 self._drag_last = ev.y
                 self._samples.append((now, ev.y))
                 self._samples = [s for s in self._samples if now - s[0] <= 0.12]
                 self._dirty.set()
             return
         if ev.kind == "up":
+            if self._player_scrubbing:
+                self._player_scrubbing = False
+                self._player_follow_scrub(force_seek=True)
+                self._dirty.set()
+                return
+            if self._hdragging or (abs(self._slide_x) > 1 and not self._slide_anim):
+                vx = 0.0
+                if len(self._hsamples) >= 2:
+                    t0, x0 = self._hsamples[0]
+                    t1, x1 = self._hsamples[-1]
+                    if t1 - t0 > 0.02:
+                        vx = (x1 - x0) / (t1 - t0)
+                self._slide_vx = max(-3500.0, min(3500.0, vx))
+                self._begin_slide_settle()
+                return
             if self._dragging and len(self._samples) >= 2:
                 t0, y0 = self._samples[0]
                 t1, y1 = self._samples[-1]
                 if t1 - t0 > 0.02:
-                    v = -(y1 - y0) / (t1 - t0)  # px/s (Scroll-Richtung)
+                    v = -(y1 - y0) / (t1 - t0)
                     self._vel = max(-2500.0, min(2500.0, v)) if abs(v) > 120 else 0.0
                     if self._vel:
                         self._dirty.set()
             return
         if ev.kind == "scroll":
             return
-        if ev.kind != "tap" or self._dragging:
+        if ev.kind != "tap" or self._dragging or self._hdragging or self._slide_anim or abs(self._slide_x) > 4:
             return
-        hit = None
-        with self._lock:
-            for h in self._hits:
-                if h.contains(ev.x, ev.y):
-                    hit = h
-                    break
+        hit = self._hit_at(ev.x, ev.y)
         if hit is None:
             return
         self._handle_hit(hit)
-        time.sleep(0.05)  # Zustand (Play/Lautstärke) übernehmen lassen
-        self._dirty.set()  # Anzeige sofort aktualisieren
+        time.sleep(0.05)
+        self._dirty.set()
+
+    def _hit_at(self, x: int, y: int) -> Optional[widgets.HitRect]:
+        with self._lock:
+            for h in self._hits:
+                if h.contains(x, y):
+                    return h
+        return None
+
+    def _player_seek_at_x(self, hit: widgets.HitRect, x: int) -> None:
+        """Marker auf Timeline-X setzen."""
+        if hit.w <= 1:
+            return
+        frac = max(0.0, min(1.0, (x - hit.x) / float(hit.w)))
+        half = self._player_state.span_ms // 2
+        self._player_state.t_ms = int(self._player_state.t_ms - half + frac * self._player_state.span_ms)
+        self._player_state.clear_cache()
+
+    def _player_follow_scrub(self, *, force_seek: bool = False, allow_nearest: bool = False) -> None:
+        """Bei Scrub: passende Aufnahme ansteuern oder File-Player pausieren."""
+        fp = self.file_player
+        if fp is None:
+            return
+        st = fp.status()
+        rid = str(self._player_state.active_relay or st.get("relay_id") or "")
+        if not rid:
+            rows = self._player_page_rows()
+            if rows:
+                rid = str(rows[0].get("id") or "")
+        if not rid:
+            return
+        self._player_state.active_relay = rid
+        try:
+            from config_loader import load_config
+
+            cfg = load_config(self._config_path) if self._config_path else None
+            raw = dict(self._raw_cfg or {})
+            if cfg is None:
+                return
+            segs = self._player_state.segments(raw, cfg, rid)
+        except Exception:
+            return
+        seg = segment_at(segs, self._player_state.t_ms)
+        if seg is None and (force_seek or allow_nearest):
+            seg = nearest_segment(segs, self._player_state.t_ms)
+            if seg is not None:
+                # Marker auf Segmentanfang setzen, damit Play hörbar startet
+                self._player_state.t_ms = int(seg["start_ms"])
+        if seg and seg.get("path"):
+            off = max(0.0, (self._player_state.t_ms - int(seg["start_ms"])) / 1000.0)
+            same = st.get("active") and str(st.get("path") or "") == seg["path"]
+            if same:
+                if force_seek or abs(float(st.get("position_s") or 0) - off) > 0.35:
+                    fp.seek(off)
+            elif st.get("playing") or force_seek:
+                ok = fp.play(
+                    seg["path"],
+                    start_s=off,
+                    relay_id=rid,
+                    duration_s=float(seg.get("duration_s") or 0),
+                )
+                if not ok:
+                    log.warning("FilePlayer play fehlgeschlagen: %s", fp.status().get("error"))
+        elif st.get("playing"):
+            fp.pause()
+
+    def _stack_page_index(self) -> int:
+        """Index im Swipe-Stack für die aktuelle Seite (player oder waterfall)."""
+        if self._page == "player":
+            return 0
+        return int(self._wf_page)
+
+    def _player_page_rows(self, page_idx: Optional[int] = None) -> list[dict]:
+        self._ensure_player_pages()
+        return list(self._player_rows)
+
+    def _toggle_player_relay(self, rid: str) -> None:
+        fp = self.file_player
+        if fp is None or not rid:
+            return
+        st = fp.status()
+        if st.get("playing") and str(st.get("relay_id") or "") == rid:
+            # Play während Wiedergabe = Pause
+            fp.pause()
+            return
+        if st.get("paused") and str(st.get("relay_id") or "") == rid:
+            fp.resume()
+            return
+        self._player_state.active_relay = rid
+        self._player_follow_scrub(force_seek=True, allow_nearest=True)
+
+    def _stop_player_relay(self, rid: str = "") -> None:
+        fp = self.file_player
+        if fp is None:
+            return
+        st = fp.status()
+        if not st.get("active"):
+            return
+        if rid and str(st.get("relay_id") or "") not in ("", rid):
+            return
+        fp.stop()
+
+    def _on_file_ended(self, info: dict) -> bool:
+        """Nach Dateiende automatisch die nächste Aufnahme desselben Relais starten."""
+        try:
+            return bool(self._player_play_next(info))
+        except Exception as e:
+            log.debug("auto-next: %s", e)
+            return False
+
+    def _player_play_next(self, info: dict) -> bool:
+        """Nächste Datei nach beendeter Aufnahme; True wenn Wiedergabe weiterläuft."""
+        fp = self.file_player
+        if fp is None:
+            return False
+        rid = str(info.get("relay_id") or self._player_state.active_relay or "")
+        path = str(info.get("path") or "")
+        if not rid:
+            return False
+        try:
+            from config_loader import load_config
+
+            cfg = load_config(self._config_path) if self._config_path else None
+            raw = dict(self._raw_cfg or {})
+            if cfg is None:
+                return False
+        except Exception:
+            return False
+
+        # Ende der aktuellen Aufnahme aus Cache / Marker
+        after_ms = int(self._player_state.t_ms)
+        segs = self._player_state.segments(raw, cfg, rid)
+        cur = None
+        for s in segs:
+            if path and str(s.get("path") or "") == path:
+                cur = s
+                break
+        if cur is None:
+            cur = segment_at(segs, after_ms)
+        if cur is not None:
+            after_ms = int(cur.get("end_ms") or after_ms)
+
+        def _next_in(list_segs: list[dict]) -> Optional[dict]:
+            for s in list_segs:
+                if int(s.get("start_ms") or 0) >= after_ms and s.get("path"):
+                    return s
+            return None
+
+        nxt = _next_in(segs)
+        if nxt is None:
+            # Fenster nach vorne schieben und Index neu laden
+            self._player_state.t_ms = after_ms + 1_000
+            self._player_state.clear_cache()
+            segs = self._player_state.segments(raw, cfg, rid)
+            nxt = _next_in(segs)
+        if nxt is None or not nxt.get("path"):
+            return False
+
+        self._player_state.active_relay = rid
+        self._player_state.t_ms = int(nxt["start_ms"])
+        ok = fp.play(
+            str(nxt["path"]),
+            start_s=0.0,
+            relay_id=rid,
+            duration_s=float(nxt.get("duration_s") or 0),
+        )
+        if ok:
+            self._dirty.set()
+        return bool(ok)
 
     def _handle_hit(self, hit: widgets.HitRect) -> None:
         audio = self.audio
         if hit.name == "relay" and audio is not None:
             rid = str(hit.payload or "")
             if rid.startswith("demo-"):
-                return  # Fake-Relais (Scroll-Test) nicht abspielen
+                return
+            if self.file_player and self.file_player.status().get("active"):
+                self.file_player.stop()
             audio.toggle_monitor(rid)
+        elif hit.name == "wf_monitor" and audio is not None:
+            rid = str(hit.payload or "")
+            if rid and not rid.startswith("demo-"):
+                if self.file_player and self.file_player.status().get("active"):
+                    self.file_player.stop()
+                audio.toggle_monitor(rid)
+        elif hit.name == "wf_anal":
+            rid = str(hit.payload or "")
+            if rid and not rid.startswith("demo-"):
+                self._open_analyze(rid, return_to=("waterfall", int(self._wf_page)))
+        elif hit.name == "anal_back":
+            back_page, back_idx = self._anal_return
+            self._set_page(back_page, back_idx)
+        elif hit.name == "player_play":
+            self._toggle_player_relay(str(hit.payload or ""))
+        elif hit.name == "player_stop":
+            self._stop_player_relay(str(hit.payload or ""))
+        elif hit.name == "player_anal":
+            rid = str(hit.payload or "")
+            if rid and not rid.startswith("demo-"):
+                self._open_analyze(rid, return_to=("player", 0))
         elif hit.name == "play_toggle" and audio is not None:
+            if self.file_player and self.file_player.status().get("active"):
+                self.file_player.stop()
+                return
             st = audio.status()
             if st.get("playing"):
                 audio.stop()
@@ -411,15 +995,98 @@ class DisplayApp:
         elif hit.name == "vol_up" and audio is not None:
             v = min(100, int(audio.status().get("volume", 50)) + 5)
             audio.set_volume(v)
+            if self.file_player:
+                self.file_player.set_volume(v)
         elif hit.name == "vol_down" and audio is not None:
             v = max(0, int(audio.status().get("volume", 50)) - 5)
             audio.set_volume(v)
+            if self.file_player:
+                self.file_player.set_volume(v)
         elif hit.name == "mute" and audio is not None:
-            audio.toggle_mute()
+            muted = audio.toggle_mute()
+            if self.file_player:
+                self.file_player.set_mute(muted)
+
+    def _open_analyze(self, rid: str, *, return_to: Optional[tuple[str, int]] = None) -> None:
+        if return_to is not None:
+            self._anal_return = (str(return_to[0]), int(return_to[1]))
+        else:
+            self._anal_return = ("waterfall", int(self._wf_page))
+        self._anal_relay = str(rid)
+        self._reset_anal_smoothing()
+        self._anal_metrics = {}
+        self._start_anal_stream(rid)
+        self._page = "analyze"
+        self._dirty.set()
+
+    def _start_anal_stream(self, rid: str) -> None:
+        self._stop_anal_stream()
+        try:
+            from local_audio.live_stream import StreamReader
+
+            # force=0: Hub sendet Stille bei geschlossener Rauschsperre
+            # (Anzeige nur bei offener Sperre / Sprache)
+            sr = StreamReader(rid, force=False, max_buffer_s=0.2)
+            sr.start()
+            self._anal_stream = sr
+        except Exception as e:
+            log.debug("Analyse-Stream: %s", e)
+            self._anal_stream = None
+
+    def _stop_anal_stream(self) -> None:
+        sr = self._anal_stream
+        self._anal_stream = None
+        if sr is not None:
+            try:
+                sr.stop()
+            except Exception:
+                pass
+
+    def _anal_relay_open(self) -> bool:
+        """True, wenn die Rauschsperre des Analyse-Relais offen ist."""
+        rid = str(self._anal_relay or "")
+        if not rid:
+            return False
+        relays, _ = self._relay_cache
+        for r in relays:
+            if str(r.get("id") or "") == rid:
+                return bool(r.get("open"))
+        return False
+
+    def _idle_anal_metrics(self) -> dict[str, Any]:
+        """Leere Analysewerte (Rauschsperre zu)."""
+        n_bands = 18
+        return {
+            "ok": True,
+            "gated": True,
+            "peak": 0.0,
+            "rms": 0.0,
+            "peak_db": -120.0,
+            "rms_db": -120.0,
+            "histo": [0.0] * 48,
+            "fft": [0.0] * 64,
+            "fft_hold": [0.0] * 64,
+            "bands": [0.0] * n_bands,
+            "bands_db": [-120.0] * n_bands,
+            "band_labels": list(self._anal_metrics.get("band_labels") or []),
+            "sr": 16000,
+        }
+
+    def _reset_anal_smoothing(self) -> None:
+        self._anal_hold = PeakHold(64, decay=0.96)
+        self._anal_fft = BandEma(64, attack=0.5, release=0.25)
+        self._anal_fft_scale = BandScale(min_span_db=28.0)
+        self._anal_bands = BandEma(18, attack=0.55, release=0.28)
+        self._anal_scale = BandScale(min_span_db=24.0)
+        sr = self._anal_stream
+        if sr is not None:
+            try:
+                sr.clear()
+            except Exception:
+                pass
 
     @staticmethod
     def _relay_rank(cfg_relays: list) -> dict[str, int]:
-        """Config-Reihenfolge (Drag&Drop): Ausgabe, dann Eingabe darunter – nicht A–Z."""
         rank: dict[str, int] = {}
         i = 0
         for r in cfg_relays:
@@ -435,16 +1102,13 @@ class DisplayApp:
         return rank
 
     def _collect_relays(self) -> tuple[list[dict], bool]:
-        # Reihenfolge aus aktueller config.json (nicht Hub-Registrierungsreihenfolge)
         self._sync_cfg_from_disk()
         live = self.status_provider()
         sdr_ok = bool(live)
         relays = live.get("relays") or live.get("channels") or live.get("status") or []
         if isinstance(relays, dict):
             relays = list(relays.values())
-        # LiveHub /status liefert oft {channels: [...]} oder flaches dict
         if not relays and isinstance(live, dict):
-            # Versuche Liste aus Werten mit id/name
             cand = []
             for v in live.values():
                 if isinstance(v, dict) and ("id" in v or "name" in v):
@@ -455,7 +1119,6 @@ class DisplayApp:
                             cand.append(item)
             if cand:
                 relays = cand
-        # Config-Relays als Fallback-Namen + Sortierreihenfolge
         cfg_relays = self._raw_cfg.get("relays") if isinstance(self._raw_cfg.get("relays"), list) else []
         by_id = {str(r.get("id")): r for r in cfg_relays if isinstance(r, dict)}
         out = []
@@ -498,8 +1161,6 @@ class DisplayApp:
 
     @staticmethod
     def _add_demo_relays(out: list[dict]) -> list[dict]:
-        """Scroll-Test: Datei /tmp/websdr-display-demo mit Anzahl (z. B. 12) hängt Fake-Relais an.
-        Löschen der Datei schaltet es wieder ab (kein Neustart nötig)."""
         try:
             with open("/tmp/websdr-display-demo", "r", encoding="utf-8") as f:
                 n = int((f.read() or "0").strip())
@@ -524,7 +1185,6 @@ class DisplayApp:
         return extra
 
     def _scroll_active_to_center(self, relays: list[dict], active_id: str, height: int) -> None:
-        """Scrollziel so setzen, dass die aktive Zeile mittig im Listenbereich liegt."""
         idx = next((i for i, r in enumerate(relays) if str(r.get("id") or "") == active_id), -1)
         if idx < 0:
             return
@@ -532,75 +1192,544 @@ class DisplayApp:
         if max_scroll <= 0:
             self._auto_scroll_to = 0.0
             return
-        # Zeilenmitte auf Listenmitte legen
         target = idx * widgets.ROW_H - (list_h - widgets.ROW_H) / 2.0
         self._auto_scroll_to = max(0.0, min(float(max_scroll), target))
         self._vel = 0.0
         self._dirty.set()
 
+    # ------------------------------------------------------------------ Daten
+
+    def _fetch_spectrum(self) -> dict:
+        now = time.time()
+        if now - self._spec_cache_t < 0.25 and self._spec_cache:
+            return self._spec_cache
+        data: dict = {}
+        try:
+            if self.spectrum_provider:
+                data = self.spectrum_provider() or {}
+            else:
+                from local_audio.live_stream import fetch_live_spectrum
+
+                data = fetch_live_spectrum() or {}
+        except Exception as e:
+            log.debug("spectrum: %s", e)
+            data = {}
+        self._spec_cache = data if isinstance(data, dict) else {}
+        self._spec_cache_t = now
+        return self._spec_cache
+
+    def _update_waterfalls(self, relays: list[dict]) -> None:
+        if Image is None:
+            return
+        spec = self._fetch_spectrum()
+        by_id: dict[str, dict] = {}
+        for group in spec.get("rx") or []:
+            if not isinstance(group, dict):
+                continue
+            for ch in group.get("ch") or []:
+                if not isinstance(ch, dict):
+                    continue
+                rid = str(ch.get("relay") or "")
+                if rid:
+                    by_id[rid] = ch
+        width = 96
+        for r in relays:
+            rid = str(r.get("id") or "")
+            if not rid:
+                continue
+            ch = by_id.get(rid)
+            bins = list((ch or {}).get("bins") or [])
+            if not bins:
+                continue
+            key = tuple(int(x) for x in bins[:128])
+            if self._wf_last_bins.get(rid) == key:
+                continue
+            self._wf_last_bins[rid] = key
+            img = self._wf_imgs.get(rid)
+            if img is None or img.size[0] != width:
+                img = Image.new("RGB", (width, WF_HISTORY), (8, 12, 24))
+                self._wf_imgs[rid] = img
+            # eine Zeile nach unten schieben, neue oben
+            shifted = img.crop((0, 0, width, WF_HISTORY - 1))
+            img.paste(shifted, (0, 1))
+            open_ch = bool((ch or {}).get("open") or r.get("open"))
+            dim = 1.0 if open_ch else 0.85
+            n = len(bins)
+            pix = img.load()
+            for x in range(width):
+                t = x / max(1, width - 1)
+                pos = t * max(0, n - 1)
+                i0 = int(pos)
+                i1 = min(n - 1, i0 + 1)
+                f = pos - i0
+                raw = (bins[i0] if i0 < n else 0) * (1 - f) + (bins[i1] if i1 < n else 0) * f
+                v = int(min(255, max(0, round(50 + 205 * ((raw / 255.0) ** 1.05) * dim))))
+                pix[x, 0] = _PALETTE[v]
+
+    def _local_ips(self) -> list[str]:
+        ips: list[str] = []
+        try:
+            out = subprocess.check_output(["hostname", "-I"], text=True, timeout=1.5)
+            for part in out.split():
+                p = part.strip()
+                # nur IPv4 – kompakter auf 480 px
+                if p and p.count(".") == 3 and not p.startswith("127.") and p not in ips:
+                    ips.append(p)
+        except Exception:
+            pass
+        if not ips:
+            try:
+                s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+                s.connect(("8.8.8.8", 80))
+                ips.append(s.getsockname()[0])
+                s.close()
+            except Exception:
+                pass
+        return ips[:2]
+
+    def _recording_counts(self, relays: list[dict]) -> list[tuple[str, int]]:
+        counts: dict[str, int] = {}
+        try:
+            import db
+
+            rows = db.get_conn().execute(
+                "SELECT relay, COUNT(*) AS n FROM recordings WHERE local_present=1 GROUP BY relay"
+            ).fetchall()
+            for row in rows:
+                counts[str(row["relay"])] = int(row["n"])
+        except Exception:
+            # Fallback days.json
+            try:
+                from config_loader import load_config
+
+                cfg = load_config(self._config_path) if self._config_path else None
+                root = cfg.recordings_dir if cfg else None
+                if root and root.is_dir():
+                    for r in relays:
+                        rid = str(r.get("id") or "")
+                        path = root / rid / "days.json"
+                        if not path.is_file():
+                            continue
+                        try:
+                            data = json.loads(path.read_text(encoding="utf-8"))
+                            if isinstance(data, dict):
+                                n = 0
+                                for day in data.values():
+                                    if isinstance(day, dict):
+                                        n += int(day.get("count") or 0)
+                                    elif isinstance(day, list):
+                                        n += len(day)
+                                counts[rid] = n
+                        except Exception:
+                            pass
+            except Exception:
+                pass
+        out: list[tuple[str, int]] = []
+        for r in relays:
+            rid = str(r.get("id") or "")
+            if not rid or rid.startswith("demo-"):
+                continue
+            out.append((str(r.get("name") or rid), int(counts.get(rid, 0))))
+        return out
+
+    def _dashboard_data(self, relays: list[dict]) -> dict[str, Any]:
+        now = time.time()
+        # CPU/RAM/Temp häufiger; Speicher/Dienste etwas seltener – gemeinsamer Cache ~8 s
+        if now - self._dash_cache_t < 8 and self._dash_cache:
+            return self._dash_cache
+        storage: dict = {}
+        services: list[dict] = []
+        host: dict = {}
+        db_info: dict = {}
+        ntp_info: dict = {}
+        try:
+            from config_loader import load_config
+            from dashboard_info import db_health, storage_snapshot, system_info
+            from services_ctl import all_statuses
+
+            cfg = load_config(self._config_path) if self._config_path else None
+            if cfg is not None:
+                storage = storage_snapshot(cfg) or {}
+            services = all_statuses() or []
+            host = system_info() or {}
+            try:
+                db_info = db_health(self._locale()) or {}
+            except Exception as e:
+                log.debug("dashboard db: %s", e)
+            try:
+                from time_ctl import ntp_brief
+
+                ntp_info = ntp_brief() or {}
+            except Exception as e:
+                log.debug("dashboard ntp: %s", e)
+        except Exception as e:
+            log.debug("dashboard data: %s", e)
+        data = {
+            "storage": storage,
+            "ips": self._local_ips(),
+            "services": services,
+            "host": host,
+            "db": db_info,
+            "ntp": ntp_info,
+            "rec_counts": self._recording_counts(relays),
+        }
+        self._dash_cache = data
+        self._dash_cache_t = now
+        return data
+
+    def _update_anal_metrics(self) -> None:
+        # Geschlossen → alle Anzeigen leer (kein Rausch-Vollanschlag)
+        if not self._anal_relay_open():
+            if not self._anal_metrics.get("gated"):
+                self._reset_anal_smoothing()
+            idle = self._idle_anal_metrics()
+            if not idle.get("band_labels"):
+                try:
+                    from .audio_anal import EQ_LABELS
+
+                    idle["band_labels"] = list(EQ_LABELS)
+                except Exception:
+                    pass
+            self._anal_metrics = idle
+            return
+
+        sr = self._anal_stream
+        pcm = b""
+        if sr is not None:
+            try:
+                # 1024 Samples = 2048 B; etwas Kopfraum für frische Blöcke
+                pcm = sr.peek_latest(3072)
+            except Exception:
+                pcm = b""
+        m = analyze_pcm16(pcm)
+        if not m.get("ok"):
+            # zu wenig PCM / noch puffern – alte Werte halten, nicht auf Null springen
+            if self._anal_metrics and not self._anal_metrics.get("gated"):
+                return
+            self._anal_metrics = m
+            return
+        fft_db = self._anal_fft.update(list(m.get("fft") or []))
+        m["fft_db"] = fft_db
+        fft_n = self._anal_fft_scale.update(fft_db)
+        m["fft"] = fft_n
+        m["fft_hold"] = self._anal_hold.update(fft_n)
+        bands_db = self._anal_bands.update(list(m.get("bands") or []))
+        m["bands_db"] = bands_db
+        # Anzeige: relativ zu Rauschboden/Decke (0…1), nicht feste dB-Skala
+        m["bands"] = self._anal_scale.update(bands_db)
+        m["gated"] = False
+        self._anal_metrics = m
+
+    # ------------------------------------------------------------------ Render
+
+    def _paint_page(
+        self,
+        img,
+        *,
+        page: str,
+        wf_page: int,
+        hits: list[widgets.HitRect],
+        interactive: bool,
+        ctx: dict[str, Any],
+    ) -> None:
+        """Eine Seite in img zeichnen. interactive=False: keine Scroll-Nebenwirkungen."""
+        theme = self._theme
+        if theme is None:
+            return
+        relays: list[dict] = ctx["relays"]
+        sdr_ok = bool(ctx["sdr_ok"])
+        title = str(ctx["title"])
+        clock = str(ctx["clock"])
+        loc = str(ctx["locale"])
+        monitored: set[str] = ctx["monitored"]
+        active_id = str(ctx["active_id"])
+        astat: dict = ctx["astat"]
+        h = img.height
+
+        if page == "relays":
+            if interactive and active_id and active_id != self._last_active_id and not self._dragging:
+                self._scroll_active_to_center(relays, active_id, h)
+            if interactive:
+                self._last_active_id = active_id
+            clamped = widgets.draw_relay_list(
+                img,
+                theme,
+                relays=relays,
+                scroll=int(self._scroll),
+                active_id=active_id,
+                monitored_ids=monitored,
+                playing=bool(astat.get("playing")),
+                hits=hits,
+            )
+            if interactive:
+                if abs(clamped - self._scroll) >= 1:
+                    self._vel = 0.0
+                self._scroll = clamped
+            widgets.draw_header(
+                img, theme, title=title, sdr_ok=sdr_ok, clock=clock, hits=hits, locale=loc,
+            )
+            active_name = ""
+            rid = str(astat.get("relay_id") or "")
+            for r in relays:
+                if r.get("id") == rid:
+                    active_name = str(r.get("name") or rid)
+                    break
+            if not active_name and monitored:
+                active_name = widgets._t(loc, "lcd.relays_selected", n=len(monitored))
+            fp_st = self.file_player.status() if self.file_player else {}
+            file_on = bool(fp_st.get("active"))
+            footer_name = active_name or rid
+            if file_on:
+                frid = str(fp_st.get("relay_id") or "")
+                for r in relays:
+                    if r.get("id") == frid:
+                        footer_name = str(r.get("name") or frid)
+                        break
+                if not footer_name:
+                    footer_name = frid
+            widgets.draw_footer(
+                img,
+                theme,
+                playing=bool(astat.get("playing")) or file_on,
+                active_name=footer_name,
+                volume=int(astat.get("volume", 50)),
+                muted=bool(astat.get("muted")),
+                hits=hits,
+                locale=loc,
+                file_playback=file_on,
+            )
+        elif page == "dashboard":
+            widgets.draw_header(
+                img, theme, title=title, sdr_ok=sdr_ok, clock=clock, hits=hits, locale=loc,
+            )
+            dash = self._dashboard_data(relays)
+            widgets.draw_system_dashboard(
+                img,
+                theme,
+                storage=dash.get("storage") or {},
+                ips=list(dash.get("ips") or []),
+                services=list(dash.get("services") or []),
+                host=dash.get("host") or {},
+                db=dash.get("db") or {},
+                ntp=dash.get("ntp") or {},
+                locale=loc,
+            )
+        elif page == "recordings":
+            widgets.draw_header(
+                img, theme, title=title, sdr_ok=sdr_ok, clock=clock, hits=hits, locale=loc,
+            )
+            dash = self._dashboard_data(relays)
+            clamped = widgets.draw_recordings_page(
+                img,
+                theme,
+                rec_counts=list(dash.get("rec_counts") or []),
+                scroll=int(self._rec_scroll),
+                locale=loc,
+            )
+            if interactive:
+                if abs(clamped - self._rec_scroll) >= 1:
+                    self._vel = 0.0
+                self._rec_scroll = clamped
+        elif page == "waterfall":
+            widgets.draw_header(
+                img, theme, title=title, sdr_ok=sdr_ok, clock=clock, hits=hits, locale=loc,
+            )
+            start = int(wf_page) * WF_MAX_COLS
+            chunk = relays[start : start + WF_MAX_COLS]
+            panels = []
+            for r in chunk:
+                rid = str(r.get("id") or "")
+                panels.append(
+                    {
+                        "id": rid,
+                        "name": r.get("name") or rid,
+                        "frequency_hz": r.get("frequency_hz") or 0,
+                        "image": self._wf_imgs.get(rid),
+                    }
+                )
+            widgets.draw_waterfall_page(
+                img,
+                theme,
+                panels=panels,
+                monitored_ids=monitored,
+                hits=hits,
+                locale=loc,
+            )
+        elif page == "player":
+            self._ensure_player_pages()
+            rows = self._player_page_rows()
+            segs_map: dict[str, list] = {}
+            fp_st = self.file_player.status() if self.file_player else {}
+            # Marker der laufenden Aufnahme folgen
+            if interactive and fp_st.get("playing"):
+                try:
+                    rid_fp = str(fp_st.get("relay_id") or "")
+                    path_fp = str(fp_st.get("path") or "")
+                    pos_s = float(fp_st.get("position_s") or 0)
+                    if rid_fp and path_fp:
+                        from config_loader import load_config
+
+                        cfg = load_config(self._config_path) if self._config_path else None
+                        raw = dict(self._raw_cfg or {})
+                        if cfg is not None:
+                            for seg in self._player_state.segments(raw, cfg, rid_fp):
+                                if seg.get("path") == path_fp:
+                                    self._player_state.t_ms = int(seg["start_ms"] + pos_s * 1000)
+                                    break
+                except Exception:
+                    pass
+            try:
+                from config_loader import load_config
+
+                cfg = load_config(self._config_path) if self._config_path else None
+                raw = dict(self._raw_cfg or {})
+                if cfg is not None:
+                    for row in rows:
+                        rid = str(row.get("id") or "")
+                        if rid:
+                            segs_map[rid] = self._player_state.segments(raw, cfg, rid)
+            except Exception as e:
+                log.debug("player segs: %s", e)
+            clamped = widgets.draw_player_page(
+                img,
+                theme,
+                rows=rows,
+                scroll=int(self._player_scroll),
+                t_ms=int(self._player_state.t_ms),
+                span_ms=int(self._player_state.span_ms),
+                segments_by_relay=segs_map,
+                active_relay=str(self._player_state.active_relay or ""),
+                file_playing=bool(fp_st.get("playing")),
+                file_relay=str(fp_st.get("relay_id") or ""),
+                hits=hits,
+                locale=loc,
+            )
+            if interactive:
+                if abs(clamped - self._player_scroll) >= 1:
+                    self._vel = 0.0
+                self._player_scroll = clamped
+            widgets.draw_header(
+                img, theme, title=title, sdr_ok=sdr_ok, clock=clock, hits=hits, locale=loc,
+            )
+        elif page == "analyze":
+            widgets.draw_header(
+                img, theme, title=title, sdr_ok=sdr_ok, clock=clock, hits=hits, locale=loc,
+            )
+            if interactive:
+                self._update_anal_metrics()
+            name = self._anal_relay
+            mhz = ""
+            for r in relays:
+                if str(r.get("id") or "") == self._anal_relay:
+                    name = str(r.get("name") or self._anal_relay)
+                    try:
+                        mhz = f"{float(r.get('frequency_hz') or 0) / 1e6:.3f} MHz"
+                    except Exception:
+                        mhz = ""
+                    break
+            widgets.draw_analyze_page(
+                img,
+                theme,
+                title=name,
+                subtitle=mhz,
+                metrics=self._anal_metrics,
+                hits=hits,
+                locale=loc,
+            )
+        else:
+            widgets.draw_header(
+                img, theme, title=title, sdr_ok=sdr_ok, clock=clock, hits=hits, locale=loc,
+            )
+
     def _render(self) -> None:
         if not self._lcd or not self._lcd.ok or self._theme is None or Image is None:
             return
         w, h = int(self.td["width"]), int(self.td["height"])
-        img = Image.new("RGB", (w, h), self._theme.rgb("bg"))
-        hits: list[widgets.HitRect] = []
         callsign = str(self.td.get("callsign") or "").strip()
         title = f"WebSDR {callsign}".strip()
-        # Status (HTTP) höchstens alle 0,35 s holen – Scroll-Frames kommen schneller
         now = time.time()
         if now - self._relay_cache_t >= 0.35:
             self._relay_cache = self._collect_relays()
             self._relay_cache_t = now
         relays, sdr_ok = self._relay_cache
+        wf_count = self._wf_page_count(len(relays)) if relays else 1
+        if self._wf_page >= wf_count:
+            self._wf_page = max(0, wf_count - 1)
         clock = datetime.now().strftime("%H:%M")
         astat = self.audio.status() if self.audio else {}
         monitored = {str(x) for x in (astat.get("monitored_relays") or [])}
         active_id = str(astat.get("relay_id") or "")
-        # Aktives Sprechen: Liste so scrollen, dass die Station mittig liegt
-        if active_id and active_id != self._last_active_id and not self._dragging:
-            self._scroll_active_to_center(relays, active_id, h)
-        self._last_active_id = active_id
-        # Liste zuerst (angeschnittene Zeilen), dann Header/Footer darüber
-        clamped = widgets.draw_relay_list(
-            img,
-            self._theme,
-            relays=relays,
-            scroll=int(self._scroll),
-            active_id=active_id,
-            monitored_ids=monitored,
-            playing=bool(astat.get("playing")),
-            hits=hits,
-        )
-        if abs(clamped - self._scroll) >= 1:
-            self._vel = 0.0  # Anschlag erreicht -> Auslauf beenden
-        self._scroll = clamped
-        widgets.draw_header(img, self._theme, title=title, sdr_ok=sdr_ok, clock=clock, hits=hits)
-        active_name = ""
-        rid = str(astat.get("relay_id") or "")
-        for r in relays:
-            if r.get("id") == rid:
-                active_name = str(r.get("name") or rid)
-                break
-        if not active_name and monitored:
-            active_name = f"{len(monitored)} Relais gewählt"
-        widgets.draw_footer(
-            img,
-            self._theme,
-            playing=bool(astat.get("playing")),
-            active_name=active_name or rid,
-            volume=int(astat.get("volume", 50)),
-            muted=bool(astat.get("muted")),
-            hits=hits,
-        )
+        loc = self._locale()
+        ctx = {
+            "relays": relays,
+            "sdr_ok": sdr_ok,
+            "title": title,
+            "clock": clock,
+            "locale": loc,
+            "monitored": monitored,
+            "active_id": active_id,
+            "astat": astat,
+        }
+
+        # Wasserfälle vor dem Zeichnen aktualisieren (auch für Nachbar-WF-Seite)
+        if self._page == "waterfall" or (
+            self._slide_to is not None and self._slide_to[0] == "waterfall"
+        ):
+            self._update_waterfalls(relays)
+
+        sliding = abs(self._slide_x) > 0.5 and self._page != "analyze"
+        hits: list[widgets.HitRect] = []
+
+        cur_idx = self._stack_page_index()
+        if sliding:
+            img_from = Image.new("RGB", (w, h), self._theme.rgb("bg"))
+            self._paint_page(
+                img_from,
+                page=self._page,
+                wf_page=cur_idx,
+                hits=[],
+                interactive=False,
+                ctx=ctx,
+            )
+            canvas = Image.new("RGB", (w, h), self._theme.rgb("bg"))
+            ox = int(round(self._slide_x))
+            # Aktuelle Seite folgt dem Finger
+            canvas.paste(img_from, (ox, 0))
+            if self._slide_to is not None:
+                img_to = Image.new("RGB", (w, h), self._theme.rgb("bg"))
+                to_page, to_wf = self._slide_to
+                self._paint_page(
+                    img_to,
+                    page=to_page,
+                    wf_page=to_wf,
+                    hits=[],
+                    interactive=False,
+                    ctx=ctx,
+                )
+                # Nachbar schiebt sich von der Seite rein
+                if ox >= 0:
+                    canvas.paste(img_to, (ox - w, 0))
+                else:
+                    canvas.paste(img_to, (ox + w, 0))
+            img = canvas
+        else:
+            img = Image.new("RGB", (w, h), self._theme.rgb("bg"))
+            self._paint_page(
+                img,
+                page=self._page,
+                wf_page=cur_idx,
+                hits=hits,
+                interactive=True,
+                ctx=ctx,
+            )
+
         with self._lock:
             self._hits = hits
-        # Vollbild → RGB565
         self._lcd.update_rect(0, 0, w, h, _to_rgb565(img))
 
     def _loop(self) -> None:
         while not self._stop.is_set():
             speech_id = self._active_speech_relay()
-            # Während mitgehörter Sprache Display nicht abschalten
             if speech_id:
                 self._last_activity = time.time()
             auto_off = bool(self.td.get("auto_off_enabled", True))
@@ -608,7 +1737,6 @@ class DisplayApp:
             if auto_off and not self._standby and (time.time() - self._last_activity) >= secs:
                 self._enter_standby()
             if self._standby:
-                # Aufwecken: Touch, INT-Fallback, oder Sprache auf mitgehörtem Kanal
                 if self._touch and self._int_usable and self.td.get("wake_on_touch", True):
                     if self._touch.int_active():
                         self._wake()
@@ -618,25 +1746,40 @@ class DisplayApp:
                     continue
                 time.sleep(0.05)
                 continue
-            # Auslauf nach dem Wischen (Trägheit) bzw. Auto-Scroll zur aktiven Station
             now = time.time()
             dt = min(0.1, now - self._last_frame_t)
             animating = False
-            if self._auto_scroll_to is not None and not self._dragging:
+            if self._slide_anim:
+                target = float(self._slide_target)
+                delta = target - float(self._slide_x)
+                # zügiges Einrasten (~180–220 ms)
+                step = delta * min(1.0, 14.0 * dt)
+                if abs(step) < 6.0 and abs(delta) > 0.5:
+                    step = 6.0 if delta > 0 else -6.0
+                self._slide_x += step
+                if abs(target - self._slide_x) <= 3.0:
+                    self._slide_x = target
+                    self._finish_slide_anim()
+                animating = True
+            elif self._page == "relays" and self._auto_scroll_to is not None and not self._dragging:
                 target = float(self._auto_scroll_to)
                 delta = target - float(self._scroll)
                 if abs(delta) < 1.5:
                     self._scroll = target
                     self._auto_scroll_to = None
                 else:
-                    # Weiches Annähern (~8×/s) – wirkt wie „Rutschen“
                     step = delta * min(1.0, 8.0 * dt)
                     if abs(step) < 2.0:
                         step = 2.0 if delta > 0 else -2.0
                     self._scroll += step
                     animating = True
-            elif self._vel and not self._dragging:
-                self._scroll += self._vel * dt
+            elif self._page in ("relays", "recordings", "player") and self._vel and not self._dragging:
+                if self._page == "relays":
+                    self._scroll += self._vel * dt
+                elif self._page == "recordings":
+                    self._rec_scroll += self._vel * dt
+                else:
+                    self._player_scroll += self._vel * dt
                 self._vel *= math.exp(-3.5 * dt)
                 if abs(self._vel) < 25:
                     self._vel = 0.0
@@ -646,10 +1789,21 @@ class DisplayApp:
                 self._render()
             except Exception as e:
                 log.debug("render: %s", e)
-            # Bei Scroll/Auslauf/Auto-Zentrierung sofort das nächste Bild
-            if animating or self._dragging or self._auto_scroll_to is not None:
+            sliding = self._hdragging or self._slide_anim or abs(self._slide_x) > 0.5
+            if animating or self._dragging or sliding or self._auto_scroll_to is not None:
                 self._dirty.clear()
-                time.sleep(0.005)
+                time.sleep(0.008 if sliding else 0.005)
+            elif self._page == "analyze":
+                # ~20–25 fps: Audioanalyse soll dem Signal folgen
+                self._dirty.wait(0.04)
+                self._dirty.clear()
+            elif self._page == "player":
+                fp_on = bool(self.file_player and self.file_player.status().get("playing"))
+                self._dirty.wait(0.05 if fp_on or self._player_scrubbing else 0.2)
+                self._dirty.clear()
+            elif self._page == "waterfall":
+                self._dirty.wait(0.12)
+                self._dirty.clear()
             else:
                 self._dirty.wait(0.35)
                 self._dirty.clear()

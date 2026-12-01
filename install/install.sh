@@ -33,6 +33,7 @@ export DEBIAN_FRONTEND=noninteractive
 echo "[1/8] Pakete …"
 apt-get update -y
 apt-get install -y \
+  ffmpeg \
   python3 python3-venv python3-pip \
   libopenblas0 \
   rtl-sdr librtlsdr0 \
