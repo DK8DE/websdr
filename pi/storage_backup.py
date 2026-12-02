@@ -350,6 +350,16 @@ def restore_bundle_from_source(
                     src = bdir / name_f
                     if src.is_file():
                         shutil.copy2(src, site / name_f)
+            # SQLite-Katalog von derselben Platte (nicht die leere Frischinstall-DB)
+            try:
+                from db_backup import restore_latest_from_root
+
+                dok, dmsg = restore_latest_from_root(root, load_config())
+                imsg = f"{imsg} DB: {dmsg}"
+                if not dok:
+                    imsg = f"{imsg}"
+            except Exception as exc:  # noqa: BLE001
+                imsg = f"{imsg} DB-Restore fehlgeschlagen: {exc}"
             # Gutes Bundle nach Sanitize zurückspiegeln (force, inkl. History)
             try:
                 write_bundle_to_root(root, load_config().raw, force=True)

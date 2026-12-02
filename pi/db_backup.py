@@ -36,6 +36,8 @@ KEEP_DISK = 14
 INTERVAL_S = 24 * 3600
 DISK_SUBDIR = Path("backup") / "db"
 SAFETY_TAGS = ("prerestore", "prerebuild")  # Sicherheitskopien: nie automatisch als "neuester Stand" gewählt
+# Leere Frischinstall-DBs (postmigrate) sind gzip nur wenige KB – nicht als „latest“ wählen/spiegeln
+MIN_USABLE_SNAP_BYTES = 32_000
 NAME_RE = re.compile(r"^websdr-db-(\d{8}T\d{6}Z)(?:-([a-z0-9_]+))?\.sqlite\.gz$")
 
 
@@ -153,13 +155,32 @@ def create_snapshot(tag: str = "") -> Path:
 # ------------------------------------------------------------------ Auflisten / Rotieren
 
 def _disk_dirs(raw: Optional[dict[str, Any]]) -> list[tuple[str, Path]]:
-    from player_sources import fs_roots
-
+    """Angehängte USB/NAS – für Listing auch disabled aber gemountet (Recovery)."""
     if raw is None:
         from config_loader import load_config
 
         raw = load_config().raw
-    return [(n, r / DISK_SUBDIR) for n, r in fs_roots(raw)]
+    try:
+        from storage_backup import discover_disk_roots
+
+        roots = discover_disk_roots(raw)
+    except Exception:  # noqa: BLE001
+        from player_sources import fs_roots
+
+        roots = fs_roots(raw)
+    return [(n, r / DISK_SUBDIR) for n, r in roots]
+
+
+def _usable_entries(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Ohne Safety-Tags und ohne winzige (leere) Snapshots."""
+    out: list[dict[str, Any]] = []
+    for e in entries:
+        if e.get("tag") in SAFETY_TAGS:
+            continue
+        if int(e.get("size") or 0) < MIN_USABLE_SNAP_BYTES:
+            continue
+        out.append(e)
+    return out
 
 
 def _entries_in(directory: Path, where: str) -> list[dict[str, Any]]:
@@ -238,6 +259,13 @@ def mirror_latest(raw: Optional[dict[str, Any]] = None) -> list[str]:
     if not local:
         return []
     snap = Path(local[0]["path"])
+    try:
+        if snap.stat().st_size < MIN_USABLE_SNAP_BYTES:
+            # Leere Frisch-DB nicht auf NAS/USB legen (verdeckt sonst gute Snapshots als „latest“)
+            _log(f"DB-Spiegel übersprungen: lokaler Snapshot zu klein ({snap.name})")
+            return []
+    except OSError:
+        return []
     done: list[str] = []
     for name, d in _disk_dirs(raw):
         if (d / snap.name).is_file() and (d / snap.name).stat().st_size == snap.stat().st_size:
@@ -293,8 +321,12 @@ def _resolve(spec: str, raw: Optional[dict[str, Any]]) -> Optional[Path]:
     """spec: 'latest', Dateiname eines Snapshots oder voller Pfad."""
     spec = (spec or "").strip()
     if spec in ("", "latest"):
-        for e in list_snapshots(raw):
-            if e["tag"] not in SAFETY_TAGS:
+        all_e = list_snapshots(raw)
+        usable = _usable_entries(all_e)
+        if usable:
+            return Path(usable[0]["path"])
+        for e in all_e:
+            if e.get("tag") not in SAFETY_TAGS:
                 return Path(e["path"])
         return None
     p = Path(spec)
@@ -304,6 +336,24 @@ def _resolve(spec: str, raw: Optional[dict[str, Any]]) -> Optional[Path]:
         if e["name"] == spec:
             return Path(e["path"])
     return None
+
+
+def restore_latest_from_root(root: Path, cfg: Any = None) -> tuple[bool, str]:
+    """
+    Neuesten brauchbaren DB-Snapshot unter <root>/backup/db wiederherstellen.
+    Für Config-Restore von USB/NAS: gleiche Platte, nicht die leere Frisch-DB.
+    """
+    d = Path(root) / DISK_SUBDIR
+    entries = sorted(_entries_in(d, "disk"), key=lambda e: e["ts"], reverse=True)
+    usable = _usable_entries(entries)
+    if not usable:
+        if entries:
+            return False, (
+                f"Nur leere/kleine DB-Snapshots unter {d} "
+                f"(min. {MIN_USABLE_SNAP_BYTES // 1000} kB nötig)"
+            )
+        return False, f"Kein DB-Snapshot unter {d}"
+    return restore_snapshot(usable[0]["path"], cfg)
 
 
 def _gunzip_to(src: Path, dst: Path) -> None:

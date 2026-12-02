@@ -856,7 +856,7 @@
   "backup.mirror_none": "No mounted USB/NAS target.",
   "backup.disk_opts_saved": "Backup options saved",
   "backup.restore_disk_h": "Restore from USB/NAS",
-  "backup.restore_disk_help": "Bundles on mounted USB/NAS (even if the target is still off locally). Missing USB/NAS disks are disabled after restore; settings are kept. An empty fresh install no longer overwrites a richer backup.",
+  "backup.restore_disk_help": "Config bundle and SQLite catalog from mounted USB/NAS. Missing USB/NAS disks are disabled after restore. An empty fresh install no longer overwrites a richer backup; tiny DB snapshots are skipped.",
   "backup.restore_disk_confirm": "Restore config from disk?",
   "backup.restore_disk_btn": "Restore",
   "backup.restore_none": "Restore none",
