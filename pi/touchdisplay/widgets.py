@@ -427,6 +427,7 @@ def draw_system_dashboard(
     db: dict | None = None,
     ntp: dict | None = None,
     locale: str = "de",
+    ap_active: bool = False,
 ) -> None:
     """System-Dashboard: Speicher, CPU/RAM/Temp, Netz/Dienste, DB/Zeitserver."""
     draw = ImageDraw.Draw(img)
@@ -550,6 +551,16 @@ def draw_system_dashboard(
         [pad, y, pad + left_w, y + mid_h], radius=10, fill=card, outline=line, width=1,
     )
     _text(draw, (pad + 10, y + 6), _t(locale, "lcd.net"), theme.font_xs, muted)
+    if ap_active:
+        ap_lbl = _t(locale, "lcd.accesspoint")
+        ap_w = _text_w(draw, ap_lbl, theme.font_xs)
+        _text(
+            draw,
+            (pad + left_w - 10 - ap_w, y + 6),
+            ap_lbl,
+            theme.font_xs,
+            theme.rgb("status_ok"),
+        )
     ip_txt = ips[0] if ips else _t(locale, "lcd.no_ip")
     _text(
         draw, (pad + 10, y + 22),

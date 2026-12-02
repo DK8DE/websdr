@@ -117,6 +117,7 @@
   "lcd.ram": "RAM",
   "lcd.temp": "Temp",
   "lcd.net": "Net",
+  "lcd.accesspoint": "Access point",
   "lcd.services": "Services",
   "lcd.no_ip": "no IP",
   "lcd.db": "Database",

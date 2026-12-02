@@ -43,7 +43,8 @@ apt-get install -y \
   soapysdr-module-bladerf \
   lame cifs-utils exfatprogs \
   sqlite3 \
-  network-manager usbutils curl ca-certificates
+  network-manager hostapd dnsmasq iw rfkill \
+  usbutils curl ca-certificates
 # Airspy HF+ / bladeRF-Tools: nur wenn im Distro-Repo (Trixie+ / optional)
 apt-get install -y soapysdr-module-airspyhf 2>/dev/null || true
 apt-get install -y bladerf 2>/dev/null || true
@@ -314,7 +315,11 @@ else
     systemctl start websdr-display-autodetect.service 2>/dev/null || true
   fi
 fi
-# Fallback-AP: NM-Profil (SSID WebSDR / Passwort hamradio) + Watchdog-Timer
+# Fallback-AP: hostapd (Pi 5) – System-Units nicht autostarten, Watchdog steuert
+systemctl disable --now hostapd 2>/dev/null || true
+systemctl mask hostapd 2>/dev/null || true
+systemctl disable --now dnsmasq 2>/dev/null || true
+# Fallback-AP: Profil/Land + Watchdog-Timer
 echo "Fallback-AP Profil + Timer …"
 sudo -u "$REAL_USER" "$WEBSDR_HOME/venv/bin/python" - "$WEBSDR_HOME" <<'PY' || true
 import json, sys

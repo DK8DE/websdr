@@ -1272,9 +1272,18 @@ class DisplayApp:
                 v = int(min(255, max(0, round(50 + 205 * ((raw / 255.0) ** 1.05) * dim))))
                 pix[x, 0] = _PALETTE[v]
 
+    def _fallback_ap_active(self) -> bool:
+        try:
+            from network_nm import fallback_ap_active
+
+            return bool(fallback_ap_active())
+        except Exception:
+            return False
+
     def _local_ips(self) -> list[str]:
         # LAN-Rettung 192.168.4.2 und AP 192.168.4.1 nicht mit echter DHCP-IP vermischen
         fallback_ips = {"192.168.4.1", "192.168.4.2"}
+        ap_ip = "192.168.4.1"
         primary: list[str] = []
         fallback: list[str] = []
         try:
@@ -1299,7 +1308,12 @@ class DisplayApp:
                 s.close()
             except Exception:
                 pass
-        # Mit echter LAN/WLAN-IP: Rettungs-/AP-Adressen ausblenden (sonst „zwei IPs“)
+        # AP aktiv: 4.1 mit anzeigen (auch neben LAN), sonst Rettungs-IPs ausblenden
+        if self._fallback_ap_active():
+            ordered = [p for p in primary if p != ap_ip]
+            if ap_ip not in ordered:
+                ordered.append(ap_ip)
+            return ordered[:2]
         if primary:
             return primary[:2]
         return ips[:2]
@@ -1389,6 +1403,7 @@ class DisplayApp:
             "db": db_info,
             "ntp": ntp_info,
             "rec_counts": self._recording_counts(relays),
+            "ap_active": self._fallback_ap_active(),
         }
         self._dash_cache = data
         self._dash_cache_t = now
@@ -1559,6 +1574,7 @@ class DisplayApp:
                 db=dash.get("db") or {},
                 ntp=dash.get("ntp") or {},
                 locale=loc,
+                ap_active=bool(dash.get("ap_active")),
             )
         elif page == "recordings":
             widgets.draw_header(

@@ -29,13 +29,23 @@ from runtime_home import SERVICE_PREFIX  # noqa: E402
 TIMER_UNIT = f"{SERVICE_PREFIX}-net-rollback.timer"
 
 # Fallback-Access-Point (Hotspot ohne Uplink)
+# Pi 5 / brcmfmac: NetworkManager-SoftAP oft ohne sichtbaren Beacon (P2P-Konflikt).
+# Deshalb hostapd + dnsmasq; NM-Profil nur noch Fallback/Altlast.
 FALLBACK_AP_CONN = "websdr-fallback-ap"
 FALLBACK_AP_SSID = "WebSDR"
 FALLBACK_AP_PASSWORD = "hamradio"
 FALLBACK_AP_ADDRESS = "192.168.4.1/24"
+FALLBACK_AP_IP = FALLBACK_AP_ADDRESS.split("/")[0]
 FALLBACK_AP_GRACE_S = 20
 # Ohne gesetztes WLAN-Land (country 00) sendet der Pi oft keinen sichtbaren Beacon
 FALLBACK_AP_COUNTRY = "DE"
+FALLBACK_AP_CHANNEL = 6
+FALLBACK_AP_DIR = RUN_DIR / "fallback-ap"
+FALLBACK_HOSTAPD_CONF = FALLBACK_AP_DIR / "hostapd.conf"
+FALLBACK_DNSMASQ_CONF = FALLBACK_AP_DIR / "dnsmasq.conf"
+FALLBACK_HOSTAPD_PID = FALLBACK_AP_DIR / "hostapd.pid"
+FALLBACK_DNSMASQ_PID = FALLBACK_AP_DIR / "dnsmasq.pid"
+FALLBACK_HOSTAPD_LOG = FALLBACK_AP_DIR / "hostapd.log"
 
 # LAN-DHCP-Rettungs-IP (zusätzlich zu DHCP): direkter Ethernet-Zugang ohne Router-DHCP
 FALLBACK_LAN_IP = "192.168.4.2"
@@ -1276,7 +1286,86 @@ def should_run_fallback_ap(raw: Optional[dict[str, Any]] = None) -> tuple[bool, 
     return True, "ok"
 
 
+def _pidfile_alive(path: Path) -> bool:
+    try:
+        pid = int(path.read_text(encoding="utf-8").strip().splitlines()[0])
+    except (OSError, ValueError, IndexError):
+        return False
+    if pid <= 1:
+        return False
+    code, _, _ = _run(["kill", "-0", str(pid)], sudo=True, timeout=5)
+    return code == 0
+
+
+def _wifi_ifname() -> str:
+    st = wifi_status()
+    ifname = (st.get("device") or "").strip()
+    if ifname:
+        return ifname
+    devs = wifi_devices()
+    if devs:
+        return str(devs[0].get("device") or "wlan0")
+    return "wlan0"
+
+
+def _iw_dev_info(ifname: str) -> str:
+    for iw in ("/usr/sbin/iw", "/sbin/iw", "iw"):
+        code, out, _ = _run([iw, "dev", ifname, "info"], timeout=10)
+        if code == 0:
+            return out
+    return ""
+
+
+def _ap_beacon_ok(info: str, ssid: str) -> bool:
+    if not re.search(r"(?i)type\s+AP\b", info):
+        return False
+    if ssid and not re.search(rf"(?im)^\s*ssid\s+{re.escape(ssid)}\s*$", info):
+        return False
+    m = re.search(r"(?i)channel\s+(\d+)\s+\((\d+)\s*MHz\)", info)
+    if not m:
+        return False
+    return 2400 <= int(m.group(2)) <= 2500
+
+
+def _hostapd_available() -> bool:
+    for p in ("/usr/sbin/hostapd", "/sbin/hostapd", "hostapd"):
+        code, out, _ = _run(["bash", "-c", f"command -v {p}"], timeout=5)
+        if code == 0 and (out or p).strip():
+            return True
+    return Path("/usr/sbin/hostapd").is_file()
+
+
+def _stop_pidfile(path: Path, name: str) -> None:
+    if not path.is_file():
+        return
+    try:
+        pid = int(path.read_text(encoding="utf-8").strip().splitlines()[0])
+    except (OSError, ValueError, IndexError):
+        pid = 0
+    if pid > 1:
+        _run(["kill", str(pid)], sudo=True, timeout=5)
+        time.sleep(0.3)
+        _run(["kill", "-9", str(pid)], sudo=True, timeout=5)
+    try:
+        path.unlink(missing_ok=True)
+    except OSError:
+        _run(["rm", "-f", str(path)], sudo=True, timeout=5)
+    _ = name
+
+
+def _disable_wifi_p2p(ifname: str) -> None:
+    """P2P-Device beendet sonst oft den sichtbaren AP-Beacon (Pi 5: #channels<=1 mit AP)."""
+    for dev in (f"p2p-dev-{ifname}", "p2p-dev-wlan0"):
+        _run(["nmcli", "device", "disconnect", dev], sudo=True, timeout=15)
+    for iw in ("/usr/sbin/iw", "/sbin/iw", "iw"):
+        _run([iw, "dev", f"p2p-dev-{ifname}", "del"], sudo=True, timeout=10)
+        break
+
+
 def fallback_ap_active() -> bool:
+    # Nur laufender hostapd oder aktives NM-Profil – nicht allein iw-Restzustand
+    if _pidfile_alive(FALLBACK_HOSTAPD_PID):
+        return True
     code, out, _ = _run(
         ["nmcli", "-t", "-f", "NAME,TYPE,DEVICE", "connection", "show", "--active"]
     )
@@ -1284,9 +1373,7 @@ def fallback_ap_active() -> bool:
         return False
     for line in out.splitlines():
         parts = _split_nmcli_terse(line)
-        if not parts:
-            continue
-        if parts[0] == FALLBACK_AP_CONN:
+        if parts and parts[0] == FALLBACK_AP_CONN:
             return True
     return False
 
@@ -1295,13 +1382,11 @@ def fallback_ap_station_count() -> int:
     """Anzahl assoziierter WLAN-Clients am Fallback-AP (0 wenn aus/unbekannt)."""
     if not fallback_ap_active():
         return 0
-    st = wifi_status()
-    ifname = (st.get("device") or "wlan0").strip() or "wlan0"
+    ifname = _wifi_ifname()
     for iw in ("/usr/sbin/iw", "/sbin/iw", "iw"):
         code, out, _ = _run([iw, "dev", ifname, "station", "dump"], timeout=10)
         if code != 0:
             continue
-        # Jeder Block beginnt mit "Station aa:bb:…"
         return sum(1 for line in out.splitlines() if line.startswith("Station "))
     return 0
 
@@ -1554,79 +1639,192 @@ def ensure_fallback_ap_profile(
 
 
 def fallback_ap_down() -> tuple[bool, str]:
-    if not _fallback_ap_exists():
-        return True, "AP-Profil nicht vorhanden."
-    if not fallback_ap_active():
+    """hostapd/dnsmasq stoppen, NM-SoftAP aus, wlan wieder managed."""
+    ifname = _wifi_ifname()
+    notes: list[str] = []
+    was = fallback_ap_active() or _pidfile_alive(FALLBACK_HOSTAPD_PID)
+    _stop_pidfile(FALLBACK_DNSMASQ_PID, "dnsmasq")
+    _stop_pidfile(FALLBACK_HOSTAPD_PID, "hostapd")
+    _run(["pkill", "-f", f"hostapd.*{FALLBACK_HOSTAPD_CONF.name}"], sudo=True, timeout=5)
+    _run(["pkill", "-f", f"dnsmasq.*{FALLBACK_DNSMASQ_CONF.name}"], sudo=True, timeout=5)
+    if _fallback_ap_exists():
+        _run(["nmcli", "connection", "down", FALLBACK_AP_CONN], sudo=True, timeout=30)
+    # Interface aus AP-Mode holen (sonst bleibt iw auf type AP ohne hostapd)
+    _run(["ip", "link", "set", ifname, "down"], sudo=True, timeout=10)
+    _run(["ip", "addr", "flush", "dev", ifname], sudo=True, timeout=10)
+    for iw in ("/usr/sbin/iw", "/sbin/iw", "iw"):
+        _run([iw, "dev", ifname, "set", "type", "managed"], sudo=True, timeout=10)
+        break
+    _run(["nmcli", "device", "set", ifname, "managed", "yes"], sudo=True, timeout=20)
+    _run(["ip", "link", "set", ifname, "up"], sudo=True, timeout=10)
+    notes.append(ifname)
+    if not was:
         return True, "AP bereits aus."
-    code, out, err = _run(
-        ["nmcli", "connection", "down", FALLBACK_AP_CONN], sudo=True, timeout=45
+    return True, f"Fallback-AP aus ({', '.join(notes)})."
+
+
+def _write_hostapd_conf(ifname: str, ssid: str, password: str) -> None:
+    FALLBACK_AP_DIR.mkdir(parents=True, exist_ok=True)
+    text = (
+        f"interface={ifname}\n"
+        f"driver=nl80211\n"
+        f"ssid={ssid}\n"
+        f"country_code={FALLBACK_AP_COUNTRY}\n"
+        f"ieee80211d=1\n"
+        f"hw_mode=g\n"
+        f"channel={FALLBACK_AP_CHANNEL}\n"
+        f"ieee80211n=1\n"
+        f"wmm_enabled=1\n"
+        f"macaddr_acl=0\n"
+        f"auth_algs=1\n"
+        f"ignore_broadcast_ssid=0\n"
+        f"wpa=2\n"
+        f"wpa_passphrase={password}\n"
+        f"wpa_key_mgmt=WPA-PSK\n"
+        f"rsn_pairwise=CCMP\n"
     )
-    if code != 0:
-        return False, err or out or "AP down fehlgeschlagen"
-    return True, "Fallback-AP aus."
+    FALLBACK_HOSTAPD_CONF.write_text(text, encoding="utf-8")
+
+
+def _write_dnsmasq_conf(ifname: str) -> None:
+    FALLBACK_AP_DIR.mkdir(parents=True, exist_ok=True)
+    text = (
+        f"interface={ifname}\n"
+        f"bind-interfaces\n"
+        f"except-interface=lo\n"
+        f"dhcp-range=192.168.4.10,192.168.4.250,255.255.255.0,1h\n"
+        f"dhcp-option=3,{FALLBACK_AP_IP}\n"
+        f"dhcp-option=6,{FALLBACK_AP_IP}\n"
+        f"no-resolv\n"
+        f"log-queries\n"
+    )
+    FALLBACK_DNSMASQ_CONF.write_text(text, encoding="utf-8")
 
 
 def fallback_ap_up(
     ssid: str = FALLBACK_AP_SSID,
     password: str = FALLBACK_AP_PASSWORD,
 ) -> tuple[bool, str]:
-    ok, msg = ensure_fallback_ap_profile(ssid, password)
-    if not ok:
-        return False, msg
+    """
+    Sichtbaren Hotspot starten.
+    Primär hostapd (Pi 5: NM-SoftAP oft ohne Beacon wegen P2P/#channels).
+    """
+    ssid = (ssid or FALLBACK_AP_SSID).strip()[:32] or FALLBACK_AP_SSID
+    password = (password or FALLBACK_AP_PASSWORD).strip()
+    if len(password) < 8:
+        return False, "AP-Passwort mindestens 8 Zeichen."
+
     _cc_ok, cc_msg = ensure_wifi_country(FALLBACK_AP_COUNTRY)
-    # eth0 darf nicht parallel 192.168.4.2 halten – gleiches Subnetz wie AP 4.1
-    # ohne Carrier kein eth-up (sonst lange DHCP-Wartezeit vor dem Beacon)
     clear_lan_dhcp_fallback_address(reactivate=False)
     st = wifi_status()
     if st["radio"] == "disabled":
         wifi_radio_on()
-    # Client-Verbindungen am WLAN-Interface trennen, sonst kein AP
-    ifname = (st.get("device") or "").strip()
-    if ifname and st.get("connection") and st["connection"] != FALLBACK_AP_CONN:
+    ifname = _wifi_ifname()
+
+    # Alten SoftAP/hostapd sauber beenden
+    fallback_ap_down()
+
+    if not _hostapd_available():
+        # Notfall: altes NM-Profil (meist unsichtbar am Pi 5)
+        ok, msg = ensure_fallback_ap_profile(ssid, password, force=True)
+        if not ok:
+            return False, msg
+        _run(["nmcli", "connection", "up", FALLBACK_AP_CONN], sudo=True, timeout=60)
+        time.sleep(2)
+        info = _iw_dev_info(ifname)
+        if _ap_beacon_ok(info, ssid):
+            return True, f"Fallback-AP (NM) aktiv ({ssid}; {cc_msg})"
+        return False, f"hostapd fehlt und NM-Beacon unbrauchbar ({cc_msg}; {info[:120]!r})"
+
+    # NM darf wlan0 nicht anfassen; P2P-Device killen (Kanal-Konflikt mit AP)
+    if st.get("connection") and st["connection"] != FALLBACK_AP_CONN:
         _run(["nmcli", "device", "disconnect", ifname], sudo=True, timeout=30)
-    def _iw_info() -> str:
-        for iw in ("/usr/sbin/iw", "/sbin/iw", "iw"):
-            c2, o2, _ = _run([iw, "dev", ifname or "wlan0", "info"], timeout=10)
-            if c2 == 0:
-                return o2
-        return ""
+    _run(["nmcli", "device", "set", ifname, "managed", "no"], sudo=True, timeout=20)
+    _disable_wifi_p2p(ifname)
+    _run(["ip", "link", "set", ifname, "down"], sudo=True, timeout=10)
+    _run(["ip", "addr", "flush", "dev", ifname], sudo=True, timeout=10)
+    _run(["ip", "link", "set", ifname, "up"], sudo=True, timeout=10)
 
-    def _beacon_ok(info: str) -> bool:
-        if not re.search(r"(?i)type\s+AP\b", info):
-            return False
-        if ssid and not re.search(rf"(?im)^\s*ssid\s+{re.escape(ssid)}\s*$", info):
-            return False
-        # brcmfmac hängt nach dem Up manchmal kurz auf 5 GHz/managed – nur 2,4 GHz zählen
-        m = re.search(r"(?i)channel\s+(\d+)\s+\((\d+)\s*MHz\)", info)
-        if not m:
-            return False
-        mhz = int(m.group(2))
-        return 2400 <= mhz <= 2500
+    _write_hostapd_conf(ifname, ssid, password)
+    _write_dnsmasq_conf(ifname)
+    try:
+        FALLBACK_HOSTAPD_LOG.write_text("", encoding="utf-8")
+    except OSError:
+        pass
 
-    iw_info = ""
-    last_err = ""
-    for attempt in range(1, 6):
+    code, out, err = _run(
+        [
+            "/usr/sbin/hostapd",
+            "-B",
+            "-P",
+            str(FALLBACK_HOSTAPD_PID),
+            "-f",
+            str(FALLBACK_HOSTAPD_LOG),
+            str(FALLBACK_HOSTAPD_CONF),
+        ],
+        sudo=True,
+        timeout=30,
+    )
+    if code != 0:
+        # PATH-Variante
         code, out, err = _run(
-            ["nmcli", "connection", "up", FALLBACK_AP_CONN], sudo=True, timeout=60
+            [
+                "hostapd",
+                "-B",
+                "-P",
+                str(FALLBACK_HOSTAPD_PID),
+                "-f",
+                str(FALLBACK_HOSTAPD_LOG),
+                str(FALLBACK_HOSTAPD_CONF),
+            ],
+            sudo=True,
+            timeout=30,
         )
-        if code != 0:
-            last_err = err or out or "AP up fehlgeschlagen"
-            time.sleep(1.0)
-            continue
-        # Beacon braucht oft 1–3 s; zu früh ist Interface noch managed/5 GHz
-        for _wait in range(6):
-            time.sleep(1.0)
-            iw_info = _iw_info()
-            if _beacon_ok(iw_info):
-                return True, (
-                    f"Fallback-AP aktiv ({ssid} · "
-                    f"{FALLBACK_AP_ADDRESS.split('/')[0]}; {cc_msg}; try {attempt})."
-                )
-        last_err = f"kein stabiler 2,4‑GHz-Beacon: {iw_info[:160]!r}"
-        _run(["nmcli", "connection", "down", FALLBACK_AP_CONN], sudo=True, timeout=30)
-        time.sleep(1.0)
+    if code != 0:
+        fallback_ap_down()
+        return False, f"hostapd start fehlgeschlagen: {err or out}"
 
-    return False, f"AP ohne Beacon ({cc_msg}; {msg}; {last_err})."
+    info = ""
+    for _ in range(10):
+        time.sleep(0.5)
+        info = _iw_dev_info(ifname)
+        if _ap_beacon_ok(info, ssid):
+            break
+    else:
+        log_tail = ""
+        try:
+            log_tail = FALLBACK_HOSTAPD_LOG.read_text(encoding="utf-8", errors="replace")[-300:]
+        except OSError:
+            pass
+        fallback_ap_down()
+        return False, f"hostapd ohne Beacon ({cc_msg}; {info[:120]!r}; {log_tail!r})"
+
+    # IP erst nach sichtbarem Beacon – sonst zeigt das Display 4.1 ohne WLAN
+    _run(["ip", "addr", "replace", FALLBACK_AP_ADDRESS, "dev", ifname], sudo=True, timeout=10)
+    _run(
+        [
+            "/usr/sbin/dnsmasq",
+            f"--conf-file={FALLBACK_DNSMASQ_CONF}",
+            f"--pid-file={FALLBACK_DNSMASQ_PID}",
+            "--dhcp-leasefile=" + str(FALLBACK_AP_DIR / "dnsmasq.leases"),
+        ],
+        sudo=True,
+        timeout=20,
+    )
+    # dnsmasq oft schon als binary
+    if not _pidfile_alive(FALLBACK_DNSMASQ_PID):
+        _run(
+            [
+                "dnsmasq",
+                f"--conf-file={FALLBACK_DNSMASQ_CONF}",
+                f"--pid-file={FALLBACK_DNSMASQ_PID}",
+                "--dhcp-leasefile=" + str(FALLBACK_AP_DIR / "dnsmasq.leases"),
+            ],
+            sudo=True,
+            timeout=20,
+        )
+
+    return True, f"Fallback-AP aktiv ({ssid} · {FALLBACK_AP_IP}; hostapd; {cc_msg})."
 
 
 def sync_fallback_ap_from_config(raw: Optional[dict[str, Any]] = None) -> tuple[bool, str]:
@@ -1634,21 +1832,14 @@ def sync_fallback_ap_from_config(raw: Optional[dict[str, Any]] = None) -> tuple[
     cfg = fallback_ap_cfg(raw)
     want, reason = should_run_fallback_ap(raw)
     active = fallback_ap_active()
-    # Laufenden AP nicht alle 30s per connection-modify anfassen (Beacon stirbt sonst)
     if want and active:
         lan_ok, lan_msg = sync_lan_dhcp_fallback()
         return True, f"{lan_msg}; AP läuft ({reason})"
     if want:
-        # AP zuerst (LAN-Sync darf den Hotspot-Start nicht blockieren)
-        ok, msg = ensure_fallback_ap_profile(cfg["ssid"], cfg["password"])
-        if not ok:
-            return False, f"AP: {msg}"
         ok_u, msg_u = fallback_ap_up(cfg["ssid"], cfg["password"])
         lan_ok, lan_msg = sync_lan_dhcp_fallback()
         return ok_u and lan_ok, f"{lan_msg}; {msg_u}"
     if active:
-        # Uplink wieder da – AP trotzdem lassen, solange jemand verbunden ist
-        # (sonst stirbt der Hotspot mitten in der Config-Session am Handy)
         stations = fallback_ap_station_count()
         if stations > 0:
             lan_ok, lan_msg = sync_lan_dhcp_fallback()
@@ -1657,8 +1848,4 @@ def sync_fallback_ap_from_config(raw: Optional[dict[str, Any]] = None) -> tuple[
         lan_ok, lan_msg = sync_lan_dhcp_fallback()
         return ok_d and lan_ok, f"{lan_msg}; {msg_d} ({reason})"
     lan_ok, lan_msg = sync_lan_dhcp_fallback()
-    # Profil nur pflegen wenn AP aus ist (kein Stören eines aktiven Hotspots)
-    ok, msg = ensure_fallback_ap_profile(cfg["ssid"], cfg["password"])
-    if not ok:
-        return lan_ok, f"{lan_msg}; AP aus ({reason}); Profil: {msg}"
     return lan_ok, f"{lan_msg}; AP aus ({reason})"
