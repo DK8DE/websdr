@@ -739,6 +739,7 @@ def _connections(cfg, loc: str = "de") -> dict[str, Any]:
             "upload": _svc("upload"),
             "web": _svc("web"),
             "display": disp_svc,
+            "transcript": _svc("transcript"),
         },
     }
 
@@ -749,6 +750,65 @@ def recording_stats(cfg, *, heavy: bool) -> dict[str, Any]:
     return _STATS_CACHE.get(
         key, lambda: _recording_stats(cfg, heavy=heavy), seconds=45.0 if heavy else 20.0
     )
+
+
+def transcript_status(cfg) -> dict[str, Any]:
+    """Warteschlange / Fortschritt der lokalen Transkripte fürs Dashboard."""
+    from transcripts import transcript_cfg
+
+    tcfg = transcript_cfg(cfg.raw if hasattr(cfg, "raw") else cfg)
+    out: dict[str, Any] = {
+        "enabled": bool(tcfg.get("enabled")),
+        "model": str(tcfg.get("model") or ""),
+        "language": str(tcfg.get("language") or ""),
+        "counts": {
+            "pending": 0,
+            "running": 0,
+            "done": 0,
+            "error": 0,
+            "skipped": 0,
+        },
+        "running_stem": "",
+        "last_stem": "",
+        "last_status": "",
+        "last_text": "",
+        "last_error": "",
+        "last_updated": "",
+        "service_active": False,
+        "service_state": "unknown",
+    }
+    try:
+        for s in all_statuses():
+            if s.get("key") == "transcript":
+                out["service_active"] = s.get("active") == "active"
+                out["service_state"] = str(s.get("active") or "unknown")
+                break
+    except Exception:
+        pass
+    try:
+        import db
+
+        counts = db.transcript_counts()
+        out["counts"] = counts
+        row = db.get_conn().execute(
+            "SELECT stem, status, text, error, updated_utc FROM transcripts "
+            "ORDER BY updated_utc DESC LIMIT 1"
+        ).fetchone()
+        if row:
+            out["last_stem"] = str(row["stem"] or "")
+            out["last_status"] = str(row["status"] or "")
+            out["last_text"] = str(row["text"] or "")[:120]
+            out["last_error"] = str(row["error"] or "")[:160]
+            out["last_updated"] = str(row["updated_utc"] or "")
+        run = db.get_conn().execute(
+            "SELECT stem FROM transcripts WHERE status='running' "
+            "ORDER BY updated_utc DESC LIMIT 1"
+        ).fetchone()
+        if run:
+            out["running_stem"] = str(run["stem"] or "")
+    except Exception as exc:  # noqa: BLE001
+        out["last_error"] = str(exc)[:160]
+    return out
 
 
 def _ts_from_stem(name: str) -> str:
@@ -825,19 +885,21 @@ def build_dashboard(cfg, *, heavy: bool = True) -> dict[str, Any]:
     # Teure Teile parallel – cold start sonst Summe aus systemctl/NTP/SD-Scan
     from concurrent.futures import ThreadPoolExecutor
 
-    with ThreadPoolExecutor(max_workers=6) as pool:
+    with ThreadPoolExecutor(max_workers=7) as pool:
         f_store = pool.submit(storage_snapshot, cfg)
         f_conn = pool.submit(connections, cfg)
         f_stats = pool.submit(recording_stats, cfg, heavy=heavy)
         f_svcs = pool.submit(all_statuses)
         f_sys = pool.submit(system_info)
         f_panel = pool.submit(probe_local_panel, cfg)
+        f_tr = pool.submit(transcript_status, cfg)
         store = f_store.result()
         conn = f_conn.result()
         stats = f_stats.result()
         svcs = f_svcs.result()
         system = f_sys.result()
         panel = f_panel.result()
+        transcript = f_tr.result()
 
     multi = next((s for s in svcs if s["key"] == "multi-rx"), {})
 
@@ -921,6 +983,7 @@ def build_dashboard(cfg, *, heavy: bool = True) -> dict[str, Any]:
         "storage": store,
         "connections": conn,
         "stats": stats,
+        "transcript": transcript,
         "services": svcs,
         "display": {
             "state_key": sk,

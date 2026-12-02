@@ -1,0 +1,108 @@
+<!DOCTYPE html>
+<html lang="de" data-theme="dark" data-theme-mode="system">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title data-i18n="search.title">Transkript-Suche – WebSDR</title>
+<link rel="icon" href="favicon.ico" type="image/x-icon">
+<link rel="stylesheet" href="player.css?v=66">
+<link rel="stylesheet" href="theme-colors.css?v=1">
+<script src="consent.js?v=1"></script>
+<script src="lang.js?v=3"></script>
+<script src="theme.js?v=4"></script>
+<script src="branding.js?v=7"></script>
+</head>
+<body class="marks-body search-body">
+<header class="site-head">
+  <div class="head-inner">
+    <a class="brand" href="index.html" data-i18n-title="player.to_player" title="Zum Player" hidden></a>
+    <h1 data-i18n="search.heading">Suche</h1>
+    <div class="head-actions">
+      <a class="marks-link" href="index.html" data-i18n="player.to_player">Player</a>
+      <a class="marks-link" href="marks.html"><span data-i18n="player.marks_link">Markiert</span></a>
+      <button type="button" class="lang-toggle" data-lang-toggle data-lang="de" aria-label="Sprache">
+        <span data-lang-de class="active">DE</span><span class="lang-sep">|</span><span data-lang-en>EN</span>
+      </button>
+      <button type="button" class="help-btn" id="help-open"
+        data-i18n-title="player.help_open" data-i18n-aria="player.help_open"
+        title="Hilfe" aria-label="Hilfe" aria-haspopup="dialog" aria-controls="help-dialog">
+        <span class="help-q" aria-hidden="true">?</span>
+      </button>
+      <a class="search-link is-active" href="search.html"
+        data-i18n-title="player.search_link" data-i18n-aria="player.search_link"
+        title="Suche" aria-label="Suche" aria-current="page">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+      </a>
+      <button type="button" class="theme-cycle" data-theme-cycle data-theme-mode="system" aria-label="Darstellung: Auto">
+        <svg class="theme-icon theme-icon--system" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 0 1 0 18z" fill="currentColor" stroke="none"/></svg>
+        <svg class="theme-icon theme-icon--light" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><line x1="12" y1="2" x2="12" y2="4"/><line x1="12" y1="20" x2="12" y2="22"/><line x1="4.93" y1="4.93" x2="6.34" y2="6.34"/><line x1="17.66" y1="17.66" x2="19.07" y2="19.07"/><line x1="2" y1="12" x2="4" y2="12"/><line x1="20" y1="12" x2="22" y2="12"/><line x1="4.93" y1="19.07" x2="6.34" y2="17.66"/><line x1="17.66" y1="6.34" x2="19.07" y2="4.93"/></svg>
+        <svg class="theme-icon theme-icon--dark" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+      </button>
+    </div>
+  </div>
+</header>
+
+<dialog class="help-dialog" id="help-dialog" aria-labelledby="help-dialog-title">
+  <div class="help-dialog-card">
+    <header class="help-dialog-head">
+      <h2 id="help-dialog-title" data-i18n="search.help_title">Hilfe</h2>
+      <button type="button" class="help-dialog-close" data-help-close data-i18n-aria="player.help_close" aria-label="Schließen">×</button>
+    </header>
+    <div class="help-dialog-body" data-i18n="search.help_html" data-i18n-html="1"></div>
+  </div>
+</dialog>
+
+<main class="marks-page search-page">
+  <form class="search-form" id="search-form" action="#" method="get">
+    <label class="search-q-wrap">
+      <span class="sr-only" data-i18n="search.query">Suchbegriff</span>
+      <input type="search" id="search-q" name="q" autocomplete="off"
+        data-i18n-placeholder="search.query_ph" placeholder="Wort oder Rufzeichen …" required>
+    </label>
+    <label class="search-date">
+      <span data-i18n="search.from">Von</span>
+      <input type="date" id="search-from" name="from">
+    </label>
+    <label class="search-date">
+      <span data-i18n="search.to">Bis</span>
+      <input type="date" id="search-to" name="to">
+    </label>
+    <button type="submit" class="btn btn-search" id="btn-search" data-i18n="search.submit">Suchen</button>
+  </form>
+
+  <div class="marks-toolbar">
+    <label class="marks-all">
+      <input type="checkbox" id="sel-all"> <span data-i18n="marks.select_all">Alle auswählen</span>
+    </label>
+    <button type="button" class="btn btn-zip" id="btn-zip" disabled>
+      <svg viewBox="0 0 24 24"><path d="M11 3h2v10l3.5-3.5 1.4 1.4L12 16.8l-5.9-5.9 1.4-1.4L11 13zM5 19h14v2H5z"/></svg>
+      <span id="zip-label" data-i18n="marks.zip">Auswahl als ZIP</span>
+    </button>
+    <span class="marks-status" id="search-status"></span>
+  </div>
+
+  <div class="marks-empty" id="search-empty" hidden data-i18n="search.empty">Keine Treffer.</div>
+
+  <div class="marks-table-wrap">
+    <table class="marks-table" id="search-table" hidden>
+      <thead>
+        <tr>
+          <th class="col-check"></th>
+          <th data-i18n="marks.relay">Relais</th>
+          <th data-i18n="marks.time">Zeit</th>
+          <th data-i18n="marks.duration">Dauer</th>
+          <th data-i18n="search.snippet">Text</th>
+          <th class="col-actions" data-i18n="marks.actions">Aktionen</th>
+        </tr>
+      </thead>
+      <tbody id="search-body"></tbody>
+    </table>
+  </div>
+</main>
+
+<footer class="site-footer"><span id="site-footer-copy">2026 (C) DK8DE</span></footer>
+
+<script src="search.js?v=1"></script>
+</body>
+</html>

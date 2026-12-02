@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import argparse
 import logging
+import os
 import sys
 import time
 from pathlib import Path
@@ -25,6 +26,7 @@ import db  # noqa: E402
 from config_loader import load_config  # noqa: E402
 from transcripts import (  # noqa: E402
     load_sidecar,
+    relay_wants_transcript,
     sidecar_path,
     transcript_cfg,
     transcribe_mp3,
@@ -45,10 +47,14 @@ def _recordings_root(raw: dict) -> Path:
     return p
 
 
-def process_stem(stem: str, cfg: dict, rec_root: Path) -> bool:
+def process_stem(stem: str, cfg: dict, rec_root: Path, raw: dict | None = None) -> bool:
     row = db.get_recording(stem)
     if row is None:
         db.mark_transcript_error(stem, "Aufnahme nicht im Katalog")
+        return False
+    if raw is not None and not relay_wants_transcript(raw, str(row["relay"] or "")):
+        db.enqueue_transcript(stem, skip_reason="Relais: Transkript aus")
+        log.info("%s: übersprungen (Relais aus)", stem)
         return False
     d = db.locate_dir(rec_root, row)
     mp3 = d / row["mp3"]
@@ -105,6 +111,12 @@ def _refresh_index_and_deliver(day_dir: Path, stem: str, row) -> None:
             update_index_after_recording(meta_path)
         except Exception as exc:  # noqa: BLE001
             log.debug("Index nach Transkript: %s", exc)
+    try:
+        from transcript_search_export import mark_search_export_dirty
+
+        mark_search_export_dirty()
+    except Exception:
+        pass
     side = day_dir / f"{stem}.transcript.json"
     if not side.is_file():
         return
@@ -128,16 +140,20 @@ def _refresh_index_and_deliver(day_dir: Path, stem: str, row) -> None:
             log.debug("FTP-Sidecar nachliefern: %s", exc)
 
 
-def run_backfill(cfg: dict) -> dict:
+def run_backfill(cfg: dict, raw: dict | None = None) -> dict:
     bf = cfg.get("backfill") or {}
     if not bf.get("enabled", True):
         log.info("Backfill deaktiviert")
         return {"queued": 0, "scanned": 0}
+    allow = None
+    if raw is not None:
+        allow = lambda rid, _raw=raw: relay_wants_transcript(_raw, rid)
     stats = db.backfill_transcripts(
         batch_size=int(bf.get("batch_size") or 30),
         min_duration_s=float(cfg.get("min_duration_s") or 2.5),
         order=str(bf.get("order") or "newest"),
         force=False,
+        allow_relay=allow,
     )
     log.info(
         "Backfill: scanned=%s queued=%s skipped=%s already=%s",
@@ -166,12 +182,18 @@ def main() -> int:
         log.info("transcript.enabled=false – Worker beendet")
         return 0
 
+    try:
+        target_nice = max(0, min(19, int(cfg.get("nice") or 15)))
+        os.setpriority(os.PRIO_PROCESS, 0, target_nice)
+    except (OSError, PermissionError, AttributeError, ValueError):
+        pass
+
     n_stale = db.reset_stale_running_transcripts()
     if n_stale:
         log.info("hängende running-Jobs zurückgesetzt: %d", n_stale)
 
     if args.backfill:
-        run_backfill(cfg)
+        run_backfill(cfg, raw)
 
     rec_root = _recordings_root(raw)
     did = 0
@@ -182,11 +204,11 @@ def main() -> int:
                 break
             # Gelegentlich nachfüllen
             if cfg.get("backfill", {}).get("enabled", True):
-                run_backfill(cfg)
+                run_backfill(cfg, raw)
             time.sleep(max(5.0, float(args.loop_sleep)))
             continue
         try:
-            process_stem(stem, cfg, rec_root)
+            process_stem(stem, cfg, rec_root, raw)
             did += 1
         except Exception as exc:  # noqa: BLE001
             log.exception("%s", stem)

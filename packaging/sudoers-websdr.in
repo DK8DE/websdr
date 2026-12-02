@@ -34,7 +34,29 @@ Cmnd_Alias WEBSDR_CTL = \
   /bin/systemctl stop websdr-fallback-ap.timer, \
   /bin/systemctl restart websdr-fallback-ap.timer, \
   /bin/systemctl start websdr-fallback-ap.service, \
-  /bin/systemctl stop websdr-fallback-ap.service
+  /bin/systemctl stop websdr-fallback-ap.service, \
+  /bin/systemctl start websdr-transcript, /bin/systemctl start websdr-transcript.service, \
+  /bin/systemctl stop websdr-transcript, /bin/systemctl stop websdr-transcript.service, \
+  /bin/systemctl restart websdr-transcript, /bin/systemctl restart websdr-transcript.service, \
+  /bin/systemctl enable websdr-transcript, /bin/systemctl enable websdr-transcript.service, \
+  /bin/systemctl disable websdr-transcript, /bin/systemctl disable websdr-transcript.service, \
+  /bin/systemctl start aufzeichnen-transcript, /bin/systemctl start aufzeichnen-transcript.service, \
+  /bin/systemctl stop aufzeichnen-transcript, /bin/systemctl stop aufzeichnen-transcript.service, \
+  /bin/systemctl restart aufzeichnen-transcript, /bin/systemctl restart aufzeichnen-transcript.service, \
+  /bin/systemctl enable aufzeichnen-transcript, /bin/systemctl enable aufzeichnen-transcript.service, \
+  /bin/systemctl disable aufzeichnen-transcript, /bin/systemctl disable aufzeichnen-transcript.service, \
+  /bin/systemctl start websdr-transcript-backfill.timer, \
+  /bin/systemctl stop websdr-transcript-backfill.timer, \
+  /bin/systemctl restart websdr-transcript-backfill.timer, \
+  /bin/systemctl enable websdr-transcript-backfill.timer, \
+  /bin/systemctl disable websdr-transcript-backfill.timer, \
+  /bin/systemctl start aufzeichnen-transcript-backfill.timer, \
+  /bin/systemctl stop aufzeichnen-transcript-backfill.timer, \
+  /bin/systemctl restart aufzeichnen-transcript-backfill.timer, \
+  /bin/systemctl enable aufzeichnen-transcript-backfill.timer, \
+  /bin/systemctl disable aufzeichnen-transcript-backfill.timer, \
+  /bin/systemctl start websdr-transcript-backfill.service, \
+  /bin/systemctl start aufzeichnen-transcript-backfill.service
 
 Cmnd_Alias WEBSDR_MOUNT = \
   /bin/mount, /bin/umount, /usr/bin/mount, /usr/bin/umount, \
@@ -74,4 +96,8 @@ Cmnd_Alias WEBSDR_POWER = \
 Cmnd_Alias WEBSDR_UPDATE = \
   /bin/bash /home/__WEBSDR_USER__/websdr/bin/websdr_update_apply.sh
 
-__WEBSDR_USER__ ALL=(root) NOPASSWD: WEBSDR_CTL, WEBSDR_MOUNT, WEBSDR_USB, WEBSDR_NM, WEBSDR_TIME, WEBSDR_HOSTNAME, WEBSDR_POWER, WEBSDR_UPDATE
+Cmnd_Alias WEBSDR_TRANSCRIPT = \
+  /bin/bash /home/__WEBSDR_USER__/websdr/bin/transcript_svc_apply.sh *, \
+  /bin/bash /home/__WEBSDR_USER__/aufzeichnen/bin/transcript_svc_apply.sh *
+
+__WEBSDR_USER__ ALL=(root) NOPASSWD: WEBSDR_CTL, WEBSDR_MOUNT, WEBSDR_USB, WEBSDR_NM, WEBSDR_TIME, WEBSDR_HOSTNAME, WEBSDR_POWER, WEBSDR_UPDATE, WEBSDR_TRANSCRIPT

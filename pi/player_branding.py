@@ -229,6 +229,7 @@ def branding_from_player(player: dict[str, Any], raw: Optional[dict[str, Any]] =
         "hide_header": bool(player.get("hide_header")),
         "hide_footer": bool(player.get("hide_footer")),
         "marks_enabled": bool(player.get("marks_enabled", True)),
+        "search_enabled": False,
         "calendar_open": bool(player.get("calendar_open")),
         "start_zoom_min": normalize_zoom_min(player.get("start_zoom_min")),
         "default_theme": normalize_theme(player.get("default_theme")),
@@ -266,6 +267,14 @@ def branding_from_player(player: dict[str, Any], raw: Optional[dict[str, Any]] =
         data["live_embed_relays"] = resolve_live_embed_relays(player, cfg)
     except Exception:  # noqa: BLE001
         data["live_embed_relays"] = list(player.get("live_public_relays") or [])
+    try:
+        from transcripts import transcript_cfg
+
+        tcfg = transcript_cfg(raw if isinstance(raw, dict) else None)
+        # Online: Suche nur wenn Transkript an und publish
+        data["search_enabled"] = bool(tcfg.get("enabled") and tcfg.get("publish"))
+    except Exception:  # noqa: BLE001
+        data["search_enabled"] = False
     return data
 
 

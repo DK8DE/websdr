@@ -135,6 +135,14 @@ if [[ -d "$STAGING/packaging" ]]; then
     subst_unit "$STAGING/packaging/systemd/websdr-display.service" \
       > "/etc/systemd/system/${PREFIX}-display.service"
   fi
+  for _tr_src in websdr-transcript.service websdr-transcript-backfill.service websdr-transcript-backfill.timer; do
+    if [[ -f "$STAGING/packaging/systemd/${_tr_src}" ]]; then
+      _tr_dst="${_tr_src/websdr-/${PREFIX}-}"
+      subst_unit "$STAGING/packaging/systemd/${_tr_src}" \
+        | sed -e "s/websdr-transcript/${PREFIX}-transcript/g" \
+        > "/etc/systemd/system/${_tr_dst}"
+    fi
+  done
   if [[ -f "$STAGING/packaging/sudoers-websdr.in" ]]; then
     subst_unit "$STAGING/packaging/sudoers-websdr.in" > /etc/sudoers.d/websdr
     chmod 440 /etc/sudoers.d/websdr
@@ -173,6 +181,75 @@ else
   systemctl disable --now "${PREFIX}-display.service" 2>/dev/null || true
   systemctl reset-failed "${PREFIX}-display.service" 2>/dev/null || true
 fi
+# transcript-Config-Defaults ergänzen (ohne enabled zu erzwingen)
+if [[ -f "$APP_HOME/config.json" ]]; then
+  python3 - "$APP_HOME/config.json" <<'PY' || true
+import json, sys
+from pathlib import Path
+p = Path(sys.argv[1])
+try:
+    raw = json.loads(p.read_text(encoding="utf-8"))
+except Exception:
+    raise SystemExit(0)
+if not isinstance(raw, dict):
+    raise SystemExit(0)
+tr = raw.setdefault("transcript", {})
+if not isinstance(tr, dict):
+    raw["transcript"] = {}
+    tr = raw["transcript"]
+changed = False
+defs = {
+    "engine": "whisper_cpp", "model": "base", "language": "de",
+    "min_duration_s": 2.5, "threads": 2, "nice": 15,
+    "binary": "whisper-cli",
+    "model_path": str(p.parent / "models" / "ggml-base.bin"),
+    "publish": False,
+}
+for k, v in defs.items():
+    if k not in tr:
+        tr[k] = v
+        changed = True
+if "enabled" not in tr:
+    tr["enabled"] = False
+    changed = True
+bf = tr.setdefault("backfill", {})
+if not isinstance(bf, dict):
+    tr["backfill"] = {"enabled": True, "batch_size": 30, "order": "newest"}
+    changed = True
+else:
+    for k, v in (("enabled", True), ("batch_size", 30), ("order", "newest")):
+        if k not in bf:
+            bf[k] = v
+            changed = True
+if "live" not in tr or not isinstance(tr.get("live"), dict):
+    tr["live"] = {"enabled": False, "engine": "vosk", "model_path": ""}
+    changed = True
+if changed:
+    p.write_text(json.dumps(raw, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+PY
+fi
+
+# Transkript-Worker nur wenn in Config aktiv
+mkdir -p "$APP_HOME/models"
+chown "${USER_NAME}:${USER_NAME}" "$APP_HOME/models" || true
+if [[ -f "$APP_HOME/config.json" ]] && python3 -c "
+import json,sys
+c=json.load(open(sys.argv[1]))
+sys.exit(0 if (c.get('transcript') or {}).get('enabled') else 1)
+" "$APP_HOME/config.json" 2>/dev/null; then
+  systemctl enable "${PREFIX}-transcript.service" "${PREFIX}-transcript-backfill.timer" 2>/dev/null || true
+  systemctl restart "${PREFIX}-transcript.service" || systemctl start "${PREFIX}-transcript.service" || true
+  systemctl restart "${PREFIX}-transcript-backfill.timer" || systemctl start "${PREFIX}-transcript-backfill.timer" || true
+  # Nice-Drop-in aus Config
+  NICE=$(python3 -c "import json,sys;c=json.load(open(sys.argv[1]));print(int((c.get('transcript') or {}).get('nice') or 15))" "$APP_HOME/config.json" 2>/dev/null || echo 15)
+  if [[ -x "$APP_HOME/bin/transcript_svc_apply.sh" ]]; then
+    bash "$APP_HOME/bin/transcript_svc_apply.sh" "$NICE" || true
+  fi
+else
+  systemctl disable --now "${PREFIX}-transcript.service" 2>/dev/null || true
+  systemctl disable --now "${PREFIX}-transcript-backfill.timer" 2>/dev/null || true
+fi
+
 nohup bash -c "sleep 8; systemctl restart '${PREFIX}-web.service' || true" >/dev/null 2>&1 &
 
 rm -rf "$STAGING"

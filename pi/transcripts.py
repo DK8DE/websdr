@@ -23,12 +23,17 @@ DEFAULT_CFG: dict[str, Any] = {
     "model": "base",
     "language": "de",
     "min_duration_s": 2.5,
+    "threads": 2,
+    "nice": 15,
     "binary": "whisper-cli",
     "model_path": str(HOME / "models" / "ggml-base.bin"),
     "publish": False,
     "backfill": {"enabled": True, "batch_size": 30, "order": "newest"},
     "live": {"enabled": False, "engine": "vosk", "model_path": ""},
 }
+
+# Relais ohne explizites Feld → Transkript an
+RELAY_TRANSCRIPT_DEFAULT = True
 
 
 def transcript_cfg(raw: Optional[dict[str, Any]] = None) -> dict[str, Any]:
@@ -45,11 +50,42 @@ def transcript_cfg(raw: Optional[dict[str, Any]] = None) -> dict[str, Any]:
                 lv = dict(DEFAULT_CFG["live"])
                 lv.update(src["live"])
                 block["live"] = lv
-    mp = Path(str(block.get("model_path") or "")).expanduser()
+    model = str(block.get("model") or "base").strip().lower() or "base"
+    if model not in ("tiny", "base", "small", "medium"):
+        model = "base"
+    block["model"] = model
+    mp_raw = str(block.get("model_path") or "").strip()
+    mp = Path(mp_raw).expanduser() if mp_raw else (HOME / "models" / f"ggml-{model}.bin")
+    # Konventioneller Pfad unter models/ggml-*.bin folgt dem Modellnamen
+    if mp.parent.resolve() == (HOME / "models").resolve() and mp.name.startswith("ggml-"):
+        mp = HOME / "models" / f"ggml-{model}.bin"
     block["model_path"] = str(mp)
     block["min_duration_s"] = float(block.get("min_duration_s") or 2.5)
+    block["threads"] = max(1, min(8, int(block.get("threads") or 2)))
+    block["nice"] = max(0, min(19, int(block.get("nice") or 15)))
     block["enabled"] = bool(block.get("enabled"))
+    lang = str(block.get("language") or "de").strip().lower() or "de"
+    if lang not in ("de", "en", "auto", "fr", "nl", "it", "es", "pl", "cs"):
+        lang = "de"
+    block["language"] = lang
     return block
+
+
+def relay_wants_transcript(raw: Optional[dict[str, Any]], relay_id: str) -> bool:
+    """Pro-Relais-Schalter (Default an). -in → Eltern-Relais."""
+    rid = str(relay_id or "").strip()
+    if rid.endswith("-in"):
+        rid = rid[:-3]
+    if not rid or not isinstance(raw, dict):
+        return RELAY_TRANSCRIPT_DEFAULT
+    for entry in raw.get("relays") or []:
+        if not isinstance(entry, dict):
+            continue
+        if str(entry.get("id") or "") == rid:
+            if "transcript" not in entry:
+                return RELAY_TRANSCRIPT_DEFAULT
+            return bool(entry.get("transcript"))
+    return RELAY_TRANSCRIPT_DEFAULT
 
 
 def sidecar_path(mp3_or_dir: Path, stem: str) -> Path:
@@ -232,11 +268,13 @@ def transcribe_mp3(
             return False, "", [], (r.stderr or "ffmpeg fehlgeschlagen")[:300]
 
         out_base = tmp_p / "out"
+        threads = max(1, min(8, int(cfg.get("threads") or 2)))
         cmd = [
             binary,
             "-m", str(model),
             "-f", str(wav),
             "-l", lang,
+            "-t", str(threads),
             "-oj",
             "-of", str(out_base),
             "-nt",  # no timestamps in stdout

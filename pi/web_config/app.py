@@ -388,6 +388,7 @@ def _defaults_relay(cfg) -> dict:
         "enabled": True,
         "frequency_hz": 145_700_000.0,
         "record": True,
+        "transcript": True,
         "comment": "",
         "receiver": cfg.default_receiver_id,
         "modulation": "nfm",
@@ -409,6 +410,7 @@ def _relay_view(entry: dict, defaults: dict) -> dict:
         "enabled": bool(entry.get("enabled", True)),
         "frequency_hz": float(entry.get("frequency_hz", 0)),
         "record": bool(entry.get("record", True)),
+        "transcript": bool(entry.get("transcript", True)),
         "comment": entry.get("comment", ""),
         "receiver": str(entry.get("receiver") or "").strip(),
         "modulation": _norm_mod_ui(entry.get("modulation")),
@@ -1297,6 +1299,7 @@ def _save_relay(cfg, relay_id: str | None, is_new: bool):
         "enabled": "enabled" in request.form,
         "frequency_hz": int(mhz * 1e6),
         "record": "record" in request.form,
+        "transcript": "transcript" in request.form,
         "comment": request.form.get("comment") or "",
         "receiver": (request.form.get("receiver") or "").strip(),
         "modulation": _norm_mod_ui(request.form.get("modulation")),
@@ -2019,6 +2022,15 @@ def services_page():
         (storage_now.get("usb") or {}).get("enabled")
         or (storage_now.get("nas") or {}).get("enabled")
     )
+    from pathlib import Path as _Path
+
+    from transcripts import transcript_cfg as _tr_cfg
+
+    tr = _tr_cfg(load_config().raw)
+    tr_view = {
+        **tr,
+        "model_present": _Path(tr.get("model_path") or "").expanduser().is_file(),
+    }
     return render_template(
         "services.html",
         services=all_statuses(),
@@ -2029,7 +2041,160 @@ def services_page():
         notify_event_keys=_nt.EVENT_KEYS,
         notify_banner=notify_banner,
         notify_fill_targets=notify_fill_targets,
+        transcript=tr_view,
+        transcript_langs=[
+            ("de", "Deutsch"),
+            ("en", "English"),
+            ("auto", "Auto"),
+            ("fr", "Français"),
+            ("nl", "Nederlands"),
+            ("it", "Italiano"),
+            ("es", "Español"),
+            ("pl", "Polski"),
+            ("cs", "Čeština"),
+        ],
     )
+
+
+@app.route("/services/transcript", methods=["POST"])
+@login_required
+def transcript_settings_save():
+    """Transkript-Worker: Sprache, Priorität, Modell, Backfill speichern."""
+    from pathlib import Path as _Path
+
+    from transcripts import transcript_cfg as _tr_cfg
+
+    loc = getattr(g, "locale", "de")
+    if not check_csrf(session, request.form.get("csrf")):
+        _flash("flash.csrf", "err")
+        return redirect(url_for("services_page") + "#transcript")
+
+    action = (request.form.get("action") or "save").strip()
+    cfg = _cfg()
+    raw = deepcopy(cfg.raw)
+    block = dict(raw.get("transcript") or {})
+    prev = _tr_cfg(raw)
+
+    enabled = "tr_enabled" in request.form
+    block["enabled"] = enabled
+    lang = (request.form.get("tr_language") or "de").strip().lower()
+    if lang not in ("de", "en", "auto", "fr", "nl", "it", "es", "pl", "cs"):
+        lang = "de"
+    block["language"] = lang
+    model = (request.form.get("tr_model") or "base").strip().lower()
+    if model not in ("tiny", "base", "small", "medium"):
+        model = "base"
+    block["model"] = model
+    try:
+        block["nice"] = max(0, min(19, int(request.form.get("tr_nice") or 15)))
+    except ValueError:
+        block["nice"] = 15
+    try:
+        block["threads"] = max(1, min(8, int(request.form.get("tr_threads") or 2)))
+    except ValueError:
+        block["threads"] = 2
+    try:
+        block["min_duration_s"] = max(0.0, float(request.form.get("tr_min_dur") or 2.5))
+    except ValueError:
+        block["min_duration_s"] = 2.5
+    bf = dict(block.get("backfill") or {})
+    bf["enabled"] = "tr_backfill" in request.form
+    try:
+        bf["batch_size"] = max(1, min(200, int(request.form.get("tr_bf_batch") or 30)))
+    except ValueError:
+        bf["batch_size"] = 30
+    order = (request.form.get("tr_bf_order") or "newest").strip().lower()
+    bf["order"] = "oldest" if order == "oldest" else "newest"
+    block["backfill"] = bf
+    block["publish"] = "tr_publish" in request.form
+    # Modellpfad an Namen koppeln (Standard unter models/)
+    from runtime_home import HOME as _HOME
+
+    block["model_path"] = str(_HOME / "models" / f"ggml-{model}.bin")
+    raw["transcript"] = block
+    cfg.raw = raw
+    save_config(cfg, CONFIG_PATH)
+    # Online-Suche: Branding + Search-SQLite-Export anstoßen
+    try:
+        from player_branding import write_branding_json
+        from player_sources import get_player_cfg
+
+        write_branding_json(get_player_cfg(raw), raw)
+    except Exception:
+        pass
+    if block.get("publish") and enabled:
+        try:
+            from transcript_search_export import mark_search_export_dirty
+
+            mark_search_export_dirty()
+        except Exception:
+            pass
+        try:
+            from ftp_upload import queue_site_resync
+
+            queue_site_resync(full=False, reason="Transkript-Suche publish")
+        except Exception:
+            pass
+
+    # Nice-Drop-in (systemd) wenn geändert
+    new_nice = int(block["nice"])
+    if new_nice != int(prev.get("nice") or 15) or action == "save_restart":
+        try:
+            from runtime_home import HOME as _H
+
+            script = _H / "bin" / "transcript_svc_apply.sh"
+            if script.is_file():
+                subprocess.run(
+                    ["sudo", "-n", "bash", str(script), str(new_nice)],
+                    capture_output=True,
+                    text=True,
+                    timeout=60,
+                    check=False,
+                )
+        except Exception:
+            pass
+
+    # Dienst an Config anbinden
+    if enabled:
+        service_control("transcript", "enable")
+        if action == "save_restart" or not prev.get("enabled"):
+            service_control("transcript", "restart")
+        # Player-Laufschrift online: site/ inkl. player.js hochladen
+        if not prev.get("enabled"):
+            try:
+                from ftp_upload import queue_site_resync
+
+                queue_site_resync(full=False, reason="Transkript aktiviert → Player")
+            except Exception:
+                pass
+    else:
+        service_control("transcript", "stop")
+        service_control("transcript", "disable")
+
+    if action == "backfill_now":
+        try:
+            from transcript_worker import run_backfill
+
+            stats = run_backfill(_tr_cfg(raw), raw)
+            flash(
+                i18n_t(
+                    "services.transcript_bf_flash",
+                    loc,
+                    queued=stats.get("queued", 0),
+                    scanned=stats.get("scanned", 0),
+                ),
+                "ok",
+            )
+        except Exception as exc:  # noqa: BLE001
+            flash(i18n_t("services.transcript_bf_err", loc, err=str(exc)[:120]), "err")
+    else:
+        mp = _Path(block["model_path"])
+        if not mp.is_file():
+            flash(i18n_t("services.transcript_model_missing_flash", loc, path=str(mp)), "warn")
+        flash(i18n_t("services.transcript_saved", loc), "ok")
+
+    get_logger("WEB").info("Transkript-Einstellungen gespeichert (action=%s)", action)
+    return redirect(url_for("services_page") + "#transcript")
 
 
 @app.route("/notifications", methods=["POST"])

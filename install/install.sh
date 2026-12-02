@@ -119,6 +119,43 @@ if not str(ap.get("password") or "").strip():
 if changed:
     p.write_text(json.dumps(raw, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     print("Config: network.fallback_ap Defaults ergänzt (WebSDR / hamradio).")
+# transcript-Block nur ergänzen (enabled nicht erzwingen)
+tr = raw.setdefault("transcript", {})
+if not isinstance(tr, dict):
+    raw["transcript"] = {}
+    tr = raw["transcript"]
+tr_defs = {
+    "enabled": False,
+    "engine": "whisper_cpp",
+    "model": "base",
+    "language": "de",
+    "min_duration_s": 2.5,
+    "threads": 2,
+    "nice": 15,
+    "binary": "whisper-cli",
+    "model_path": str(p.parent / "models" / "ggml-base.bin"),
+    "publish": False,
+}
+tr_changed = False
+for k, v in tr_defs.items():
+    if k not in tr:
+        tr[k] = v
+        tr_changed = True
+bf = tr.setdefault("backfill", {})
+if not isinstance(bf, dict):
+    tr["backfill"] = {"enabled": True, "batch_size": 30, "order": "newest"}
+    tr_changed = True
+else:
+    for k, v in (("enabled", True), ("batch_size", 30), ("order", "newest")):
+        if k not in bf:
+            bf[k] = v
+            tr_changed = True
+if "live" not in tr or not isinstance(tr.get("live"), dict):
+    tr["live"] = {"enabled": False, "engine": "vosk", "model_path": ""}
+    tr_changed = True
+if tr_changed:
+    p.write_text(json.dumps(raw, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    print("Config: transcript Defaults ergänzt.")
 PY
 fi
 if [[ ! -f "$WEBSDR_HOME/ftp.json" && -f "$ROOT/ftp.example.json" ]]; then
@@ -196,6 +233,7 @@ subst() {
       "$1"
 }
 
+PREFIX="websdr"
 for unit in websdr-multi-rx.service websdr-upload.service websdr-web.service \
             websdr-display.service \
             websdr-net-rollback.service websdr-net-rollback.timer \
@@ -205,7 +243,13 @@ for unit in websdr-multi-rx.service websdr-upload.service websdr-web.service \
   src="$ROOT/packaging/systemd/$unit"
   [[ -f "$src" ]] || src="$ROOT/pi/$unit"
   [[ -f "$src" ]] || continue
-  subst "$src" > "/etc/systemd/system/$unit"
+  dst="/etc/systemd/system/${unit}"
+  # Legacy-Install unter aufzeichnen: Unit-Namen + Verweise auf PREFIX umbiegen
+  if [[ "$(basename "$WEBSDR_HOME")" == "aufzeichnen" ]]; then
+    PREFIX="aufzeichnen"
+    dst="/etc/systemd/system/${unit/websdr-/aufzeichnen-}"
+  fi
+  subst "$src" | sed -e "s/websdr-transcript/${PREFIX}-transcript/g" > "$dst"
 done
 
 subst "$ROOT/packaging/sudoers-websdr.in" > /etc/sudoers.d/websdr
@@ -239,7 +283,11 @@ import json, sys
 from pathlib import Path
 home = Path(sys.argv[1])
 sys.path.insert(0, str(home / "bin"))
-from network_nm import ensure_fallback_ap_profile, fallback_ap_cfg
+from network_nm import (
+    ensure_fallback_ap_profile,
+    ensure_lan_dhcp_fallback_address,
+    fallback_ap_cfg,
+)
 raw = {}
 cfg_path = home / "config.json"
 try:
@@ -249,9 +297,14 @@ except Exception:
 ap = fallback_ap_cfg(raw if isinstance(raw, dict) else {})
 ok, msg = ensure_fallback_ap_profile(ap["ssid"], ap["password"])
 print(msg if ok else f"Fallback-AP Profil: {msg}")
+ok_l, msg_l = ensure_lan_dhcp_fallback_address()
+print(msg_l if ok_l else f"LAN-Fallback: {msg_l}")
 PY
 systemctl enable websdr-fallback-ap.timer 2>/dev/null || true
 systemctl restart websdr-fallback-ap.timer || systemctl start websdr-fallback-ap.timer || true
+# Prefixed Timer-Name auf Legacy-Installs
+systemctl enable "${PREFIX}-fallback-ap.timer" 2>/dev/null || true
+systemctl restart "${PREFIX}-fallback-ap.timer" 2>/dev/null || true
 # Transkript-Worker nur wenn in Config aktiv
 mkdir -p "$WEBSDR_HOME/models"
 chown "${REAL_USER}:${REAL_USER}" "$WEBSDR_HOME/models" || true
@@ -260,16 +313,16 @@ import json,sys
 c=json.load(open(sys.argv[1]))
 sys.exit(0 if (c.get('transcript') or {}).get('enabled') else 1)
 " "$WEBSDR_HOME/config.json" 2>/dev/null; then
-  systemctl enable websdr-transcript.service websdr-transcript-backfill.timer 2>/dev/null || true
-  systemctl restart websdr-transcript.service || systemctl start websdr-transcript.service || true
-  systemctl restart websdr-transcript-backfill.timer || systemctl start websdr-transcript-backfill.timer || true
+  systemctl enable "${PREFIX}-transcript.service" "${PREFIX}-transcript-backfill.timer" 2>/dev/null || true
+  systemctl restart "${PREFIX}-transcript.service" || systemctl start "${PREFIX}-transcript.service" || true
+  systemctl restart "${PREFIX}-transcript-backfill.timer" || systemctl start "${PREFIX}-transcript-backfill.timer" || true
 else
-  systemctl disable --now websdr-transcript.service 2>/dev/null || true
-  systemctl disable --now websdr-transcript-backfill.timer 2>/dev/null || true
+  systemctl disable --now "${PREFIX}-transcript.service" 2>/dev/null || true
+  systemctl disable --now "${PREFIX}-transcript-backfill.timer" 2>/dev/null || true
 fi
-systemctl restart websdr-web.service || systemctl start websdr-web.service
-systemctl restart websdr-upload.service || systemctl start websdr-upload.service
-systemctl restart websdr-multi-rx.service || systemctl start websdr-multi-rx.service || true
+systemctl restart "${PREFIX}-web.service" || systemctl start "${PREFIX}-web.service"
+systemctl restart "${PREFIX}-upload.service" || systemctl start "${PREFIX}-upload.service"
+systemctl restart "${PREFIX}-multi-rx.service" || systemctl start "${PREFIX}-multi-rx.service" || true
 
 echo "[8/8] Kurzcheck …"
 IP="$(hostname -I 2>/dev/null | awk '{print $1}')"

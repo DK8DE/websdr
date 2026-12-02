@@ -474,6 +474,7 @@ def enqueue_transcript(
     duration_s: float = 0.0,
     min_duration_s: float = 2.5,
     force: bool = False,
+    skip_reason: str = "",
 ) -> str:
     """
     Aufnahme zur Transkription vormerken.
@@ -482,8 +483,18 @@ def enqueue_transcript(
     stem = str(stem or "").strip()
     if not stem:
         return "skipped"
+    now = utc_now()
+    if skip_reason and not force:
+        get_conn().execute(
+            """INSERT INTO transcripts(stem,status,error,created_utc,updated_utc)
+               VALUES(?,?,?,?,?)
+               ON CONFLICT(stem) DO UPDATE SET
+                 status=excluded.status, error=excluded.error, updated_utc=excluded.updated_utc
+               WHERE transcripts.status NOT IN ('done','running')""",
+            (stem, "skipped", (skip_reason or "")[:500], now, now),
+        )
+        return "skipped"
     if not force and float(duration_s or 0) > 0 and float(duration_s) < float(min_duration_s):
-        now = utc_now()
         get_conn().execute(
             """INSERT INTO transcripts(stem,status,error,created_utc,updated_utc)
                VALUES(?,?,?,?,?)
@@ -632,24 +643,43 @@ def backfill_transcripts(
     min_duration_s: float = 2.5,
     order: str = "newest",
     force: bool = False,
+    allow_relay=None,
 ) -> dict[str, int]:
     """
     Alte Aufnahmen ohne Transkript einreihen.
+    allow_relay: optional callable(relay_id) → bool
     Returns: {queued, skipped, already_done, scanned}
     """
     batch_size = max(1, min(500, int(batch_size)))
     order_sql = "DESC" if str(order).lower() != "oldest" else "ASC"
+    # Mehr Zeilen lesen, falls Relais-Filter viele überspringt
+    fetch_n = batch_size * 3 if allow_relay else batch_size
     sql = (
-        "SELECT r.stem, r.duration_s FROM recordings r "
+        "SELECT r.stem, r.duration_s, r.relay FROM recordings r "
         "LEFT JOIN transcripts t ON t.stem=r.stem "
         "WHERE r.local_present=1 "
     )
     if not force:
         sql += "AND (t.stem IS NULL OR t.status IN ('error','skipped','')) "
     sql += f"ORDER BY r.start_utc {order_sql} LIMIT ?"
-    rows = get_conn().execute(sql, (batch_size,)).fetchall()
+    rows = get_conn().execute(sql, (fetch_n,)).fetchall()
     queued = skipped = already = 0
+    scanned = 0
     for r in rows:
+        if queued + skipped + already >= batch_size:
+            break
+        scanned += 1
+        relay = str(r["relay"] or "")
+        if allow_relay is not None and not allow_relay(relay):
+            enqueue_transcript(
+                r["stem"],
+                duration_s=float(r["duration_s"] or 0),
+                min_duration_s=min_duration_s,
+                force=False,
+                skip_reason="Relais: Transkript aus",
+            )
+            skipped += 1
+            continue
         st = enqueue_transcript(
             r["stem"],
             duration_s=float(r["duration_s"] or 0),
@@ -666,7 +696,7 @@ def backfill_transcripts(
         "queued": queued,
         "skipped": skipped,
         "already_done": already,
-        "scanned": len(rows),
+        "scanned": scanned,
     }
 
 

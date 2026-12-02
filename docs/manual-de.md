@@ -490,7 +490,9 @@ Der **Kalender** im Player ist als **Heatmap** eingefärbt: Je mehr Aufnahmen an
 
 ### Transkripte (optional)
 
-Wenn in `config.json` unter `transcript` der Schalter `enabled` gesetzt ist, wandelt ein Hintergrunddienst (`websdr-transcript`) fertige Aufnahmen mit **whisper.cpp** in Text um. Pro Datei entsteht eine Sidecar-Datei `<stem>.transcript.json`; im Player erscheint der Text während der Wiedergabe als **Laufschrift**. Altbestand wird schonend nachgezogen (`websdr-transcript-backfill.timer`). Modell und Binary liegen typisch unter `~/websdr/models/` bzw. `~/websdr/bin/` (siehe `config.example.json`). Suche im Archiv und Live-Spracherkennung folgen später.
+Unter **Dienste** konfigurierst du den Transkript-Worker (an/aus, Sprache, Modell, CPU-Priorität/Nice, Threads, Mindestdauer, Backfill). Pro Relais unter **Relais → Bearbeiten** entscheidest du, ob für diesen Kanal Transkripte laufen sollen (Standard: an).
+
+Wenn aktiv, wandelt der Hintergrunddienst fertige Aufnahmen mit **whisper.cpp** in Text um. Pro Datei entsteht eine Sidecar-Datei `<stem>.transcript.json`; im Player erscheint der Text während der Wiedergabe als **Laufschrift**. Altbestand wird schonend nachgezogen. Modell und Binary liegen typisch unter `models/` bzw. `bin/` (siehe `config.example.json`). Mit **Online-Suche veröffentlichen** wird eine schlanke Such-SQLite per FTP bereitgestellt; die Player-Seite hat dann eine Lupe (Suche). Lokal unter `/player/` sucht die API direkt in der Pi-Datenbank. Altbestand kann auf dem Windows-PC gegen ein SMB-Archiv vortranskribiert werden ([archiv-transkript-windows.md](archiv-transkript-windows.md)); Sidecars später auf den Pi/USB spiegeln und per Backfill in die DB übernehmen. Live-Spracherkennung folgt später.
 
 ---
 
@@ -618,8 +620,9 @@ Zusätzlich steht in der Tabelle die Zeile **Datenbank (SQLite)**. Sie ist kein 
 | Gespeicherte Netze | Autoconnect, vergessen |
 | Netz-Bestätigung | Nach riskanten Änderungen innerhalb ~120 s bestätigen, sonst Rollback |
 | Fallback-Access-Point | Hotspot ohne LAN/WLAN-Uplink; DHCP; Standard SSID `WebSDR`, Passwort `hamradio`; UI unter `http://192.168.4.1:8088/` |
+| LAN-DHCP-Rettung | Ethernet mit DHCP erhält zusätzlich fest `192.168.4.2` – erreichbar per Direktkabel auch ohne Router-DHCP (Laptop z. B. `192.168.4.10`) |
 
-Der Fallback-AP startet nur, wenn er aktiviert ist und weder Client-WLAN konfiguriert noch LAN mit laufender oder fester IP vorliegt. Bei Installation werden Defaults und das NetworkManager-Profil mit eingerichtet.
+Der Fallback-AP startet nur, wenn er aktiviert ist und weder Client-WLAN konfiguriert noch LAN mit einer normalen IP (nicht nur `192.168.4.2`) vorliegt. Bei Installation werden Defaults und die NetworkManager-Profile mit eingerichtet.
 
 ---
 

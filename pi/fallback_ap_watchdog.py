@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""Timer-Hook: Fallback-AP je nach Config und Uplink-Kriterien up/down."""
+"""Timer-Hook: LAN-DHCP-Rettungs-IP + Fallback-AP je nach Kriterien."""
 
 from __future__ import annotations
 

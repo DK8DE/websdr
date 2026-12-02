@@ -181,10 +181,12 @@ def _catalog_metas(recordings_dir: Path):
 
         if db.kv_get("legacy_import_done"):
             for row in db.get_conn().execute(
-                "SELECT relay,relay_name,frequency_hz,start_utc,end_utc,duration_s,mp3,waveform,meta "
-                "FROM recordings ORDER BY start_utc"
+                "SELECT relay,relay_name,frequency_hz,start_utc,end_utc,duration_s,"
+                "mp3,waveform,meta,rel_dir,day FROM recordings ORDER BY start_utc"
             ):
-                yield Path(row["meta"]), {
+                # Vollpfad nötig: sonst findet _recording_entry keine *.transcript.json
+                day_dir = db.locate_dir(recordings_dir, row)
+                yield day_dir / row["meta"], {
                     "relay_id": row["relay"],
                     "relay_name": row["relay_name"] or "",
                     "frequency_hz": row["frequency_hz"],

@@ -28,6 +28,7 @@ SERVICES: dict[str, str] = {
     "upload": f"{SERVICE_PREFIX}-upload",
     "web": f"{SERVICE_PREFIX}-web",
     "display": f"{SERVICE_PREFIX}-display",
+    "transcript": f"{SERVICE_PREFIX}-transcript",
 }
 
 ACTIONS = frozenset({"start", "stop", "restart", "enable", "disable"})
@@ -38,6 +39,7 @@ SERVICE_LABELS = {
     "upload": "Upload",
     "web": "Config-Web",
     "display": "Display & Audio",
+    "transcript": "Transkript (whisper)",
 }
 
 
@@ -223,6 +225,32 @@ def all_statuses() -> list[dict[str, Any]]:
     return _STATUS_CACHE.get("all", _all_statuses_uncached)
 
 
+def _sync_transcript_config_enabled(enabled: bool) -> None:
+    """transcript.enabled in config.json an Dienststeuerung anpassen."""
+    try:
+        from config_loader import load_config, save_config
+
+        cfg = load_config()
+        block = dict(cfg.raw.get("transcript") or {})
+        if bool(block.get("enabled")) == bool(enabled):
+            return
+        block["enabled"] = bool(enabled)
+        cfg.raw["transcript"] = block
+        save_config(cfg)
+    except Exception:
+        pass
+
+
+def _ensure_transcript_backfill_timer(on: bool) -> None:
+    unit = f"{SERVICE_PREFIX}-transcript-backfill.timer"
+    if on:
+        _run(["systemctl", "enable", unit], sudo=True, timeout=30)
+        _run(["systemctl", "start", unit], sudo=True, timeout=30)
+    else:
+        _run(["systemctl", "stop", unit], sudo=True, timeout=30)
+        _run(["systemctl", "disable", unit], sudo=True, timeout=30)
+
+
 def control(key: str, action: str) -> tuple[bool, str]:
     unit = unit_name(key)
     if not unit:
@@ -245,6 +273,13 @@ def control(key: str, action: str) -> tuple[bool, str]:
         return False, base
     if key == "multi-rx" and action in ("start", "restart"):
         clear_restart_needed()
+    # Transkript: Config-Schalter mit Autostart/Start mitziehen
+    if key == "transcript" and action in ("enable", "disable", "start", "stop"):
+        _sync_transcript_config_enabled(action in ("enable", "start"))
+        if action in ("enable", "start"):
+            _ensure_transcript_backfill_timer(True)
+        elif action == "disable":
+            _ensure_transcript_backfill_timer(False)
     label = SERVICE_LABELS.get(key, unit)
     verbs = {
         "start": "gestartet",

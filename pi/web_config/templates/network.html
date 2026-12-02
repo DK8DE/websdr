@@ -139,6 +139,7 @@
     · DHCP · <code>{{ ap.address or '192.168.4.1' }}</code>
     {% if ap.url %}· <a href="{{ ap.url }}" rel="noopener">{{ ap.url }}</a>{% endif %}
   </p>
+  <p class="muted">{{ _('network.fallback_lan_note') }}</p>
   <form method="post" autocomplete="off">
     <input type="hidden" name="action" value="fallback_ap">
     <label class="row-check">

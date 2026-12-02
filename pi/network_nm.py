@@ -34,6 +34,11 @@ FALLBACK_AP_PASSWORD = "hamradio"
 FALLBACK_AP_ADDRESS = "192.168.4.1/24"
 FALLBACK_AP_GRACE_S = 90
 
+# LAN-DHCP-Rettungs-IP (zusätzlich zu DHCP): direkter Ethernet-Zugang ohne Router-DHCP
+FALLBACK_LAN_IP = "192.168.4.2"
+FALLBACK_LAN_ADDRESS = f"{FALLBACK_LAN_IP}/24"
+FALLBACK_LAN_CONN = "websdr-lan-fallback"
+
 IPV4_RE = re.compile(
     r"^(?:(?:25[0-5]|2[0-4]\d|[01]?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|[01]?\d?\d)$"
 )
@@ -75,15 +80,32 @@ def _split_nmcli_terse(line: str) -> list[str]:
     return parts
 
 
-def _device_ipv4(device: str) -> tuple[str, str]:
-    """Laufzeit-IPv4 und Präfix für ein Gerät."""
-    code, out, _ = _run(["ip", "-br", "-4", "addr", "show", "dev", device])
+def _device_ipv4_all(device: str) -> list[tuple[str, str]]:
+    """Alle Laufzeit-IPv4 (ip, prefix) eines Geräts."""
+    code, out, _ = _run(["ip", "-4", "-o", "addr", "show", "dev", device])
+    found: list[tuple[str, str]] = []
     if code != 0:
-        return "", ""
-    for tok in out.split():
-        if "/" in tok and IPV4_RE.match(tok.split("/")[0]):
-            ip, pref = tok.split("/", 1)
+        return found
+    for line in out.splitlines():
+        # 2: eth0    inet 192.168.1.10/24 …
+        parts = line.split()
+        for i, tok in enumerate(parts):
+            if tok == "inet" and i + 1 < len(parts) and "/" in parts[i + 1]:
+                ip, pref = parts[i + 1].split("/", 1)
+                if IPV4_RE.match(ip):
+                    found.append((ip, pref))
+                break
+    return found
+
+
+def _device_ipv4(device: str) -> tuple[str, str]:
+    """Erste Laufzeit-IPv4 (bevorzugt nicht die Fallback-LAN-IP)."""
+    addrs = _device_ipv4_all(device)
+    for ip, pref in addrs:
+        if ip != FALLBACK_LAN_IP:
             return ip, pref
+    if addrs:
+        return addrs[0]
     return "", ""
 
 
@@ -698,6 +720,14 @@ def ensure_device_connection(device: str) -> tuple[bool, str, str]:
     )
     if code != 0:
         return False, "", err or out or f"Ethernet-Profil für {device} konnte nicht angelegt werden."
+    # DHCP + Rettungs-IP von Anfang an
+    _nm_mod(
+        conn_name,
+        "ipv4.method",
+        "auto",
+        "ipv4.addresses",
+        FALLBACK_LAN_ADDRESS,
+    )
     detail2 = device_detail(device)
     uuid2 = (detail2.get("uuid") or detail2.get("connection") or conn_name).strip()
     return True, uuid2, conn_name
@@ -740,12 +770,13 @@ def apply_settings(
     save_backup(detail)
 
     if method == "auto":
+        # DHCP + Rettungs-IP 192.168.4.2 (ohne Router/DHCP weiterhin per Kabel erreichbar)
         ok, msg = _nm_mod(
             uuid,
             "ipv4.method",
             "auto",
             "ipv4.addresses",
-            "",
+            FALLBACK_LAN_ADDRESS,
             "ipv4.gateway",
             "",
             "ipv4.dns",
@@ -976,11 +1007,16 @@ def fallback_ap_cfg(raw: Optional[dict[str, Any]] = None) -> dict[str, Any]:
     }
 
 
-def lan_has_runtime_ipv4() -> bool:
+def lan_has_runtime_ipv4(*, ignore_fallback: bool = True) -> bool:
+    """True wenn Ethernet eine nutzbare IPv4 hat (optional ohne 192.168.4.2)."""
     for d in list_devices():
         if d.get("is_wifi"):
             continue
-        if (d.get("type") or "") == "ethernet" and d.get("ipv4"):
+        if (d.get("type") or "") != "ethernet":
+            continue
+        for ip, _pref in _device_ipv4_all(d["device"]):
+            if ignore_fallback and ip == FALLBACK_LAN_IP:
+                continue
             return True
     return False
 
@@ -999,12 +1035,108 @@ def lan_has_static_profile() -> bool:
         name, uuid, typ = parts[0], parts[1], parts[2]
         if typ not in ("802-3-ethernet", "ethernet"):
             continue
+        if name == FALLBACK_LAN_CONN:
+            continue
         snap = connection_snapshot(uuid or name)
         method = (snap.get("ipv4.method") or "").lower()
         addrs = (snap.get("ipv4.addresses") or "").strip()
         if method == "manual" and addrs and addrs != "--":
+            # Nur-Fallback-Adresse zählt nicht als „echte“ feste LAN-Konfiguration
+            first = addrs.split(",")[0].strip().split("/")[0]
+            if first == FALLBACK_LAN_IP and FALLBACK_LAN_ADDRESS in addrs.replace(" ", ""):
+                others = [
+                    a.strip()
+                    for a in addrs.split(",")
+                    if a.strip() and not a.strip().startswith(FALLBACK_LAN_IP)
+                ]
+                if not others:
+                    continue
             return True
     return False
+
+
+def _parse_nm_addresses(raw: str) -> list[str]:
+    out: list[str] = []
+    for part in (raw or "").replace(";", ",").split(","):
+        a = part.strip()
+        if a and a != "--":
+            out.append(a)
+    return out
+
+
+def _ethernet_dhcp_connections() -> list[tuple[str, str]]:
+    """[(name_or_uuid, ifname)] für Ethernet-Profile mit ipv4.method=auto."""
+    code, out, _ = _run(
+        ["nmcli", "-t", "-f", "NAME,UUID,TYPE", "connection", "show"]
+    )
+    found: list[tuple[str, str]] = []
+    if code != 0:
+        return found
+    for line in out.splitlines():
+        parts = _split_nmcli_terse(line)
+        if len(parts) < 3:
+            continue
+        name, uuid, typ = parts[0], parts[1], parts[2]
+        if typ not in ("802-3-ethernet", "ethernet"):
+            continue
+        if name in (FALLBACK_LAN_CONN, FALLBACK_AP_CONN):
+            continue
+        key = uuid or name
+        snap = connection_snapshot(key)
+        method = (snap.get("ipv4.method") or "").lower()
+        if method not in ("auto", "dhcp"):
+            continue
+        ifname = (snap.get("connection.interface-name") or "").strip()
+        found.append((key, ifname))
+    return found
+
+
+def ensure_lan_dhcp_fallback_address() -> tuple[bool, str]:
+    """
+    Bei DHCP-Ethernet zusätzlich 192.168.4.2/24 setzen.
+    Bleibt erreichbar, wenn kein DHCP-Server antwortet (Direktkabel / Switch ohne DHCP).
+    """
+    if not nm_available():
+        return False, "NetworkManager nicht aktiv."
+    conns = _ethernet_dhcp_connections()
+    if not conns:
+        # Kein DHCP-Profil: ggf. eth-Gerät anlegen und dann setzen
+        for d in list_devices():
+            if d.get("is_wifi") or (d.get("type") or "") != "ethernet":
+                continue
+            ok_c, uuid, _msg = ensure_device_connection(d["device"])
+            if ok_c and uuid:
+                _nm_mod(uuid, "ipv4.method", "auto")
+                conns.append((uuid, d["device"]))
+    if not conns:
+        return True, "kein Ethernet-DHCP-Profil"
+    changed = 0
+    notes: list[str] = []
+    for key, ifname in conns:
+        snap = connection_snapshot(key)
+        addrs = _parse_nm_addresses(snap.get("ipv4.addresses") or "")
+        has_fb = any(a.split("/")[0] == FALLBACK_LAN_IP for a in addrs)
+        if has_fb:
+            continue
+        new_addrs = [*addrs, FALLBACK_LAN_ADDRESS]
+        ok, msg = _nm_mod(key, "ipv4.addresses", ",".join(new_addrs))
+        if not ok:
+            notes.append(f"{key}: {msg}")
+            continue
+        changed += 1
+        # Aktiv neu anwenden, damit die Adresse ohne Reboot da ist
+        _run(["nmcli", "connection", "up", key], sudo=True, timeout=45)
+        notes.append(ifname or key)
+    if changed:
+        return True, f"LAN-Fallback {FALLBACK_LAN_IP} gesetzt ({', '.join(notes)})"
+    if notes:
+        return False, "; ".join(notes)
+    return True, f"LAN-Fallback {FALLBACK_LAN_IP} bereits gesetzt"
+
+
+def sync_lan_dhcp_fallback() -> tuple[bool, str]:
+    """Watchdog/Install: DHCP-Ethernet um Rettungs-IP ergänzen."""
+    return ensure_lan_dhcp_fallback_address()
 
 
 def wifi_client_configured() -> bool:
@@ -1189,17 +1321,19 @@ def fallback_ap_up(
 
 
 def sync_fallback_ap_from_config(raw: Optional[dict[str, Any]] = None) -> tuple[bool, str]:
-    """Profil an Config anpassen und je nach Kriterien up/down."""
+    """LAN-DHCP-Rettungs-IP + Fallback-AP je nach Kriterien."""
+    lan_ok, lan_msg = sync_lan_dhcp_fallback()
     cfg = fallback_ap_cfg(raw)
     ok, msg = ensure_fallback_ap_profile(cfg["ssid"], cfg["password"])
     if not ok:
-        return False, msg
+        return False, f"{lan_msg}; AP: {msg}"
     want, reason = should_run_fallback_ap(raw)
     if want:
         if fallback_ap_active():
-            return True, f"AP läuft ({reason})"
-        return fallback_ap_up(cfg["ssid"], cfg["password"])
+            return True, f"{lan_msg}; AP läuft ({reason})"
+        ok_u, msg_u = fallback_ap_up(cfg["ssid"], cfg["password"])
+        return ok_u and lan_ok, f"{lan_msg}; {msg_u}"
     if fallback_ap_active():
         ok_d, msg_d = fallback_ap_down()
-        return ok_d, f"{msg_d} ({reason})"
-    return True, f"AP aus ({reason})"
+        return ok_d and lan_ok, f"{lan_msg}; {msg_d} ({reason})"
+    return lan_ok, f"{lan_msg}; AP aus ({reason})"

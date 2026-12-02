@@ -38,3 +38,9 @@ _migrate_websdr.py
 dist/
 *.tar.gz
 *.sha256
+
+# Windows Archiv-Transkription (große Binaries/Modelle)
+tools/bin/
+tools/models/
+tools/tmp/
+tools/logs/

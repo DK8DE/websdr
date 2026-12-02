@@ -219,6 +219,56 @@
   </ul>
 </div>
 
+{% set tr = status.transcript or {} %}
+{% set trc = tr.counts or {} %}
+<div class="card" id="dash-transcript">
+  <h2>{{ _('dash.transcript_h') }}</h2>
+  <p class="muted">{{ _('dash.transcript_help') }} · <a href="{{ url_for('services_page') }}">{{ _('dash.services_link') }}</a></p>
+  <div class="status-grid">
+    <div class="status-item">
+      <div class="k">{{ _('dash.transcript_cfg') }}</div>
+      <div class="v" data-k="tr_enabled">
+        {% if tr.enabled %}<span class="badge on">{{ _('common.on') }}</span>
+        {% else %}<span class="badge off">{{ _('common.off') }}</span>{% endif %}
+      </div>
+    </div>
+    <div class="status-item">
+      <div class="k">{{ _('dash.transcript_svc') }}</div>
+      <div class="v" data-k="tr_svc">
+        {% if tr.service_active %}<span class="badge on">{{ tr.service_state }}</span>
+        {% else %}<span class="badge off">{{ tr.service_state or '—' }}</span>{% endif %}
+      </div>
+    </div>
+    <div class="status-item"><div class="k">{{ _('dash.transcript_model') }}</div><div class="v" data-k="tr_model">{{ tr.model or '—' }}{% if tr.language %} · {{ tr.language }}{% endif %}</div></div>
+    <div class="status-item"><div class="k">{{ _('dash.transcript_running') }}</div><div class="v" style="font-size:.9rem" data-k="tr_running">{{ tr.running_stem or '—' }}</div></div>
+  </div>
+  <table style="margin-top:.75rem">
+    <thead><tr>
+      <th>{{ _('dash.transcript_pending') }}</th>
+      <th>{{ _('dash.transcript_running_n') }}</th>
+      <th>{{ _('dash.transcript_done') }}</th>
+      <th>{{ _('dash.transcript_error') }}</th>
+      <th>{{ _('dash.transcript_skipped') }}</th>
+    </tr></thead>
+    <tbody>
+      <tr id="dash-tr-counts" class="{% if trc.pending or trc.running %}q-backlog{% endif %}">
+        <td class="tr-pending">{% if trc.pending %}<strong>{{ trc.pending }}</strong>{% else %}0{% endif %}</td>
+        <td class="tr-running">{{ trc.running or 0 }}</td>
+        <td class="tr-done">{{ trc.done or 0 }}</td>
+        <td class="tr-error">{{ trc.error or 0 }}</td>
+        <td class="tr-skipped">{{ trc.skipped or 0 }}</td>
+      </tr>
+    </tbody>
+  </table>
+  <p class="muted" style="margin-top:.75rem" data-k="tr_last">
+    {% if tr.last_stem %}
+      {{ _('dash.transcript_last') }}: {{ tr.last_stem }}
+      ({{ tr.last_status }}){% if tr.last_text %} — {{ tr.last_text }}{% endif %}
+      {% if tr.last_error and tr.last_status == 'error' %} · {{ tr.last_error }}{% endif %}
+    {% else %}—{% endif %}
+  </p>
+</div>
+
 <div class="card">
   <h2>{{ _('dash.connections') }}</h2>
   <p class="muted">{{ _('dash.connections_help') }}</p>
@@ -248,7 +298,7 @@
         <td class="conn-detail muted">{{ c.detail }}</td>
       </tr>
       {% endfor %}
-      {% for key, lab in [('multi-rx',_('dash.svc_rx')),('upload',_('dash.svc_upload')),('web',_('dash.svc_web')),('display',_('dash.svc_display'))] %}
+      {% for key, lab in [('multi-rx',_('dash.svc_rx')),('upload',_('dash.svc_upload')),('web',_('dash.svc_web')),('display',_('dash.svc_display')),('transcript',_('dash.svc_transcript'))] %}
       {% set s = (status.connections.services or {}).get(key) or {'active': false, 'state': 'unknown', 'enabled': false} %}
       <tr data-svc="{{ key }}">
         <td>{{ lab }}</td>
@@ -437,7 +487,7 @@
       row.querySelector('.conn-detail').textContent = c.detail || '';
     }
     const svcs = conn.services || {};
-    for (const key of ['multi-rx','upload','web','display']) {
+    for (const key of ['multi-rx','upload','web','display','transcript']) {
       const row = document.querySelector('tr[data-svc="'+key+'"]');
       const s = svcs[key];
       if (!row || !s) continue;
@@ -446,6 +496,42 @@
         : '<span class="badge off">'+s.state+'</span>';
       row.querySelector('.conn-detail').textContent = t('dash.autostart_label') + ' ' + (s.enabled ? t('common.on') : t('common.off'));
     }
+    const tr = d.transcript || {};
+    const trEn = document.querySelector('[data-k="tr_enabled"]');
+    if (trEn) {
+      trEn.innerHTML = tr.enabled
+        ? '<span class="badge on">'+t('common.on')+'</span>'
+        : '<span class="badge off">'+t('common.off')+'</span>';
+    }
+    const trSvc = document.querySelector('[data-k="tr_svc"]');
+    if (trSvc) {
+      const st = tr.service_state || '—';
+      trSvc.innerHTML = tr.service_active
+        ? '<span class="badge on">'+st+'</span>'
+        : '<span class="badge off">'+st+'</span>';
+    }
+    const modelBits = [tr.model || '—'];
+    if (tr.language) modelBits.push(tr.language);
+    setText('[data-k="tr_model"]', modelBits.join(' · '));
+    setText('[data-k="tr_running"]', tr.running_stem || '—');
+    const trc = tr.counts || {};
+    const trRow = document.getElementById('dash-tr-counts');
+    if (trRow) {
+      const pend = trc.pending || 0;
+      trRow.querySelector('.tr-pending').innerHTML = pend ? ('<strong>'+pend+'</strong>') : '0';
+      trRow.querySelector('.tr-running').textContent = trc.running || 0;
+      trRow.querySelector('.tr-done').textContent = trc.done || 0;
+      trRow.querySelector('.tr-error').textContent = trc.error || 0;
+      trRow.querySelector('.tr-skipped').textContent = trc.skipped || 0;
+      trRow.classList.toggle('q-backlog', !!(pend || trc.running));
+    }
+    let lastLine = '—';
+    if (tr.last_stem) {
+      lastLine = t('dash.transcript_last') + ': ' + tr.last_stem + ' (' + (tr.last_status || '') + ')';
+      if (tr.last_text) lastLine += ' — ' + tr.last_text;
+      if (tr.last_error && tr.last_status === 'error') lastLine += ' · ' + tr.last_error;
+    }
+    setText('[data-k="tr_last"]', lastLine);
     if (d.heavy && d.stats) {
       setText('[data-k="stats_today"]', d.stats.today);
       setText('[data-k="last_recording"]', d.stats.last_recording || '—');

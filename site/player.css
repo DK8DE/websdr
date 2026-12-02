@@ -113,6 +113,7 @@ html.hide-site-head .site-head { display: none; }
 html.hide-site-footer .site-footer { display: none; }
 html.marks-disabled .marks-link,
 html.marks-disabled .btn-mark { display: none !important; }
+html.search-disabled .search-link { display: none !important; }
 
 html.embed-mode {
   margin: 0;
@@ -248,6 +249,51 @@ html.consent-open body { padding-bottom: 7.5rem; }
 .help-btn:focus { outline: none; }
 .help-btn:focus-visible { outline: 1px solid var(--brand-light); outline-offset: 2px; }
 
+.search-link {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 2.1rem; height: 2.1rem; border-radius: 6px;
+  border: 1px solid var(--border); color: var(--muted); text-decoration: none;
+}
+.search-link:hover, .search-link.is-active {
+  border-color: var(--brand); color: var(--text);
+}
+.search-link:focus { outline: none; }
+.search-link:focus-visible { outline: 1px solid var(--brand-light); outline-offset: 2px; }
+
+.search-form {
+  display: flex; flex-wrap: wrap; gap: .65rem; align-items: flex-end;
+  margin-bottom: 1rem;
+}
+.search-q-wrap { flex: 1 1 14rem; min-width: 10rem; }
+.search-q-wrap input {
+  width: 100%; height: 2.2rem; padding: 0 .7rem;
+  border: 1px solid var(--border); border-radius: 6px;
+  background: var(--ctl-bg); color: var(--text);
+}
+.search-date {
+  display: flex; flex-direction: column; gap: .25rem;
+  font-size: .8rem; color: var(--muted);
+}
+.search-date input {
+  height: 2.2rem; padding: 0 .5rem;
+  border: 1px solid var(--border); border-radius: 6px;
+  background: var(--ctl-bg); color: var(--text);
+}
+.btn-search {
+  height: 2.2rem; padding: 0 1rem;
+  border: 1px solid var(--brand); border-radius: 6px;
+  background: var(--brand); color: #fff; cursor: pointer;
+}
+.marks-table .col-snip {
+  max-width: 22rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  color: var(--muted); font-size: .88rem;
+}
+.marks-table tr.needs-restore { opacity: .85; }
+.sr-only {
+  position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
+  overflow: hidden; clip: rect(0,0,0,0); white-space: nowrap; border: 0;
+}
+
 .help-dialog {
   border: none; padding: 0; margin: auto;
   max-width: min(40rem, calc(100vw - 1.5rem));
@@ -336,8 +382,8 @@ html.consent-open body { padding-bottom: 7.5rem; }
     gap: .35rem;
   }
   .marks-link { height: 1.9rem; padding: 0 .65rem; font-size: .8rem; }
-  .lang-toggle, .theme-cycle, .help-btn, .player-logout { height: 1.9rem; }
-  .theme-cycle, .help-btn { width: 1.9rem; }
+  .lang-toggle, .theme-cycle, .help-btn, .search-link, .player-logout { height: 1.9rem; }
+  .theme-cycle, .help-btn, .search-link { width: 1.9rem; }
 }
 
 #players { max-width: 1200px; margin: 0 auto; }

@@ -13,6 +13,7 @@
     var hideHead = !!b.hide_header;
     var hideFoot = !!b.hide_footer;
     var marksOn = b.marks_enabled !== false;
+    var searchOn = !!b.search_enabled;
     var logoV = parseInt(b.logo_v, 10) || 0;
     var theme = String(b.default_theme || "system").toLowerCase();
     if (theme !== "dark" && theme !== "light") theme = "system";
@@ -22,6 +23,7 @@
       hide_header: hideHead,
       hide_footer: hideFoot,
       marks_enabled: marksOn,
+      search_enabled: searchOn,
       calendar_open: !!b.calendar_open,
       start_zoom_min: parseInt(b.start_zoom_min, 10) || 60,
       default_theme: theme,
@@ -68,6 +70,7 @@
     root.classList.toggle("hide-site-head", hideHead);
     root.classList.toggle("hide-site-footer", hideFoot);
     root.classList.toggle("marks-disabled", !marksOn);
+    root.classList.toggle("search-disabled", !searchOn);
     root.classList.toggle("bg-transparent", !!b.bg_transparent);
 
     if (window.WebsdrTheme && typeof window.WebsdrTheme.setMode === "function") {

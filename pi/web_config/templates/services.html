@@ -96,6 +96,79 @@
   </div>
 </div>
 
+<div class="card" id="transcript">
+  <h2>{{ _('services.transcript_h') }}</h2>
+  <p class="muted">{{ _('services.transcript_help') }}</p>
+  <form method="post" action="{{ url_for('transcript_settings_save') }}" class="notify-form">
+    <input type="hidden" name="csrf" value="{{ csrf_token }}">
+    <label class="row-check">
+      <input type="checkbox" name="tr_enabled" value="1" {% if transcript.enabled %}checked{% endif %}>
+      {{ _('services.transcript_enable') }}
+    </label>
+    <div class="notify-fields notify-nums">
+      <div class="field">
+        <label for="tr_language">{{ _('services.transcript_lang') }}</label>
+        <select id="tr_language" name="tr_language">
+          {% for code, lab in transcript_langs %}
+          <option value="{{ code }}" {% if transcript.language == code %}selected{% endif %}>{{ lab }}</option>
+          {% endfor %}
+        </select>
+      </div>
+      <div class="field">
+        <label for="tr_model">{{ _('services.transcript_model') }}</label>
+        <select id="tr_model" name="tr_model">
+          {% for m in ['tiny', 'base', 'small'] %}
+          <option value="{{ m }}" {% if transcript.model == m %}selected{% endif %}>{{ m }}</option>
+          {% endfor %}
+        </select>
+        <p class="muted">{{ _('services.transcript_model_help') }}</p>
+      </div>
+      <div class="field">
+        <label for="tr_nice">{{ _('services.transcript_nice') }}</label>
+        <input id="tr_nice" name="tr_nice" type="number" min="0" max="19" value="{{ transcript.nice }}">
+        <p class="muted">{{ _('services.transcript_nice_help') }}</p>
+      </div>
+      <div class="field">
+        <label for="tr_threads">{{ _('services.transcript_threads') }}</label>
+        <input id="tr_threads" name="tr_threads" type="number" min="1" max="8" value="{{ transcript.threads }}">
+      </div>
+      <div class="field">
+        <label for="tr_min_dur">{{ _('services.transcript_min_dur') }}</label>
+        <input id="tr_min_dur" name="tr_min_dur" type="number" min="0" max="60" step="0.5" value="{{ transcript.min_duration_s }}">
+      </div>
+      <div class="field">
+        <label for="tr_bf_batch">{{ _('services.transcript_bf_batch') }}</label>
+        <input id="tr_bf_batch" name="tr_bf_batch" type="number" min="1" max="200" value="{{ transcript.backfill.batch_size }}">
+      </div>
+      <div class="field">
+        <label for="tr_bf_order">{{ _('services.transcript_bf_order') }}</label>
+        <select id="tr_bf_order" name="tr_bf_order">
+          <option value="newest" {% if transcript.backfill.order == 'newest' %}selected{% endif %}>{{ _('services.transcript_bf_newest') }}</option>
+          <option value="oldest" {% if transcript.backfill.order == 'oldest' %}selected{% endif %}>{{ _('services.transcript_bf_oldest') }}</option>
+        </select>
+      </div>
+    </div>
+    <label class="row-check">
+      <input type="checkbox" name="tr_backfill" value="1" {% if transcript.backfill.enabled %}checked{% endif %}>
+      {{ _('services.transcript_bf_enable') }}
+    </label>
+    <label class="row-check">
+      <input type="checkbox" name="tr_publish" value="1" {% if transcript.publish %}checked{% endif %}>
+      {{ _('services.transcript_publish') }}
+    </label>
+    <p class="muted">{{ _('services.transcript_publish_help') }}</p>
+    <p class="muted">{{ _('services.transcript_model_path') }}: <code>{{ transcript.model_path }}</code>
+      {% if transcript.model_present %}<span class="badge on">{{ _('common.ok') }}</span>
+      {% else %}<span class="badge off">{{ _('services.transcript_model_missing') }}</span>{% endif %}
+    </p>
+    <div class="actions notify-actions">
+      <button class="btn" type="submit" name="action" value="save">{{ _('common.save') }}</button>
+      <button class="btn secondary" type="submit" name="action" value="save_restart">{{ _('services.transcript_save_restart') }}</button>
+      <button class="btn secondary" type="submit" name="action" value="backfill_now">{{ _('services.transcript_backfill_now') }}</button>
+    </div>
+  </form>
+</div>
+
 <div class="card" id="notify">
   <h2>{{ _('notify.h') }}</h2>
   <p class="muted">{{ _('notify.help') }}</p>

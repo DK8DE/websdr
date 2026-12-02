@@ -1,6 +1,6 @@
 # Idee (später): Transkript der Funkdurchgänge
 
-Status: **v1 umgesetzt** (Batch-Worker, DB, Sidecar, Backfill, Player-Laufschrift). Suche offline/online und Live-STT folgen später.
+Status: **v1 + Suche** umgesetzt (Batch-Worker, DB, Sidecar, Backfill, Player-Laufschrift, Archivsuche local/online). Archiv-Batch auf Windows→SMB: siehe [archiv-transkript-windows.md](archiv-transkript-windows.md). Live-STT folgt später.
 Ziel: Aufnahmen automatisch in Text umwandeln, damit man im Archiv nach Wörtern/Rufzeichen suchen kann („Wann hat DL1XYZ gesprochen?“).
 
 ## Betrieb (kurz)

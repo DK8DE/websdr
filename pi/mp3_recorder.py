@@ -444,13 +444,25 @@ def _encode(job: _FinishJob) -> Optional[RecordingMeta]:
             from config_loader import load_config
             from transcripts import transcript_cfg
 
-            tcfg = transcript_cfg(load_config().raw)
+            raw_cfg = load_config().raw
+            tcfg = transcript_cfg(raw_cfg)
             if tcfg.get("enabled"):
-                db.enqueue_transcript(
-                    Path(json_path).stem,
-                    duration_s=float(duration_s or 0),
-                    min_duration_s=float(tcfg.get("min_duration_s") or 2.5),
-                )
+                from transcripts import relay_wants_transcript
+
+                stem = Path(json_path).stem
+                if not relay_wants_transcript(raw_cfg, job.relay_id):
+                    db.enqueue_transcript(
+                        stem,
+                        duration_s=float(duration_s or 0),
+                        min_duration_s=float(tcfg.get("min_duration_s") or 2.5),
+                        skip_reason="Relais: Transkript aus",
+                    )
+                else:
+                    db.enqueue_transcript(
+                        stem,
+                        duration_s=float(duration_s or 0),
+                        min_duration_s=float(tcfg.get("min_duration_s") or 2.5),
+                    )
         except Exception as tr_exc:  # noqa: BLE001
             log.debug("Transkript-Enqueue: %s", tr_exc)
     except Exception as exc:  # noqa: BLE001

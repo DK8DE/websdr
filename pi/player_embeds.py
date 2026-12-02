@@ -168,7 +168,7 @@ def embed_filename(relay_id: str) -> str:
 
 def is_embed_html_name(name: str) -> bool:
     n = Path(name).name
-    if n in ("index.html", "marks.html"):
+    if n in ("index.html", "marks.html", "search.html"):
         return False
     return bool(EMBED_NAME_RE.match(n))
 

@@ -833,7 +833,7 @@ def site_rel_allowed(rel: str, player: dict) -> bool:
     pub_emb = bool(player.get("publish_embeds", True))
     if not pub_site and not pub_emb:
         return False
-    if name in ("index.html", "marks.html"):
+    if name in ("index.html", "marks.html", "search.html"):
         return pub_site
     try:
         from player_embeds import is_embed_html_name
@@ -971,8 +971,8 @@ def sync_public_index(rem: Remote, index_dir: Path, st: dict, cfg: AppConfig) ->
             p = index_dir / rel
             if p.is_file():
                 local_files[rel] = p
-    # Meta für Kalender-Restore nicht über Kanal-Filter werfen
-    meta_names = {"archive_days.json", "restores.json"}
+    # Meta für Kalender-Restore / Transkript-Suche nicht über Kanal-Filter werfen
+    meta_names = {"archive_days.json", "restores.json", "transcripts-search.sqlite"}
     # relays.json gefiltert (nur public)
     relays_src = local_files.get("relays.json")
     if relays_src and relays_src.is_file():
@@ -1828,10 +1828,19 @@ def run_once(cfg: AppConfig, cred: dict) -> None:
         bool(st.get("site_resync")) or site_hash_dirty or not st.get("site")
     )
     today_utc = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    need_search_export = False
+    if ftp_on:
+        try:
+            from transcript_search_export import search_export_needed
+
+            need_search_export = bool(search_export_needed(cfg))
+        except Exception:
+            need_search_export = False
     index_dirty = ftp_on and (
         db.has_index_dirty("ftp")
         or db.full_index_requested("ftp")
         or st.get("index_full_verified_day") != today_utc
+        or need_search_export
     )
     need_cleanup = ftp_on and (
         st.get("last_remote_cleanup") != datetime.now(timezone.utc).strftime("%Y-%m-%d")
@@ -1988,6 +1997,18 @@ def run_once(cfg: AppConfig, cred: dict) -> None:
                 log("Neue FTP-Aufnahmen während des Uploads – Index im nächsten Durchgang")
             else:
                 _maybe_build_index(cfg, index_dir, remote_days=remote_days)
+                try:
+                    from transcript_search_export import (
+                        SEARCH_DB_NAME,
+                        ensure_search_export,
+                        search_export_needed,
+                    )
+
+                    if search_export_needed(cfg):
+                        ensure_search_export(cfg)
+                        db.mark_index_dirty(SEARCH_DB_NAME, ("ftp",))
+                except Exception as exc:  # noqa: BLE001
+                    log(f"Search-Export: {exc}")
                 n_idx = sync_public_index(rem, index_dir, st, cfg)
                 save_state(st)
                 if n_idx:

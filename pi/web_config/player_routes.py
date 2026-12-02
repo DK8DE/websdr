@@ -147,6 +147,13 @@ def _station_meta() -> tuple[str, str, dict, str]:
         # Lokaler /player/: Archiv ohne Online-Kennwort; Live vom öffentlichen Webspace
         brand["access_password_enabled"] = False
         brand["live_base"] = str(pl.get("public_https_base") or "").rstrip("/") + "/"
+        try:
+            from transcripts import transcript_cfg
+
+            # Lokal: Suche sobald Transkript an (ohne publish-Zwang)
+            brand["search_enabled"] = bool(transcript_cfg(raw).get("enabled"))
+        except Exception:
+            pass
         live_tok = ""
         if brand.get("live_enabled") and access_protection_active(pl):
             live_tok = make_player_token(pl)
@@ -233,6 +240,37 @@ def marks():
         mimetype="text/html; charset=utf-8",
         headers={"Cache-Control": "no-store"},
     )
+
+
+@player_bp.route("/search.html")
+@player_guard
+def search_page():
+    path = site_dir() / "search.html"
+    if not path.is_file():
+        abort(404)
+    html = path.read_text(encoding="utf-8")
+    return Response(
+        _inject_player_tz(html),
+        mimetype="text/html; charset=utf-8",
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@player_bp.route("/api/search")
+@player_guard
+def api_search():
+    """Lokale Transkript-Suche über websdr.db FTS5."""
+    from transcript_search_export import search_local
+
+    q = (request.args.get("q") or "").strip()
+    day_from = (request.args.get("from") or "").strip()
+    day_to = (request.args.get("to") or "").strip()
+    try:
+        limit = int(request.args.get("limit") or 50)
+    except ValueError:
+        limit = 50
+    hits = search_local(q, day_from=day_from, day_to=day_to, limit=limit)
+    return _json_response({"ok": True, "q": q, "hits": hits, "count": len(hits)})
 
 
 @player_bp.route("/data/station.json")
@@ -417,6 +455,7 @@ ALLOWED_STATIC = {
     "player.js",
     "marks.js",
     "marks-store.js",
+    "search.js",
     "theme.js",
     "lang.js",
     "consent.js",
