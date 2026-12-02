@@ -37,6 +37,8 @@ FALLBACK_AP_PASSWORD = "hamradio"
 FALLBACK_AP_ADDRESS = "192.168.4.1/24"
 FALLBACK_AP_IP = FALLBACK_AP_ADDRESS.split("/")[0]
 FALLBACK_AP_GRACE_S = 20
+# Nach AP-Start mindestens so lange anlassen (Config am Handy), auch wenn LAN dazukommt
+FALLBACK_AP_HOLD_S = 300
 # Ohne gesetztes WLAN-Land (country 00) sendet der Pi oft keinen sichtbaren Beacon
 FALLBACK_AP_COUNTRY = "DE"
 FALLBACK_AP_CHANNEL = 6
@@ -46,6 +48,7 @@ FALLBACK_DNSMASQ_CONF = FALLBACK_AP_DIR / "dnsmasq.conf"
 FALLBACK_HOSTAPD_PID = FALLBACK_AP_DIR / "hostapd.pid"
 FALLBACK_DNSMASQ_PID = FALLBACK_AP_DIR / "dnsmasq.pid"
 FALLBACK_HOSTAPD_LOG = FALLBACK_AP_DIR / "hostapd.log"
+FALLBACK_AP_STARTED_AT = FALLBACK_AP_DIR / "started_at"
 
 # LAN-DHCP-Rettungs-IP (zusätzlich zu DHCP): direkter Ethernet-Zugang ohne Router-DHCP
 FALLBACK_LAN_IP = "192.168.4.2"
@@ -1018,6 +1021,28 @@ def fallback_ap_cfg(raw: Optional[dict[str, Any]] = None) -> dict[str, Any]:
     }
 
 
+def lan_has_carrier() -> bool:
+    """True wenn irgendein Ethernet-Kabel Link hat (auch ohne DHCP-IP)."""
+    for d in list_devices():
+        if d.get("is_wifi"):
+            continue
+        if (d.get("type") or "") != "ethernet":
+            continue
+        dev = str(d.get("device") or "")
+        if dev and _device_has_carrier(dev):
+            return True
+    # list_devices kann unmanaged überspringen – sysfs zusätzlich
+    try:
+        for path in Path("/sys/class/net").iterdir():
+            name = path.name
+            if name.startswith("eth") or name.startswith("en"):
+                if _device_has_carrier(name):
+                    return True
+    except OSError:
+        pass
+    return False
+
+
 def lan_has_runtime_ipv4(*, ignore_fallback: bool = True) -> bool:
     """True wenn Ethernet Link+nutzbare IPv4 hat (optional ohne 192.168.4.2)."""
     for d in list_devices():
@@ -1261,11 +1286,33 @@ def wifi_client_connected() -> bool:
     return False
 
 
+def _ap_hold_remaining_s() -> float:
+    """Sekunden bis HOLD abläuft (0 = abgelaufen / kein Start vermerkt)."""
+    try:
+        started = float(FALLBACK_AP_STARTED_AT.read_text(encoding="utf-8").strip())
+    except (OSError, ValueError):
+        return 0.0
+    left = FALLBACK_AP_HOLD_S - (time.time() - started)
+    return max(0.0, left)
+
+
+def _mark_ap_started() -> None:
+    FALLBACK_AP_DIR.mkdir(parents=True, exist_ok=True)
+    FALLBACK_AP_STARTED_AT.write_text(f"{time.time():.3f}\n", encoding="utf-8")
+
+
+def _clear_ap_started() -> None:
+    try:
+        FALLBACK_AP_STARTED_AT.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
 def should_run_fallback_ap(raw: Optional[dict[str, Any]] = None) -> tuple[bool, str]:
     """
-    Fallback-AP wenn kein nutzbares Uplink-Netz:
-    - LAN: nur echte IP mit Carrier (nicht nur 192.168.4.2) oder fest konfigurierte LAN-IP
-    - WLAN: nur wenn Client wirklich verbunden (gespeichertes, aber totes WLAN blockiert den AP nicht)
+    Fallback-AP starten wenn kein Uplink:
+    - Ethernet-Kabel (Carrier) blockiert den Start schon ohne DHCP
+    - WLAN nur wenn Client wirklich verbunden
     """
     cfg = fallback_ap_cfg(raw)
     if not cfg["enabled"]:
@@ -1279,11 +1326,28 @@ def should_run_fallback_ap(raw: Optional[dict[str, Any]] = None) -> tuple[bool, 
         return False, "boot-grace"
     if wifi_client_connected():
         return False, "wlan-verbunden"
+    # Kabel steckt → kein AP-Start (sonst Start vor DHCP, 20s später wieder aus)
+    if lan_has_carrier():
+        return False, "lan-link"
     if lan_has_runtime_ipv4():
         return False, "lan-ip"
     if lan_has_static_profile():
         return False, "lan-static"
     return True, "ok"
+
+
+def should_keep_fallback_ap(raw: Optional[dict[str, Any]] = None) -> tuple[bool, str]:
+    """Laufenden AP weiterlaufen lassen? (Clients oder Hold-Fenster)."""
+    want, reason = should_run_fallback_ap(raw)
+    if want:
+        return True, reason
+    stations = fallback_ap_station_count()
+    if stations > 0:
+        return True, f"clients:{stations}"
+    hold = _ap_hold_remaining_s()
+    if hold > 0:
+        return True, f"hold:{int(hold)}s"
+    return False, reason
 
 
 def _pidfile_alive(path: Path) -> bool:
@@ -1652,11 +1716,13 @@ def fallback_ap_down() -> tuple[bool, str]:
     # Interface aus AP-Mode holen (sonst bleibt iw auf type AP ohne hostapd)
     _run(["ip", "link", "set", ifname, "down"], sudo=True, timeout=10)
     _run(["ip", "addr", "flush", "dev", ifname], sudo=True, timeout=10)
+    _run(["ip", "addr", "del", FALLBACK_AP_ADDRESS, "dev", ifname], sudo=True, timeout=5)
     for iw in ("/usr/sbin/iw", "/sbin/iw", "iw"):
         _run([iw, "dev", ifname, "set", "type", "managed"], sudo=True, timeout=10)
         break
     _run(["nmcli", "device", "set", ifname, "managed", "yes"], sudo=True, timeout=20)
     _run(["ip", "link", "set", ifname, "up"], sudo=True, timeout=10)
+    _clear_ap_started()
     notes.append(ifname)
     if not was:
         return True, "AP bereits aus."
@@ -1678,9 +1744,11 @@ def _write_hostapd_conf(ifname: str, ssid: str, password: str) -> None:
         f"macaddr_acl=0\n"
         f"auth_algs=1\n"
         f"ignore_broadcast_ssid=0\n"
+        f"beacon_int=100\n"
         f"wpa=2\n"
         f"wpa_passphrase={password}\n"
         f"wpa_key_mgmt=WPA-PSK\n"
+        f"wpa_pairwise=CCMP\n"
         f"rsn_pairwise=CCMP\n"
     )
     FALLBACK_HOSTAPD_CONF.write_text(text, encoding="utf-8")
@@ -1741,9 +1809,14 @@ def fallback_ap_up(
         _run(["nmcli", "device", "disconnect", ifname], sudo=True, timeout=30)
     _run(["nmcli", "device", "set", ifname, "managed", "no"], sudo=True, timeout=20)
     _disable_wifi_p2p(ifname)
+    for rfk in ("/usr/sbin/rfkill", "/sbin/rfkill", "rfkill"):
+        _run([rfk, "unblock", "wifi"], sudo=True, timeout=10)
+        break
     _run(["ip", "link", "set", ifname, "down"], sudo=True, timeout=10)
     _run(["ip", "addr", "flush", "dev", ifname], sudo=True, timeout=10)
+    time.sleep(0.8)
     _run(["ip", "link", "set", ifname, "up"], sudo=True, timeout=10)
+    time.sleep(0.5)
 
     _write_hostapd_conf(ifname, ssid, password)
     _write_dnsmasq_conf(ifname)
@@ -1752,7 +1825,7 @@ def fallback_ap_up(
     except OSError:
         pass
 
-    code, out, err = _run(
+    hostapd_cmds = (
         [
             "/usr/sbin/hostapd",
             "-B",
@@ -1762,44 +1835,63 @@ def fallback_ap_up(
             str(FALLBACK_HOSTAPD_LOG),
             str(FALLBACK_HOSTAPD_CONF),
         ],
-        sudo=True,
-        timeout=30,
+        [
+            "hostapd",
+            "-B",
+            "-P",
+            str(FALLBACK_HOSTAPD_PID),
+            "-f",
+            str(FALLBACK_HOSTAPD_LOG),
+            str(FALLBACK_HOSTAPD_CONF),
+        ],
     )
-    if code != 0:
-        # PATH-Variante
-        code, out, err = _run(
-            [
-                "hostapd",
-                "-B",
-                "-P",
-                str(FALLBACK_HOSTAPD_PID),
-                "-f",
-                str(FALLBACK_HOSTAPD_LOG),
-                str(FALLBACK_HOSTAPD_CONF),
-            ],
-            sudo=True,
-            timeout=30,
-        )
-    if code != 0:
+    last_err = ""
+    started = False
+    for cmd in hostapd_cmds:
+        code, out, err = _run(cmd, sudo=True, timeout=30)
+        if code == 0 and _pidfile_alive(FALLBACK_HOSTAPD_PID):
+            started = True
+            break
+        last_err = err or out or f"exit {code}"
+        time.sleep(0.5)
+    if not started:
         fallback_ap_down()
-        return False, f"hostapd start fehlgeschlagen: {err or out}"
+        return False, f"hostapd start fehlgeschlagen: {last_err}"
 
     info = ""
-    for _ in range(10):
-        time.sleep(0.5)
+    enabled = False
+    for _ in range(16):
+        time.sleep(0.4)
         info = _iw_dev_info(ifname)
-        if _ap_beacon_ok(info, ssid):
+        try:
+            log = FALLBACK_HOSTAPD_LOG.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            log = ""
+        if "AP-ENABLED" in log and _ap_beacon_ok(info, ssid):
+            enabled = True
             break
-    else:
+        if "Failed to set beacon" in log or "Could not connect to kernel driver" in log:
+            # einmal hart neu versuchen
+            _stop_pidfile(FALLBACK_HOSTAPD_PID, "hostapd")
+            _run(["ip", "link", "set", ifname, "down"], sudo=True, timeout=10)
+            time.sleep(0.5)
+            _run(["ip", "link", "set", ifname, "up"], sudo=True, timeout=10)
+            time.sleep(0.3)
+            try:
+                FALLBACK_HOSTAPD_LOG.write_text("", encoding="utf-8")
+            except OSError:
+                pass
+            _run(hostapd_cmds[0], sudo=True, timeout=30)
+    if not enabled:
         log_tail = ""
         try:
-            log_tail = FALLBACK_HOSTAPD_LOG.read_text(encoding="utf-8", errors="replace")[-300:]
+            log_tail = FALLBACK_HOSTAPD_LOG.read_text(encoding="utf-8", errors="replace")[-400:]
         except OSError:
             pass
         fallback_ap_down()
         return False, f"hostapd ohne Beacon ({cc_msg}; {info[:120]!r}; {log_tail!r})"
 
-    # IP erst nach sichtbarem Beacon – sonst zeigt das Display 4.1 ohne WLAN
+    # IP erst nach AP-ENABLED – sonst Display „Accesspoint“ ohne sichtbares WLAN
     _run(["ip", "addr", "replace", FALLBACK_AP_ADDRESS, "dev", ifname], sudo=True, timeout=10)
     _run(
         [
@@ -1811,7 +1903,6 @@ def fallback_ap_up(
         sudo=True,
         timeout=20,
     )
-    # dnsmasq oft schon als binary
     if not _pidfile_alive(FALLBACK_DNSMASQ_PID):
         _run(
             [
@@ -1824,6 +1915,7 @@ def fallback_ap_up(
             timeout=20,
         )
 
+    _mark_ap_started()
     return True, f"Fallback-AP aktiv ({ssid} · {FALLBACK_AP_IP}; hostapd; {cc_msg})."
 
 
@@ -1840,12 +1932,18 @@ def sync_fallback_ap_from_config(raw: Optional[dict[str, Any]] = None) -> tuple[
         lan_ok, lan_msg = sync_lan_dhcp_fallback()
         return ok_u and lan_ok, f"{lan_msg}; {msg_u}"
     if active:
-        stations = fallback_ap_station_count()
-        if stations > 0:
+        keep, keep_reason = should_keep_fallback_ap(raw)
+        if keep:
             lan_ok, lan_msg = sync_lan_dhcp_fallback()
-            return True, f"{lan_msg}; AP bleibt ({reason}, {stations} Client(s))"
+            return True, f"{lan_msg}; AP bleibt ({keep_reason}, war:{reason})"
         ok_d, msg_d = fallback_ap_down()
         lan_ok, lan_msg = sync_lan_dhcp_fallback()
         return ok_d and lan_ok, f"{lan_msg}; {msg_d} ({reason})"
+    # Restmüll: 4.1 ohne hostapd → Display täuscht „Accesspoint“ vor
+    ifname = _wifi_ifname()
+    for ip, _p in _device_ipv4_all(ifname):
+        if ip == FALLBACK_AP_IP:
+            _run(["ip", "addr", "del", FALLBACK_AP_ADDRESS, "dev", ifname], sudo=True, timeout=10)
+            break
     lan_ok, lan_msg = sync_lan_dhcp_fallback()
     return lan_ok, f"{lan_msg}; AP aus ({reason})"
