@@ -544,6 +544,9 @@ class DisplayApp:
         self._page = page
         if page == "player":
             self._player_page = 0
+            self._sync_cfg_from_disk()
+            self._player_state.clear_cache()
+            self._ensure_player_pages(force=True)
         else:
             self._wf_page = max(0, int(wf_page))
         if page != "analyze":
@@ -564,7 +567,9 @@ class DisplayApp:
             from config_loader import load_config
 
             cfg = load_config(self._config_path) if self._config_path else None
-            raw = dict(self._raw_cfg or {})
+            raw = dict(cfg.raw) if cfg is not None else dict(self._raw_cfg or {})
+            if cfg is not None:
+                self._raw_cfg = raw
             relays, _ = self._relay_cache
             if cfg is None:
                 self._player_rows = []
@@ -816,7 +821,7 @@ class DisplayApp:
             from config_loader import load_config
 
             cfg = load_config(self._config_path) if self._config_path else None
-            raw = dict(self._raw_cfg or {})
+            raw = dict(cfg.raw) if cfg is not None else dict(self._raw_cfg or {})
             if cfg is None:
                 return
             segs = self._player_state.segments(raw, cfg, rid)
@@ -882,6 +887,22 @@ class DisplayApp:
             return
         fp.stop()
 
+    def _player_shift_days(self, delta_days: int) -> None:
+        """Zeitfenster um ganze UTC-Tage verschieben (Archiv-Navigation)."""
+        try:
+            delta = int(delta_days)
+        except (TypeError, ValueError):
+            return
+        if not delta:
+            return
+        self._player_state.t_ms = int(self._player_state.t_ms) + delta * 24 * 3600 * 1000
+        self._player_state.clear_cache()
+        # Wiedergabe an neuer Position fortsetzen, falls aktiv
+        st = self.file_player.status() if self.file_player else {}
+        if st.get("playing"):
+            self._player_follow_scrub(force_seek=True, allow_nearest=True)
+        self._dirty.set()
+
     def _on_file_ended(self, info: dict) -> bool:
         """Nach Dateiende automatisch die nächste Aufnahme desselben Relais starten."""
         try:
@@ -903,7 +924,7 @@ class DisplayApp:
             from config_loader import load_config
 
             cfg = load_config(self._config_path) if self._config_path else None
-            raw = dict(self._raw_cfg or {})
+            raw = dict(cfg.raw) if cfg is not None else dict(self._raw_cfg or {})
             if cfg is None:
                 return False
         except Exception:
@@ -976,6 +997,10 @@ class DisplayApp:
             self._toggle_player_relay(str(hit.payload or ""))
         elif hit.name == "player_stop":
             self._stop_player_relay(str(hit.payload or ""))
+        elif hit.name == "player_day_prev":
+            self._player_shift_days(-1)
+        elif hit.name == "player_day_next":
+            self._player_shift_days(1)
         elif hit.name == "player_anal":
             rid = str(hit.payload or "")
             if rid and not rid.startswith("demo-"):
@@ -1319,37 +1344,51 @@ class DisplayApp:
         return ips[:2]
 
     def _recording_counts(self, relays: list[dict]) -> list[tuple[str, int]]:
+        """Zähler inkl. Archiv (NAS/USB), nicht nur SD local_present."""
         counts: dict[str, int] = {}
         try:
             import db
 
+            # Gesamtkatalog (auch wenn Datei nur noch auf NAS liegt)
             rows = db.get_conn().execute(
-                "SELECT relay, COUNT(*) AS n FROM recordings WHERE local_present=1 GROUP BY relay"
+                "SELECT relay, COUNT(*) AS n FROM recordings GROUP BY relay"
             ).fetchall()
             for row in rows:
                 counts[str(row["relay"])] = int(row["n"])
+            # Archiv-Dateien ohne Katalogzeile (ältere NAS-Bestände) ergänzen
+            try:
+                arch = db.get_conn().execute(
+                    "SELECT relay, COUNT(DISTINCT name) AS n FROM archive_files GROUP BY relay"
+                ).fetchall()
+                for row in arch:
+                    rid = str(row["relay"])
+                    counts[rid] = max(int(counts.get(rid, 0)), int(row["n"]))
+            except Exception:
+                pass
         except Exception:
-            # Fallback days.json
+            # Fallback: lokaler Index days.json
             try:
                 from config_loader import load_config
+                from player_sources import local_index_dir
 
                 cfg = load_config(self._config_path) if self._config_path else None
-                root = cfg.recordings_dir if cfg else None
-                if root and root.is_dir():
+                index_dir = local_index_dir(cfg) if cfg is not None else None
+                if index_dir and index_dir.is_dir():
                     for r in relays:
                         rid = str(r.get("id") or "")
-                        path = root / rid / "days.json"
+                        path = index_dir / rid / "days.json"
                         if not path.is_file():
                             continue
                         try:
                             data = json.loads(path.read_text(encoding="utf-8"))
-                            if isinstance(data, dict):
+                            days = data.get("days") if isinstance(data, dict) else None
+                            if isinstance(days, list):
                                 n = 0
-                                for day in data.values():
+                                for day in days:
                                     if isinstance(day, dict):
                                         n += int(day.get("count") or 0)
-                                    elif isinstance(day, list):
-                                        n += len(day)
+                                    else:
+                                        n += 1
                                 counts[rid] = n
                         except Exception:
                             pass
@@ -1632,7 +1671,7 @@ class DisplayApp:
                         from config_loader import load_config
 
                         cfg = load_config(self._config_path) if self._config_path else None
-                        raw = dict(self._raw_cfg or {})
+                        raw = dict(cfg.raw) if cfg is not None else dict(self._raw_cfg or {})
                         if cfg is not None:
                             for seg in self._player_state.segments(raw, cfg, rid_fp):
                                 if seg.get("path") == path_fp:
@@ -1644,7 +1683,7 @@ class DisplayApp:
                 from config_loader import load_config
 
                 cfg = load_config(self._config_path) if self._config_path else None
-                raw = dict(self._raw_cfg or {})
+                raw = dict(cfg.raw) if cfg is not None else dict(self._raw_cfg or {})
                 if cfg is not None:
                     for row in rows:
                         rid = str(row.get("id") or "")

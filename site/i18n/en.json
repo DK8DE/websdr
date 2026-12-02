@@ -651,6 +651,8 @@
   "search.submit": "Search",
   "search.empty": "No hits.",
   "search.snippet": "Text",
+  "search.expand": "Expand text",
+  "search.collapse": "Collapse text",
   "search.searching": "Searching …",
   "search.fail": "Search failed.",
   "search.hits_n": "{n} hits",

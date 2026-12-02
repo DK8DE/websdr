@@ -512,11 +512,32 @@ def enqueue_transcript(
     if row and row["status"] == "running" and not force:
         return "unchanged"
     now = utc_now()
+    if force:
+        get_conn().execute(
+            """INSERT INTO transcripts(stem,status,error,created_utc,updated_utc)
+               VALUES(?,?,?,?,?)
+               ON CONFLICT(stem) DO UPDATE SET
+                 status='pending', error='', updated_utc=excluded.updated_utc""",
+            (stem, "pending", "", now, now),
+        )
+        return "pending"
+    # running/done nie per Race überschreiben (multi_rx vs. Worker)
     get_conn().execute(
         """INSERT INTO transcripts(stem,status,error,created_utc,updated_utc)
            VALUES(?,?,?,?,?)
            ON CONFLICT(stem) DO UPDATE SET
-             status='pending', error='', updated_utc=excluded.updated_utc""",
+             status=CASE
+               WHEN transcripts.status IN ('done','running') THEN transcripts.status
+               ELSE 'pending'
+             END,
+             error=CASE
+               WHEN transcripts.status IN ('done','running') THEN transcripts.error
+               ELSE ''
+             END,
+             updated_utc=CASE
+               WHEN transcripts.status IN ('done','running') THEN transcripts.updated_utc
+               ELSE excluded.updated_utc
+             END""",
         (stem, "pending", "", now, now),
     )
     return "pending"
@@ -533,11 +554,18 @@ def reset_stale_running_transcripts() -> int:
 
 
 def claim_next_transcript() -> Optional[str]:
-    """Nächstes pending-Stem atomar auf running setzen."""
+    """Nächstes pending-Stem atomar auf running setzen (kurze Dateien zuerst)."""
     with tx() as c:
         row = c.execute(
-            "SELECT stem FROM transcripts WHERE status='pending' "
-            "ORDER BY updated_utc ASC LIMIT 1"
+            """SELECT t.stem
+               FROM transcripts t
+               LEFT JOIN recordings r ON r.stem = t.stem
+               WHERE t.status='pending'
+               ORDER BY
+                 CASE WHEN COALESCE(r.duration_s, 1e9) <= 60 THEN 0 ELSE 1 END,
+                 COALESCE(r.duration_s, 1e9) ASC,
+                 t.updated_utc ASC
+               LIMIT 1"""
         ).fetchone()
         if not row:
             return None

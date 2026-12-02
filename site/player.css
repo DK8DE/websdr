@@ -285,8 +285,36 @@ html.consent-open body { padding-bottom: 7.5rem; }
   background: var(--brand); color: #fff; cursor: pointer;
 }
 .marks-table .col-snip {
-  max-width: 22rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  max-width: 28rem;
   color: var(--muted); font-size: .88rem;
+  vertical-align: top;
+}
+.marks-table .snip-toggle {
+  display: flex; align-items: flex-start; gap: .35rem;
+  width: 100%; max-width: 28rem; margin: 0; padding: 0;
+  border: 0; background: transparent; color: inherit;
+  font: inherit; text-align: left; cursor: pointer;
+}
+.marks-table .snip-toggle:hover .snip-preview { color: var(--text); }
+.marks-table .snip-toggle:focus { outline: none; }
+.marks-table .snip-toggle:focus-visible {
+  outline: 1px solid var(--brand-light); outline-offset: 2px; border-radius: 4px;
+}
+.marks-table .snip-preview {
+  flex: 1 1 auto; min-width: 0;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.marks-table .snip-toggle.is-open .snip-preview { display: none; }
+.marks-table .snip-chevron {
+  flex: 0 0 auto; line-height: 1.2; opacity: .7;
+  transition: transform .15s ease;
+}
+.marks-table .snip-toggle.is-open .snip-chevron { transform: rotate(180deg); }
+.marks-table .snip-full {
+  margin-top: .35rem;
+  white-space: pre-wrap; overflow-wrap: anywhere;
+  color: var(--text); line-height: 1.45;
+  max-width: 40rem;
 }
 .marks-table tr.needs-restore { opacity: .85; }
 .sr-only {
@@ -885,7 +913,7 @@ html[data-theme="light"] body { color: var(--text); }
   padding-left: 100%;
   color: var(--text, #e8eef4);
   font-size: .85rem;
-  animation: p-tr-marquee 18s linear infinite;
+  animation: p-tr-marquee 36s linear infinite;
 }
 @keyframes p-tr-marquee {
   from { transform: translateX(0); }

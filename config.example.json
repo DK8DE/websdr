@@ -99,7 +99,7 @@
     "min_duration_s": 2.5,
     "threads": 2,
     "nice": 15,
-    "binary": "whisper-cli",
+    "binary": "~/websdr/bin/whisper-cli.sh",
     "model_path": "~/websdr/models/ggml-base.bin",
     "publish": false,
     "backfill": {

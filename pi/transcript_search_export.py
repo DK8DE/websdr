@@ -211,7 +211,7 @@ def search_local(
     day_to = (day_to or "").strip()[:10]
     sql = """
         SELECT r.stem, r.relay, r.day, r.start_utc, r.duration_s, r.mp3, r.relay_name,
-               substr(t.text, 1, ?) AS text_snip
+               t.text AS text
         FROM recordings r
         JOIN transcripts t ON t.stem = r.stem
         WHERE t.status = 'done'
@@ -219,7 +219,7 @@ def search_local(
             SELECT DISTINCT stem FROM transcripts_fts WHERE transcripts_fts MATCH ?
           )
     """
-    params: list[Any] = [SNIP_LEN, match]
+    params: list[Any] = [match]
     if day_from:
         sql += " AND r.day >= ?"
         params.append(day_from)
@@ -240,7 +240,8 @@ def search_local(
         day = r["day"]
         mp3 = r["mp3"] or f"{r['stem']}.mp3"
         rec_dir = remote_recording_dir(relay, day)
-        snip = str(r["text_snip"] or "").strip()
+        text = str(r["text"] or "").strip()
+        snip = text[:SNIP_LEN]
         out.append(
             {
                 "stem": r["stem"],
@@ -252,7 +253,8 @@ def search_local(
                 "duration_s": float(r["duration_s"] or 0),
                 "mp3": mp3,
                 "mp3_url": f"{rec_dir}/{mp3}",
-                "text_snip": snip[:SNIP_LEN],
+                "text_snip": snip,
+                "text": text,
             }
         )
     return out

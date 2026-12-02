@@ -221,7 +221,7 @@ changed = False
 defs = {
     "engine": "whisper_cpp", "model": "base", "language": "de",
     "min_duration_s": 2.5, "threads": 2, "nice": 15,
-    "binary": "whisper-cli",
+    "binary": str(p.parent / "bin" / "whisper-cli.sh"),
     "model_path": str(p.parent / "models" / "ggml-base.bin"),
     "publish": False,
 }
@@ -249,9 +249,26 @@ if changed:
 PY
 fi
 
+# whisper.cpp nachziehen wenn Binary/Modell fehlen (Restore/Frischinstall)
+mkdir -p "$APP_HOME/models" "$APP_HOME/bin" "$APP_HOME/lib"
+chown "${USER_NAME}:${USER_NAME}" "$APP_HOME/models" "$APP_HOME/bin" "$APP_HOME/lib" || true
+WHISPER_INSTALL=""
+if [[ -x "$STAGING/install/install-whisper.sh" ]]; then
+  WHISPER_INSTALL="$STAGING/install/install-whisper.sh"
+elif [[ -x "$STAGING/bin/install_whisper.sh" ]]; then
+  WHISPER_INSTALL="$STAGING/bin/install_whisper.sh"
+elif [[ -x "$APP_HOME/bin/install_whisper.sh" ]]; then
+  WHISPER_INSTALL="$APP_HOME/bin/install_whisper.sh"
+fi
+if [[ -n "$WHISPER_INSTALL" ]]; then
+  # Skript dauerhaft unter bin/ ablegen (für manuelle Nachinstallation)
+  install -m 755 "$WHISPER_INSTALL" "$APP_HOME/bin/install_whisper.sh" || true
+  chown "${USER_NAME}:${USER_NAME}" "$APP_HOME/bin/install_whisper.sh" || true
+  WEBSDR_HOME="$APP_HOME" REAL_USER="$USER_NAME" \
+    bash "$APP_HOME/bin/install_whisper.sh" "$APP_HOME" "$USER_NAME" \
+    || echo "Hinweis: whisper-Installation fehlgeschlagen."
+fi
 # Transkript-Worker nur wenn in Config aktiv
-mkdir -p "$APP_HOME/models"
-chown "${USER_NAME}:${USER_NAME}" "$APP_HOME/models" || true
 if [[ -f "$APP_HOME/config.json" ]] && python3 -c "
 import json,sys
 c=json.load(open(sys.argv[1]))

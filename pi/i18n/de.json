@@ -1125,6 +1125,8 @@
   "search.submit": "Suchen",
   "search.empty": "Keine Treffer.",
   "search.snippet": "Text",
+  "search.expand": "Text ausklappen",
+  "search.collapse": "Text einklappen",
   "search.searching": "Suche …",
   "search.fail": "Suche fehlgeschlagen.",
   "search.hits_n": "{n} Treffer",

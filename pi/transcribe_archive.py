@@ -8,7 +8,9 @@ Beispiel:
   python pi/transcribe_archive.py --root \\\\backup\\Projekte\\RL-Aufzeichnungen\\rec
 
 Tools: d:\\Aufzeichnen\\tools\\bin (ffmpeg, whisper-cli) und tools\\models\\ggml-base.bin
-Später auf dem Pi: Sidecars syncen, dann transcript_worker --backfill (Import ohne erneutes Whisper).
+Später auf dem Pi (ohne erneutes Whisper):
+  python transcript_worker.py --import-sidecars
+(übernimmt USB/NAS rec/**/*.transcript.json in die DB + Search-Index).
 """
 
 from __future__ import annotations

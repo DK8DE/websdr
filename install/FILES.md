@@ -19,6 +19,7 @@ Diese Dateien müssen im Git und im Release-`tar.gz` liegen:
 | `pi/web_config/` | Config-UI |
 | `site/` | Player |
 | `install/install.sh` | Neuinstallation |
+| `install/install-whisper.sh` | whisper.cpp: Binary (armhf-Build / arm64+amd64-Prebuild), Wrapper, ggml-Modell |
 | `install/install-websdr.sh` | Bootstrap (wget → Release laden → `install.sh`); Release-Artefakt gleicher Name |
 | `packaging/websdr-display-autodetect.sh` | Einmalige Display-Erkennung nach Install-Neustart |
 | `packaging/systemd/websdr-display-autodetect.service` | Oneshot-Unit dafür |

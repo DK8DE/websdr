@@ -114,7 +114,7 @@ try {
     exit;
 }
 
-$sql = 'SELECT h.stem, h.relay, h.day, h.start_utc, h.duration_s, h.mp3, h.relay_name, h.text_snip
+$sql = 'SELECT h.stem, h.relay, h.day, h.start_utc, h.duration_s, h.mp3, h.relay_name, h.text_snip, h.text
         FROM hits h
         WHERE h.stem IN (SELECT stem FROM hits_fts WHERE hits_fts MATCH :match)';
 $params = [':match' => $match];
@@ -158,6 +158,7 @@ foreach ($rows as $r) {
         'mp3' => $mp3,
         'mp3_url' => $recDir . '/' . $mp3,
         'text_snip' => (string)($r['text_snip'] ?? ''),
+        'text' => (string)($r['text'] ?? ''),
     ];
 }
 

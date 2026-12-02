@@ -184,6 +184,14 @@ def prepare_staging(asset_url: str) -> Path:
                 shutil.copy2(src, STAGING / name)
         if (root / "packaging").is_dir():
             shutil.copytree(root / "packaging", STAGING / "packaging")
+        # install-whisper.sh u. a. für Transkript-Binary nach Updates
+        if (root / "install").is_dir():
+            shutil.copytree(root / "install", STAGING / "install")
+            whisper_sh = STAGING / "install" / "install-whisper.sh"
+            if whisper_sh.is_file():
+                dest = STAGING / "bin" / "install_whisper.sh"
+                shutil.copy2(whisper_sh, dest)
+                dest.chmod(dest.stat().st_mode | 0o111)
         # Apply-Skript soll dasselbe Home treffen wie die laufende Instanz
         (STAGING / "target_home").write_text(str(HOME) + "\n", encoding="utf-8")
         (STAGING / "service_prefix").write_text(SERVICE_PREFIX + "\n", encoding="utf-8")

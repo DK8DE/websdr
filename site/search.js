@@ -414,12 +414,25 @@ function render() {
     }
     actions += `<span class="missing-hint" ${avail === "archive" ? "" : "hidden"}>${t("search.needs_restore")}</span>`;
 
+    const full = String(h.text || h.text_snip || "").trim();
+    const snip = String(h.text_snip || full).trim();
+    const canExpand = full.length > snip.length || full.length > 120;
+    const snipHtml = canExpand
+      ? `<button type="button" class="snip-toggle" aria-expanded="false"
+            title="${escapeHtml(t("search.expand"))}" aria-label="${escapeHtml(t("search.expand"))}"
+            data-id="${escapeHtml(h.id)}">
+           <span class="snip-preview">${escapeHtml(snip)}${full.length > snip.length ? "…" : ""}</span>
+           <span class="snip-chevron" aria-hidden="true">▾</span>
+         </button>
+         <div class="snip-full" hidden>${escapeHtml(full)}</div>`
+      : `<span class="snip-preview">${escapeHtml(snip || full)}</span>`;
+
     tr.innerHTML = `
       <td class="col-check"><input type="checkbox" class="row-sel" value="${escapeHtml(h.id)}" ${avail === "archive" ? "disabled" : ""}></td>
       <td><span class="relay-name">${escapeHtml(h.relay_name || h.relay_id)}</span></td>
       <td class="col-time">${fmtDateTime(h.start_utc)}</td>
       <td class="col-dur">${fmtDur(h.duration_s)}</td>
-      <td class="col-snip" title="${escapeHtml(h.text_snip || "")}">${escapeHtml(h.text_snip || "")}</td>
+      <td class="col-snip">${snipHtml}</td>
       <td class="col-actions">${actions}</td>`;
     els.body.appendChild(tr);
   }
@@ -479,6 +492,22 @@ els.selAll.addEventListener("change", () => {
 els.body.addEventListener("click", e => {
   const btn = e.target.closest("button");
   if (!btn) return;
+
+  if (btn.classList.contains("snip-toggle")) {
+    const cell = btn.closest(".col-snip");
+    const full = cell && cell.querySelector(".snip-full");
+    if (!full) return;
+    const open = btn.getAttribute("aria-expanded") === "true";
+    const next = !open;
+    btn.setAttribute("aria-expanded", next ? "true" : "false");
+    full.hidden = !next;
+    btn.classList.toggle("is-open", next);
+    const label = t(next ? "search.collapse" : "search.expand");
+    btn.title = label;
+    btn.setAttribute("aria-label", label);
+    return;
+  }
+
   const id = btn.dataset.id;
   const h = hitById.get(id);
   if (!h) return;
@@ -608,15 +637,22 @@ function initHelpDialog() {
   dlg.addEventListener("cancel", (e) => { e.preventDefault(); close(); });
 }
 
+function todayInputValue() {
+  const p = zparts(Date.now());
+  return `${p.y}-${pad(p.m)}-${pad(p.d)}`;
+}
+
 function boot() {
   const start = async () => {
     initHelpDialog();
     await loadDayMeta();
+    const today = todayInputValue();
     const params = new URLSearchParams(location.search || "");
+    // Datumsbereich standardmäßig heute (Stationszeitzone); URL-Parameter überschreiben
+    els.from.value = params.get("from") || today;
+    els.to.value = params.get("to") || today;
     if (params.get("q")) {
       els.q.value = params.get("q") || "";
-      els.from.value = params.get("from") || "";
-      els.to.value = params.get("to") || "";
       runSearch();
     }
   };

@@ -330,7 +330,7 @@ class PlayerPageState:
 
     def __init__(self) -> None:
         self.t_ms = now_utc_ms()
-        self.span_ms = 30 * 60_000  # 30 min Default
+        self.span_ms = 60 * 60_000  # 60 min Default – mehr Archiv sichtbar
         self.active_relay = ""
         self._seg_cache: dict[str, tuple[int, int, list[dict]]] = {}
         self._wf_cache: dict[str, Optional[list[float]]] = {}

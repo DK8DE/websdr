@@ -360,6 +360,16 @@ def restore_bundle_from_source(
                     imsg = f"{imsg}"
             except Exception as exc:  # noqa: BLE001
                 imsg = f"{imsg} DB-Restore fehlgeschlagen: {exc}"
+            # Player-Index (data/) vom Archiv zurückholen – ohne den fehlen Tage/Listen
+            try:
+                cfg2 = load_config()
+                paths = cfg2.paths if isinstance(cfg2.paths, dict) else {}
+                index_raw = str(paths.get("index") or "~/aufzeichnen/index")
+                index_dir = Path(index_raw).expanduser()
+                n_idx, imsg_idx = restore_index_from_root(root, index_dir)
+                imsg = f"{imsg} Index: {n_idx} Dateien ({imsg_idx})"
+            except Exception as exc:  # noqa: BLE001
+                imsg = f"{imsg} Index-Restore fehlgeschlagen: {exc}"
             # Gutes Bundle nach Sanitize zurückspiegeln (force, inkl. History)
             try:
                 write_bundle_to_root(root, load_config().raw, force=True)

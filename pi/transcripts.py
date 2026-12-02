@@ -25,7 +25,7 @@ DEFAULT_CFG: dict[str, Any] = {
     "min_duration_s": 2.5,
     "threads": 2,
     "nice": 15,
-    "binary": "whisper-cli",
+    "binary": str(HOME / "bin" / "whisper-cli.sh"),
     "model_path": str(HOME / "models" / "ggml-base.bin"),
     "publish": False,
     "backfill": {"enabled": True, "batch_size": 30, "order": "newest"},

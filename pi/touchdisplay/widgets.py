@@ -1067,7 +1067,7 @@ def draw_player_page(
         return 0
 
     try:
-        clock = datetime.fromtimestamp(t_ms / 1000.0, tz=timezone.utc).strftime("%H:%M:%S")
+        clock = datetime.fromtimestamp(t_ms / 1000.0, tz=timezone.utc).strftime("%Y-%m-%d  %H:%M")
     except Exception:
         clock = "—"
 
@@ -1077,6 +1077,7 @@ def draw_player_page(
     btn_h = 48  # etwas flacher → mehr Platz für die Waveform
     anal_w = 78
     anal_h = btn_h
+    day_btn_w = 36
 
     for i in range(first, len(rows)):
         if y >= bot:
@@ -1140,21 +1141,50 @@ def draw_player_page(
             hits.append(HitRect("player_play", play_box[0], max(by0, top), btn_w, min(by1, bot) - max(by0, top), rid))
             hits.append(HitRect("player_stop", stop_box[0], max(by0, top), btn_w, min(by1, bot) - max(by0, top), rid))
 
-        # Name + Uhr + Analyse (gleiche Höhe wie Play/Stop)
+        # Name + Datum/Uhr + Tag ±1 + Analyse (gleiche Höhe wie Play/Stop)
         ax1 = w - pad - 8
         ax0 = ax1 - anal_w
         ay0 = by0
         ay1 = by1
+        # Tag-Navigation links neben Analyse (Archiv auf NAS erreichbar machen)
+        next_box = (ax0 - day_btn_w - 6, ay0, ax0 - 6, ay1)
+        prev_box = (next_box[0] - day_btn_w - 6, ay0, next_box[0] - 6, ay1)
         label = ("↳ " + name) if kind == "input" else name
         name_x = stop_box[2] + 10
-        name_max = max(40, ax0 - name_x - 8)
+        name_max = max(40, prev_box[0] - name_x - 8)
         _text(
             draw, (name_x, y0 + 4),
             fit_text(draw, label, theme.font_sm, name_max),
             theme.font_sm, text,
         )
-        # Markerzeit groß unter dem Relaisnamen (Orientierung beim Scrubben)
-        _text(draw, (name_x, y0 + 22), clock, theme.font_lg, text)
+        # Datum+Zeit unter dem Relaisnamen (Orientierung beim Scrubben/Tagesprung)
+        _text(
+            draw, (name_x, y0 + 22),
+            fit_text(draw, clock, theme.font_lg, name_max),
+            theme.font_lg, text,
+        )
+        for box, label_ch, hit_name in (
+            (prev_box, "◀", "player_day_prev"),
+            (next_box, "▶", "player_day_next"),
+        ):
+            draw.rounded_rectangle(
+                list(box), radius=8,
+                fill=theme.rgb("button"), outline=theme.rgb("button_border"), width=1,
+            )
+            draw_text_centered(
+                draw, box, label_ch, theme.font_lg, theme.rgb("button_text"),
+            )
+            if box[3] > top and box[1] < bot:
+                hits.append(
+                    HitRect(
+                        hit_name,
+                        box[0],
+                        max(box[1], top),
+                        box[2] - box[0],
+                        min(box[3], bot) - max(box[1], top),
+                        rid,
+                    )
+                )
         draw.rounded_rectangle(
             [ax0, ay0, ax1, ay1], radius=8,
             fill=theme.rgb("button"), outline=theme.rgb("button_border"), width=1,

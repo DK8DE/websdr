@@ -44,7 +44,8 @@ apt-get install -y \
   lame cifs-utils exfatprogs \
   sqlite3 \
   network-manager hostapd dnsmasq iw rfkill \
-  usbutils curl ca-certificates
+  usbutils curl ca-certificates \
+  cmake git build-essential pkg-config
 # Airspy HF+ / bladeRF-Tools: nur wenn im Distro-Repo (Trixie+ / optional)
 apt-get install -y soapysdr-module-airspyhf 2>/dev/null || true
 apt-get install -y bladerf 2>/dev/null || true
@@ -133,7 +134,7 @@ tr_defs = {
     "min_duration_s": 2.5,
     "threads": 2,
     "nice": 15,
-    "binary": "whisper-cli",
+    "binary": str(p.parent / "bin" / "whisper-cli.sh"),
     "model_path": str(p.parent / "models" / "ggml-base.bin"),
     "publish": False,
 }
@@ -351,9 +352,18 @@ systemctl restart websdr-fallback-ap.timer || systemctl start websdr-fallback-ap
 # Prefixed Timer-Name auf Legacy-Installs
 systemctl enable "${PREFIX}-fallback-ap.timer" 2>/dev/null || true
 systemctl restart "${PREFIX}-fallback-ap.timer" 2>/dev/null || true
+# whisper.cpp (Binary + Modell) – damit Transkript später per UI aktivierbar ist
+mkdir -p "$WEBSDR_HOME/models" "$WEBSDR_HOME/bin" "$WEBSDR_HOME/lib"
+chown "${REAL_USER}:${REAL_USER}" "$WEBSDR_HOME/models" "$WEBSDR_HOME/bin" "$WEBSDR_HOME/lib" || true
+if [[ -f "$ROOT/install/install-whisper.sh" ]]; then
+  echo "whisper.cpp …"
+  install -m 755 "$ROOT/install/install-whisper.sh" "$WEBSDR_HOME/bin/install_whisper.sh"
+  chown "${REAL_USER}:${REAL_USER}" "$WEBSDR_HOME/bin/install_whisper.sh" || true
+  WEBSDR_HOME="$WEBSDR_HOME" REAL_USER="$REAL_USER" \
+    bash "$WEBSDR_HOME/bin/install_whisper.sh" "$WEBSDR_HOME" "$REAL_USER" \
+    || echo "Hinweis: whisper-Installation fehlgeschlagen – Transkript später nachziehbar (bin/install_whisper.sh)."
+fi
 # Transkript-Worker nur wenn in Config aktiv
-mkdir -p "$WEBSDR_HOME/models"
-chown "${REAL_USER}:${REAL_USER}" "$WEBSDR_HOME/models" || true
 if [[ -f "$WEBSDR_HOME/config.json" ]] && python3 -c "
 import json,sys
 c=json.load(open(sys.argv[1]))
