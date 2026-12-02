@@ -605,7 +605,7 @@ The table also contains a **Database (SQLite)** row. It is not a separate system
 | Fallback access point | Hotspot with no LAN/Wi‑Fi uplink; DHCP; default SSID `WebSDR`, password `hamradio`; UI at `http://192.168.4.1:8088/` |
 | LAN DHCP rescue | Only when Ethernet has link **without** a real IP: add `192.168.4.2` (direct cable without router DHCP; laptop e.g. `192.168.4.10`). Once DHCP assigns a normal address, `4.2` is removed again. |
 
-The fallback AP starts when enabled and there is no usable uplink: neither LAN with cable and a normal IP (not only `192.168.4.2`) or a statically configured LAN address, nor a **connected** client Wi‑Fi. A saved Wi‑Fi profile that is offline does not block the AP. Installation seeds the defaults and the NetworkManager profiles.
+The fallback AP starts when enabled and there is no usable uplink: neither LAN with cable and a normal IP (not only `192.168.4.2`) or a statically configured LAN address, nor a **connected** client Wi‑Fi. A saved Wi‑Fi profile that is offline does not block the AP. After boot there is about **30 s** grace, then hotspot `WebSDR` (2.4 GHz channel 6, password `hamradio`) at `http://192.168.4.1:8088/`. Installation also sets the Wi‑Fi country (DE) plus defaults and NetworkManager profiles.
 
 ---
 

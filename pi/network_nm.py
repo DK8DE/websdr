@@ -12,6 +12,7 @@ import ipaddress
 import json
 import re
 import subprocess
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Optional
@@ -32,7 +33,9 @@ FALLBACK_AP_CONN = "websdr-fallback-ap"
 FALLBACK_AP_SSID = "WebSDR"
 FALLBACK_AP_PASSWORD = "hamradio"
 FALLBACK_AP_ADDRESS = "192.168.4.1/24"
-FALLBACK_AP_GRACE_S = 90
+FALLBACK_AP_GRACE_S = 30
+# Ohne gesetztes WLAN-Land (country 00) sendet der Pi oft keinen sichtbaren Beacon
+FALLBACK_AP_COUNTRY = "DE"
 
 # LAN-DHCP-Rettungs-IP (zusätzlich zu DHCP): direkter Ethernet-Zugang ohne Router-DHCP
 FALLBACK_LAN_IP = "192.168.4.2"
@@ -1313,11 +1316,139 @@ def _fallback_ap_exists() -> bool:
     return code == 0
 
 
+def ensure_wifi_country(country: str = FALLBACK_AP_COUNTRY) -> tuple[bool, str]:
+    """
+    Regulatory Domain setzen – ohne Land (00) oft kein sichtbarer AP-Beacon am Pi.
+    """
+    cc = (country or FALLBACK_AP_COUNTRY).strip().upper()[:2] or FALLBACK_AP_COUNTRY
+    notes: list[str] = []
+    code, out, err = _run(
+        ["raspi-config", "nonint", "do_wifi_country", cc], sudo=True, timeout=30
+    )
+    if code == 0:
+        notes.append(f"raspi-config {cc}")
+    else:
+        notes.append(f"raspi-config:{(err or out or 'fail')[:80]}")
+    for iw in ("/usr/sbin/iw", "/sbin/iw", "iw"):
+        code2, out2, err2 = _run([iw, "reg", "set", cc], sudo=True, timeout=15)
+        if code2 == 0:
+            notes.append(f"iw reg {cc}")
+            break
+        if "No such file" not in (err2 or "") and "not found" not in (err2 or "").lower():
+            notes.append(f"{iw}:{(err2 or out2 or 'fail')[:60]}")
+    code3, _, err3 = _run(
+        ["bash", "-c", f"printf '%s\\n' '# WebSDR fallback-AP' 'REGDOMAIN={cc}' > /etc/default/crda"],
+        sudo=True,
+        timeout=10,
+    )
+    if code3 == 0:
+        notes.append("crda")
+    elif err3:
+        notes.append(f"crda:{err3[:60]}")
+    ok = any(n.startswith(f"raspi-config {cc}") or n.startswith("iw reg") for n in notes)
+    return ok, "; ".join(notes)
+
+
+def _fallback_ap_desired(
+    ssid: str,
+    password: str,
+    ifname: str,
+) -> list[tuple[str, str]]:
+    """NM-Schlüssel/Werte für einen sichtbaren 2,4‑GHz‑Hotspot."""
+    desired: list[tuple[str, str]] = [
+        ("connection.autoconnect", "no"),
+        ("connection.id", FALLBACK_AP_CONN),
+        ("802-11-wireless.mode", "ap"),
+        ("802-11-wireless.ssid", ssid),
+        ("802-11-wireless.band", "bg"),
+        ("802-11-wireless.channel", "6"),
+        ("802-11-wireless.hidden", "no"),
+        ("802-11-wireless.powersave", "2"),  # disable
+        ("ipv4.method", "shared"),
+        ("ipv4.addresses", FALLBACK_AP_ADDRESS),
+        ("ipv6.method", "ignore"),
+        ("802-11-wireless-security.key-mgmt", "wpa-psk"),
+        ("802-11-wireless-security.proto", "rsn"),
+        ("802-11-wireless-security.pairwise", "ccmp"),
+        ("802-11-wireless-security.group", "ccmp"),
+        ("802-11-wireless-security.psk", password),
+    ]
+    if ifname and ifname != "*":
+        desired.insert(0, ("connection.interface-name", ifname))
+    return desired
+
+
+def _fallback_ap_profile_matches(ssid: str, password: str, ifname: str) -> bool:
+    """True wenn Profil schon die gewünschten AP-Einstellungen hat (kein Re-Modify)."""
+    fields = [
+        "connection.interface-name",
+        "connection.autoconnect",
+        "802-11-wireless.mode",
+        "802-11-wireless.ssid",
+        "802-11-wireless.band",
+        "802-11-wireless.channel",
+        "802-11-wireless.hidden",
+        "ipv4.method",
+        "ipv4.addresses",
+        "802-11-wireless-security.key-mgmt",
+        "802-11-wireless-security.proto",
+        "802-11-wireless-security.pairwise",
+    ]
+    code, out, _ = _run(
+        ["nmcli", "-t", "-f", ",".join(fields), "connection", "show", FALLBACK_AP_CONN]
+    )
+    if code != 0:
+        return False
+    got: dict[str, str] = {}
+    for line in out.splitlines():
+        if ":" not in line:
+            continue
+        k, v = line.split(":", 1)
+        got[k.strip()] = v.strip()
+    expect = {
+        "connection.autoconnect": "no",
+        "802-11-wireless.mode": "ap",
+        "802-11-wireless.ssid": ssid,
+        "802-11-wireless.band": "bg",
+        "802-11-wireless.channel": "6",
+        "802-11-wireless.hidden": "no",
+        "ipv4.method": "shared",
+        "ipv4.addresses": FALLBACK_AP_ADDRESS,
+        "802-11-wireless-security.key-mgmt": "wpa-psk",
+        "802-11-wireless-security.proto": "rsn",
+        "802-11-wireless-security.pairwise": "ccmp",
+    }
+    if ifname and ifname != "*":
+        expect["connection.interface-name"] = ifname
+    for key, want in expect.items():
+        cur = (got.get(key) or "").strip()
+        if cur in ("--", ""):
+            cur = ""
+        if key == "connection.autoconnect":
+            cur = cur.lower()
+            if cur in ("0", "false"):
+                cur = "no"
+            elif cur in ("1", "true"):
+                cur = "yes"
+        if key == "802-11-wireless.hidden":
+            cur = cur.lower()
+            if cur in ("0", "false"):
+                cur = "no"
+            elif cur in ("1", "true"):
+                cur = "yes"
+        if cur != want:
+            return False
+    _ = password
+    return True
+
+
 def ensure_fallback_ap_profile(
     ssid: str = FALLBACK_AP_SSID,
     password: str = FALLBACK_AP_PASSWORD,
+    *,
+    force: bool = False,
 ) -> tuple[bool, str]:
-    """NM-Profil anlegen/aktualisieren (autoconnect no, shared DHCP)."""
+    """NM-Profil anlegen/aktualisieren (autoconnect no, shared DHCP, 2,4 GHz Kanal 6)."""
     if not nm_available():
         return False, "NetworkManager nicht aktiv."
     ssid = (ssid or FALLBACK_AP_SSID).strip()[:32] or FALLBACK_AP_SSID
@@ -1354,30 +1485,15 @@ def ensure_fallback_ap_profile(
         code, out, err = _run(add_cmd, sudo=True, timeout=45)
         if code != 0:
             return False, err or out or "AP-Profil anlegen fehlgeschlagen"
+        force = True
 
-    mod = [
-        "connection.autoconnect",
-        "no",
-        "connection.id",
-        FALLBACK_AP_CONN,
-        "802-11-wireless.mode",
-        "ap",
-        "802-11-wireless.ssid",
-        ssid,
-        "ipv4.method",
-        "shared",
-        "ipv4.addresses",
-        FALLBACK_AP_ADDRESS,
-        "ipv6.method",
-        "ignore",
-        "wifi-sec.key-mgmt",
-        "wpa-psk",
-        "wifi-sec.psk",
-        password,
-    ]
-    if ifname and ifname != "*":
-        mod = ["connection.interface-name", ifname, *mod]
-    ok, msg = _nm_mod(FALLBACK_AP_CONN, *mod)
+    if not force and _fallback_ap_profile_matches(ssid, password, ifname):
+        return True, f"AP-Profil {FALLBACK_AP_CONN} unverändert ({ssid})."
+
+    flat: list[str] = []
+    for key, val in _fallback_ap_desired(ssid, password, ifname):
+        flat.extend([key, val])
+    ok, msg = _nm_mod(FALLBACK_AP_CONN, *flat)
     if not ok:
         return False, msg
     return True, f"AP-Profil {FALLBACK_AP_CONN} bereit ({ssid})."
@@ -1403,6 +1519,7 @@ def fallback_ap_up(
     ok, msg = ensure_fallback_ap_profile(ssid, password)
     if not ok:
         return False, msg
+    _cc_ok, cc_msg = ensure_wifi_country(FALLBACK_AP_COUNTRY)
     # eth0 darf nicht parallel 192.168.4.2 halten – gleiches Subnetz wie AP 4.1
     clear_lan_dhcp_fallback_address(reactivate=True)
     st = wifi_status()
@@ -1417,23 +1534,45 @@ def fallback_ap_up(
     )
     if code != 0:
         return False, err or out or "AP up fehlgeschlagen"
-    return True, f"Fallback-AP aktiv ({ssid} · {FALLBACK_AP_ADDRESS.split('/')[0]})."
+    # Kurz warten und prüfen, dass wlan wirklich im AP-Modus sendet
+    time.sleep(1.5)
+    ap_beacon = False
+    iw_info = ""
+    for iw in ("/usr/sbin/iw", "/sbin/iw", "iw"):
+        c2, o2, _ = _run([iw, "dev", ifname or "wlan0", "info"], timeout=10)
+        if c2 != 0:
+            continue
+        iw_info = o2
+        if re.search(r"(?i)type\s+AP\b", o2):
+            ap_beacon = True
+        break
+    if not ap_beacon:
+        return (
+            False,
+            f"AP ohne Beacon ({cc_msg}; {msg}; iw={iw_info[:120]!r}).",
+        )
+    return True, f"Fallback-AP aktiv ({ssid} · {FALLBACK_AP_ADDRESS.split('/')[0]}; {cc_msg})."
 
 
 def sync_fallback_ap_from_config(raw: Optional[dict[str, Any]] = None) -> tuple[bool, str]:
     """LAN-DHCP-Rettungs-IP + Fallback-AP je nach Kriterien."""
     lan_ok, lan_msg = sync_lan_dhcp_fallback()
     cfg = fallback_ap_cfg(raw)
-    ok, msg = ensure_fallback_ap_profile(cfg["ssid"], cfg["password"])
-    if not ok:
-        return False, f"{lan_msg}; AP: {msg}"
     want, reason = should_run_fallback_ap(raw)
+    # Laufenden AP nicht alle 30s per connection-modify anfassen (Beacon stirbt sonst)
+    if want and fallback_ap_active():
+        return True, f"{lan_msg}; AP läuft ({reason})"
     if want:
-        if fallback_ap_active():
-            return True, f"{lan_msg}; AP läuft ({reason})"
+        ok, msg = ensure_fallback_ap_profile(cfg["ssid"], cfg["password"])
+        if not ok:
+            return False, f"{lan_msg}; AP: {msg}"
         ok_u, msg_u = fallback_ap_up(cfg["ssid"], cfg["password"])
         return ok_u and lan_ok, f"{lan_msg}; {msg_u}"
     if fallback_ap_active():
         ok_d, msg_d = fallback_ap_down()
         return ok_d and lan_ok, f"{lan_msg}; {msg_d} ({reason})"
+    # Profil nur pflegen wenn AP aus ist (kein Stören eines aktiven Hotspots)
+    ok, msg = ensure_fallback_ap_profile(cfg["ssid"], cfg["password"])
+    if not ok:
+        return lan_ok, f"{lan_msg}; AP aus ({reason}); Profil: {msg}"
     return lan_ok, f"{lan_msg}; AP aus ({reason})"

@@ -324,6 +324,7 @@ sys.path.insert(0, str(home / "bin"))
 from network_nm import (
     ensure_fallback_ap_profile,
     ensure_lan_dhcp_fallback_address,
+    ensure_wifi_country,
     fallback_ap_cfg,
 )
 raw = {}
@@ -332,8 +333,10 @@ try:
     raw = json.loads(cfg_path.read_text(encoding="utf-8"))
 except Exception:
     pass
+ok_c, msg_c = ensure_wifi_country()
+print(msg_c if ok_c else f"WLAN-Land: {msg_c}")
 ap = fallback_ap_cfg(raw if isinstance(raw, dict) else {})
-ok, msg = ensure_fallback_ap_profile(ap["ssid"], ap["password"])
+ok, msg = ensure_fallback_ap_profile(ap["ssid"], ap["password"], force=True)
 print(msg if ok else f"Fallback-AP Profil: {msg}")
 ok_l, msg_l = ensure_lan_dhcp_fallback_address()
 print(msg_l if ok_l else f"LAN-Fallback: {msg_l}")

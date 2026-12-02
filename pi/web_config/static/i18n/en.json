@@ -686,7 +686,7 @@
   "network.wifi_autoconnect": "Autoconnect",
   "network.wifi_autoconnect_hint": "With saved credentials, Wi‑Fi connects automatically (including after reboot).",
   "network.fallback_ap_h": "Fallback access point",
-  "network.fallback_ap_help": "Hotspot when there is no usable uplink: neither LAN with a real IP (cable + DHCP/static, not only 192.168.4.2) nor a connected client Wi‑Fi. A saved Wi‑Fi profile that is offline does not block the AP. Default: SSID WebSDR, password hamradio → http://192.168.4.1:8088/. LAN DHCP rescue 192.168.4.2 only with link and no real IP (direct cable without router DHCP).",
+  "network.fallback_ap_help": "Hotspot when there is no usable uplink: neither LAN with a real IP (cable + DHCP/static, not only 192.168.4.2) nor a connected client Wi‑Fi. After boot ~30 s, then SSID WebSDR (2.4 GHz channel 6), password hamradio → http://192.168.4.1:8088/. LAN DHCP rescue 192.168.4.2 only with link and no real IP.",
   "network.fallback_lan_note": "LAN DHCP rescue: 192.168.4.2/24 only when Ethernet has link without a real IP.",
   "network.fallback_ap_no_wifi": "No Wi‑Fi adapter – fallback AP unavailable.",
   "network.fallback_ap_status": "Status:",
