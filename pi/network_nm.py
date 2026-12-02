@@ -33,7 +33,7 @@ FALLBACK_AP_CONN = "websdr-fallback-ap"
 FALLBACK_AP_SSID = "WebSDR"
 FALLBACK_AP_PASSWORD = "hamradio"
 FALLBACK_AP_ADDRESS = "192.168.4.1/24"
-FALLBACK_AP_GRACE_S = 30
+FALLBACK_AP_GRACE_S = 20
 # Ohne gesetztes WLAN-Land (country 00) sendet der Pi oft keinen sichtbaren Beacon
 FALLBACK_AP_COUNTRY = "DE"
 
@@ -1132,9 +1132,9 @@ def clear_lan_dhcp_fallback_address(*, reactivate: bool = True) -> tuple[bool, s
             notes.append(f"{key}: {msg}")
             continue
         changed += 1
-        if reactivate:
+        # Ohne Carrier kein connection up (hängt sonst ~45s im DHCP und stört den AP)
+        if reactivate and ifname and _device_has_carrier(ifname):
             _run(["nmcli", "connection", "up", key], sudo=True, timeout=45)
-        # Laufzeit-Adresse sofort runter, falls Profil-Up die Session nicht neu schreibt
         if ifname:
             _run(
                 ["ip", "addr", "del", FALLBACK_LAN_ADDRESS, "dev", ifname],
@@ -1192,7 +1192,8 @@ def ensure_lan_dhcp_fallback_address() -> tuple[bool, str]:
                 notes.append(f"{key}: {msg}")
                 continue
             changed_add += 1
-            _run(["nmcli", "connection", "up", key], sudo=True, timeout=45)
+            if ifname and _device_has_carrier(ifname):
+                _run(["nmcli", "connection", "up", key], sudo=True, timeout=45)
             notes.append(f"+{ifname or key}")
         elif not need and has_fb:
             cleaned = _strip_fallback_lan_from_addrs(addrs)
@@ -1201,7 +1202,8 @@ def ensure_lan_dhcp_fallback_address() -> tuple[bool, str]:
                 notes.append(f"{key}: {msg}")
                 continue
             changed_del += 1
-            _run(["nmcli", "connection", "up", key], sudo=True, timeout=45)
+            if ifname and _device_has_carrier(ifname):
+                _run(["nmcli", "connection", "up", key], sudo=True, timeout=45)
             if ifname:
                 _run(
                     ["ip", "addr", "del", FALLBACK_LAN_ADDRESS, "dev", ifname],
@@ -1333,11 +1335,25 @@ def _fallback_ap_exists() -> bool:
     return code == 0
 
 
+def _wifi_reg_country() -> str:
+    for iw in ("/usr/sbin/iw", "/sbin/iw", "iw"):
+        code, out, _ = _run([iw, "reg", "get"], timeout=10)
+        if code != 0:
+            continue
+        m = re.search(r"(?m)^country\s+([A-Z0-9]+):", out)
+        if m:
+            return m.group(1).upper()
+    return ""
+
+
 def ensure_wifi_country(country: str = FALLBACK_AP_COUNTRY) -> tuple[bool, str]:
     """
     Regulatory Domain setzen – ohne Land (00) oft kein sichtbarer AP-Beacon am Pi.
     """
     cc = (country or FALLBACK_AP_COUNTRY).strip().upper()[:2] or FALLBACK_AP_COUNTRY
+    cur = _wifi_reg_country()
+    if cur == cc:
+        return True, f"reg {cc}"
     notes: list[str] = []
     code, out, err = _run(
         ["raspi-config", "nonint", "do_wifi_country", cc], sudo=True, timeout=30
@@ -1371,7 +1387,7 @@ def _fallback_ap_desired(
     password: str,
     ifname: str,
 ) -> list[tuple[str, str]]:
-    """NM-Schlüssel/Werte für einen sichtbaren 2,4‑GHz‑Hotspot."""
+    """NM-Schlüssel/Werte für sichtbaren 2,4‑GHz‑Hotspot (WPA2, ohne PMF/SHA256)."""
     desired: list[tuple[str, str]] = [
         ("connection.autoconnect", "no"),
         ("connection.id", FALLBACK_AP_CONN),
@@ -1385,9 +1401,9 @@ def _fallback_ap_desired(
         ("ipv4.addresses", FALLBACK_AP_ADDRESS),
         ("ipv6.method", "ignore"),
         ("802-11-wireless-security.key-mgmt", "wpa-psk"),
-        ("802-11-wireless-security.proto", "rsn"),
-        ("802-11-wireless-security.pairwise", "ccmp"),
-        ("802-11-wireless-security.group", "ccmp"),
+        # PMF aus → sonst oft key_mgmt „WPA-PSK-SHA256“, viele Handys scheitern dann
+        ("802-11-wireless-security.pmf", "1"),
+        ("802-11-wireless-security.auth-alg", "open"),
         ("802-11-wireless-security.psk", password),
     ]
     if ifname and ifname != "*":
@@ -1408,8 +1424,7 @@ def _fallback_ap_profile_matches(ssid: str, password: str, ifname: str) -> bool:
         "ipv4.method",
         "ipv4.addresses",
         "802-11-wireless-security.key-mgmt",
-        "802-11-wireless-security.proto",
-        "802-11-wireless-security.pairwise",
+        "802-11-wireless-security.pmf",
     ]
     code, out, _ = _run(
         ["nmcli", "-t", "-f", ",".join(fields), "connection", "show", FALLBACK_AP_CONN]
@@ -1432,8 +1447,7 @@ def _fallback_ap_profile_matches(ssid: str, password: str, ifname: str) -> bool:
         "ipv4.method": "shared",
         "ipv4.addresses": FALLBACK_AP_ADDRESS,
         "802-11-wireless-security.key-mgmt": "wpa-psk",
-        "802-11-wireless-security.proto": "rsn",
-        "802-11-wireless-security.pairwise": "ccmp",
+        "802-11-wireless-security.pmf": "1",
     }
     if ifname and ifname != "*":
         expect["connection.interface-name"] = ifname
@@ -1453,6 +1467,17 @@ def _fallback_ap_profile_matches(ssid: str, password: str, ifname: str) -> bool:
                 cur = "no"
             elif cur in ("1", "true"):
                 cur = "yes"
+        if key == "802-11-wireless-security.pmf":
+            # "1 (disable)" / "disable" / "1"
+            low = cur.lower()
+            if "disable" in low or low.startswith("1"):
+                cur = "1"
+            elif "optional" in low or low.startswith("2"):
+                cur = "2"
+            elif "required" in low or low.startswith("3"):
+                cur = "3"
+            elif low.startswith("0") or "default" in low:
+                cur = "0"
         if cur != want:
             return False
     _ = password
@@ -1507,6 +1532,18 @@ def ensure_fallback_ap_profile(
     if not force and _fallback_ap_profile_matches(ssid, password, ifname):
         return True, f"AP-Profil {FALLBACK_AP_CONN} unverändert ({ssid})."
 
+    # Alte RSN/PMF-Felder entfernen (sonst bleibt WPA-PSK-SHA256 aktiv)
+    for prop in (
+        "802-11-wireless-security.proto",
+        "802-11-wireless-security.pairwise",
+        "802-11-wireless-security.group",
+    ):
+        _run(
+            ["nmcli", "connection", "modify", FALLBACK_AP_CONN, "remove", prop],
+            sudo=True,
+            timeout=20,
+        )
+
     flat: list[str] = []
     for key, val in _fallback_ap_desired(ssid, password, ifname):
         flat.extend([key, val])
@@ -1538,7 +1575,8 @@ def fallback_ap_up(
         return False, msg
     _cc_ok, cc_msg = ensure_wifi_country(FALLBACK_AP_COUNTRY)
     # eth0 darf nicht parallel 192.168.4.2 halten – gleiches Subnetz wie AP 4.1
-    clear_lan_dhcp_fallback_address(reactivate=True)
+    # ohne Carrier kein eth-up (sonst lange DHCP-Wartezeit vor dem Beacon)
+    clear_lan_dhcp_fallback_address(reactivate=False)
     st = wifi_status()
     if st["radio"] == "disabled":
         wifi_radio_on()
@@ -1546,54 +1584,79 @@ def fallback_ap_up(
     ifname = (st.get("device") or "").strip()
     if ifname and st.get("connection") and st["connection"] != FALLBACK_AP_CONN:
         _run(["nmcli", "device", "disconnect", ifname], sudo=True, timeout=30)
-    code, out, err = _run(
-        ["nmcli", "connection", "up", FALLBACK_AP_CONN], sudo=True, timeout=60
-    )
-    if code != 0:
-        return False, err or out or "AP up fehlgeschlagen"
-    # Kurz warten und prüfen, dass wlan wirklich im AP-Modus sendet
-    time.sleep(1.5)
-    ap_beacon = False
+    def _iw_info() -> str:
+        for iw in ("/usr/sbin/iw", "/sbin/iw", "iw"):
+            c2, o2, _ = _run([iw, "dev", ifname or "wlan0", "info"], timeout=10)
+            if c2 == 0:
+                return o2
+        return ""
+
+    def _beacon_ok(info: str) -> bool:
+        if not re.search(r"(?i)type\s+AP\b", info):
+            return False
+        if ssid and not re.search(rf"(?im)^\s*ssid\s+{re.escape(ssid)}\s*$", info):
+            return False
+        # brcmfmac hängt nach dem Up manchmal kurz auf 5 GHz/managed – nur 2,4 GHz zählen
+        m = re.search(r"(?i)channel\s+(\d+)\s+\((\d+)\s*MHz\)", info)
+        if not m:
+            return False
+        mhz = int(m.group(2))
+        return 2400 <= mhz <= 2500
+
     iw_info = ""
-    for iw in ("/usr/sbin/iw", "/sbin/iw", "iw"):
-        c2, o2, _ = _run([iw, "dev", ifname or "wlan0", "info"], timeout=10)
-        if c2 != 0:
-            continue
-        iw_info = o2
-        if re.search(r"(?i)type\s+AP\b", o2):
-            ap_beacon = True
-        break
-    if not ap_beacon:
-        return (
-            False,
-            f"AP ohne Beacon ({cc_msg}; {msg}; iw={iw_info[:120]!r}).",
+    last_err = ""
+    for attempt in range(1, 6):
+        code, out, err = _run(
+            ["nmcli", "connection", "up", FALLBACK_AP_CONN], sudo=True, timeout=60
         )
-    return True, f"Fallback-AP aktiv ({ssid} · {FALLBACK_AP_ADDRESS.split('/')[0]}; {cc_msg})."
+        if code != 0:
+            last_err = err or out or "AP up fehlgeschlagen"
+            time.sleep(1.0)
+            continue
+        # Beacon braucht oft 1–3 s; zu früh ist Interface noch managed/5 GHz
+        for _wait in range(6):
+            time.sleep(1.0)
+            iw_info = _iw_info()
+            if _beacon_ok(iw_info):
+                return True, (
+                    f"Fallback-AP aktiv ({ssid} · "
+                    f"{FALLBACK_AP_ADDRESS.split('/')[0]}; {cc_msg}; try {attempt})."
+                )
+        last_err = f"kein stabiler 2,4‑GHz-Beacon: {iw_info[:160]!r}"
+        _run(["nmcli", "connection", "down", FALLBACK_AP_CONN], sudo=True, timeout=30)
+        time.sleep(1.0)
+
+    return False, f"AP ohne Beacon ({cc_msg}; {msg}; {last_err})."
 
 
 def sync_fallback_ap_from_config(raw: Optional[dict[str, Any]] = None) -> tuple[bool, str]:
     """LAN-DHCP-Rettungs-IP + Fallback-AP je nach Kriterien."""
-    lan_ok, lan_msg = sync_lan_dhcp_fallback()
     cfg = fallback_ap_cfg(raw)
     want, reason = should_run_fallback_ap(raw)
     active = fallback_ap_active()
     # Laufenden AP nicht alle 30s per connection-modify anfassen (Beacon stirbt sonst)
     if want and active:
+        lan_ok, lan_msg = sync_lan_dhcp_fallback()
         return True, f"{lan_msg}; AP läuft ({reason})"
     if want:
+        # AP zuerst (LAN-Sync darf den Hotspot-Start nicht blockieren)
         ok, msg = ensure_fallback_ap_profile(cfg["ssid"], cfg["password"])
         if not ok:
-            return False, f"{lan_msg}; AP: {msg}"
+            return False, f"AP: {msg}"
         ok_u, msg_u = fallback_ap_up(cfg["ssid"], cfg["password"])
+        lan_ok, lan_msg = sync_lan_dhcp_fallback()
         return ok_u and lan_ok, f"{lan_msg}; {msg_u}"
     if active:
         # Uplink wieder da – AP trotzdem lassen, solange jemand verbunden ist
         # (sonst stirbt der Hotspot mitten in der Config-Session am Handy)
         stations = fallback_ap_station_count()
         if stations > 0:
+            lan_ok, lan_msg = sync_lan_dhcp_fallback()
             return True, f"{lan_msg}; AP bleibt ({reason}, {stations} Client(s))"
         ok_d, msg_d = fallback_ap_down()
+        lan_ok, lan_msg = sync_lan_dhcp_fallback()
         return ok_d and lan_ok, f"{lan_msg}; {msg_d} ({reason})"
+    lan_ok, lan_msg = sync_lan_dhcp_fallback()
     # Profil nur pflegen wenn AP aus ist (kein Stören eines aktiven Hotspots)
     ok, msg = ensure_fallback_ap_profile(cfg["ssid"], cfg["password"])
     if not ok:
