@@ -720,13 +720,11 @@ def ensure_device_connection(device: str) -> tuple[bool, str, str]:
     )
     if code != 0:
         return False, "", err or out or f"Ethernet-Profil für {device} konnte nicht angelegt werden."
-    # DHCP + Rettungs-IP von Anfang an
+    # DHCP; Rettungs-IP 192.168.4.2 setzt der Watchdog nur bei Bedarf
     _nm_mod(
         conn_name,
         "ipv4.method",
         "auto",
-        "ipv4.addresses",
-        FALLBACK_LAN_ADDRESS,
     )
     detail2 = device_detail(device)
     uuid2 = (detail2.get("uuid") or detail2.get("connection") or conn_name).strip()
@@ -770,13 +768,13 @@ def apply_settings(
     save_backup(detail)
 
     if method == "auto":
-        # DHCP + Rettungs-IP 192.168.4.2 (ohne Router/DHCP weiterhin per Kabel erreichbar)
+        # DHCP; Rettungs-IP 192.168.4.2 nur bei Bedarf (Watchdog), nicht dauerhaft neben echter IP
         ok, msg = _nm_mod(
             uuid,
             "ipv4.method",
             "auto",
             "ipv4.addresses",
-            FALLBACK_LAN_ADDRESS,
+            "",
             "ipv4.gateway",
             "",
             "ipv4.dns",
@@ -1097,16 +1095,67 @@ def _ethernet_dhcp_connections() -> list[tuple[str, str]]:
     return found
 
 
+def _eth_runtime_needs_lan_fallback(device: str) -> bool:
+    """True: Link da, aber keine echte IPv4 (nur dann Rettungs-IP sinnvoll)."""
+    if not device or not _device_has_carrier(device):
+        return False
+    for ip, _pref in _device_ipv4_all(device):
+        if ip != FALLBACK_LAN_IP:
+            return False
+    return True
+
+
+def _strip_fallback_lan_from_addrs(addrs: list[str]) -> list[str]:
+    return [a for a in addrs if a.split("/")[0] != FALLBACK_LAN_IP]
+
+
+def clear_lan_dhcp_fallback_address(*, reactivate: bool = True) -> tuple[bool, str]:
+    """Rettungs-IP aus allen DHCP-Ethernet-Profilen entfernen (für AP-/Uplink-Klarheit)."""
+    if not nm_available():
+        return False, "NetworkManager nicht aktiv."
+    conns = _ethernet_dhcp_connections()
+    if not conns:
+        return True, "kein Ethernet-DHCP-Profil"
+    changed = 0
+    notes: list[str] = []
+    for key, ifname in conns:
+        snap = connection_snapshot(key)
+        addrs = _parse_nm_addresses(snap.get("ipv4.addresses") or "")
+        cleaned = _strip_fallback_lan_from_addrs(addrs)
+        if cleaned == addrs:
+            continue
+        ok, msg = _nm_mod(key, "ipv4.addresses", ",".join(cleaned) if cleaned else "")
+        if not ok:
+            notes.append(f"{key}: {msg}")
+            continue
+        changed += 1
+        if reactivate:
+            _run(["nmcli", "connection", "up", key], sudo=True, timeout=45)
+        # Laufzeit-Adresse sofort runter, falls Profil-Up die Session nicht neu schreibt
+        if ifname:
+            _run(
+                ["ip", "addr", "del", FALLBACK_LAN_ADDRESS, "dev", ifname],
+                sudo=True,
+                timeout=15,
+            )
+        notes.append(ifname or key)
+    if changed:
+        return True, f"LAN-Fallback {FALLBACK_LAN_IP} entfernt ({', '.join(notes)})"
+    if notes:
+        return False, "; ".join(notes)
+    return True, f"LAN-Fallback {FALLBACK_LAN_IP} nicht gesetzt"
+
+
 def ensure_lan_dhcp_fallback_address() -> tuple[bool, str]:
     """
-    Bei DHCP-Ethernet zusätzlich 192.168.4.2/24 setzen.
-    Bleibt erreichbar, wenn kein DHCP-Server antwortet (Direktkabel / Switch ohne DHCP).
+    Rettungs-IP 192.168.4.2/24 nur wenn Ethernet-Link ohne echte IPv4.
+    Sobald DHCP/static eine normale IP liefert: 4.2 wieder entfernen
+    (sonst zwei IPs auf dem Display und Subnetz-Konflikt mit dem AP 4.1).
     """
     if not nm_available():
         return False, "NetworkManager nicht aktiv."
     conns = _ethernet_dhcp_connections()
     if not conns:
-        # Kein DHCP-Profil: ggf. eth-Gerät anlegen und dann setzen
         for d in list_devices():
             if d.get("is_wifi") or (d.get("type") or "") != "ethernet":
                 continue
@@ -1116,32 +1165,62 @@ def ensure_lan_dhcp_fallback_address() -> tuple[bool, str]:
                 conns.append((uuid, d["device"]))
     if not conns:
         return True, "kein Ethernet-DHCP-Profil"
-    changed = 0
+
+    changed_add = 0
+    changed_del = 0
     notes: list[str] = []
     for key, ifname in conns:
         snap = connection_snapshot(key)
         addrs = _parse_nm_addresses(snap.get("ipv4.addresses") or "")
         has_fb = any(a.split("/")[0] == FALLBACK_LAN_IP for a in addrs)
-        if has_fb:
-            continue
-        new_addrs = [*addrs, FALLBACK_LAN_ADDRESS]
-        ok, msg = _nm_mod(key, "ipv4.addresses", ",".join(new_addrs))
-        if not ok:
-            notes.append(f"{key}: {msg}")
-            continue
-        changed += 1
-        # Aktiv neu anwenden, damit die Adresse ohne Reboot da ist
-        _run(["nmcli", "connection", "up", key], sudo=True, timeout=45)
-        notes.append(ifname or key)
-    if changed:
-        return True, f"LAN-Fallback {FALLBACK_LAN_IP} gesetzt ({', '.join(notes)})"
+        need = _eth_runtime_needs_lan_fallback(ifname) if ifname else False
+        # Ohne Interface-Bindung: anhand aktiver Ethernet-Geräte entscheiden
+        if not ifname:
+            need = any(
+                _eth_runtime_needs_lan_fallback(str(d.get("device") or ""))
+                for d in list_devices()
+                if not d.get("is_wifi") and (d.get("type") or "") == "ethernet"
+            )
+
+        if need and not has_fb:
+            new_addrs = [*_strip_fallback_lan_from_addrs(addrs), FALLBACK_LAN_ADDRESS]
+            ok, msg = _nm_mod(key, "ipv4.addresses", ",".join(new_addrs))
+            if not ok:
+                notes.append(f"{key}: {msg}")
+                continue
+            changed_add += 1
+            _run(["nmcli", "connection", "up", key], sudo=True, timeout=45)
+            notes.append(f"+{ifname or key}")
+        elif not need and has_fb:
+            cleaned = _strip_fallback_lan_from_addrs(addrs)
+            ok, msg = _nm_mod(key, "ipv4.addresses", ",".join(cleaned) if cleaned else "")
+            if not ok:
+                notes.append(f"{key}: {msg}")
+                continue
+            changed_del += 1
+            _run(["nmcli", "connection", "up", key], sudo=True, timeout=45)
+            if ifname:
+                _run(
+                    ["ip", "addr", "del", FALLBACK_LAN_ADDRESS, "dev", ifname],
+                    sudo=True,
+                    timeout=15,
+                )
+            notes.append(f"-{ifname or key}")
+
+    if changed_add or changed_del:
+        parts = []
+        if changed_add:
+            parts.append(f"gesetzt×{changed_add}")
+        if changed_del:
+            parts.append(f"entfernt×{changed_del}")
+        return True, f"LAN-Fallback {FALLBACK_LAN_IP} {'/'.join(parts)} ({', '.join(notes)})"
     if notes:
         return False, "; ".join(notes)
-    return True, f"LAN-Fallback {FALLBACK_LAN_IP} bereits gesetzt"
+    return True, f"LAN-Fallback {FALLBACK_LAN_IP} ok"
 
 
 def sync_lan_dhcp_fallback() -> tuple[bool, str]:
-    """Watchdog/Install: DHCP-Ethernet um Rettungs-IP ergänzen."""
+    """Watchdog/Install: Rettungs-IP nur ohne echte LAN-IP halten."""
     return ensure_lan_dhcp_fallback_address()
 
 
@@ -1324,6 +1403,8 @@ def fallback_ap_up(
     ok, msg = ensure_fallback_ap_profile(ssid, password)
     if not ok:
         return False, msg
+    # eth0 darf nicht parallel 192.168.4.2 halten – gleiches Subnetz wie AP 4.1
+    clear_lan_dhcp_fallback_address(reactivate=True)
     st = wifi_status()
     if st["radio"] == "disabled":
         wifi_radio_on()

@@ -609,7 +609,7 @@ Zusätzlich steht in der Tabelle die Zeile **Datenbank (SQLite)**. Sie ist kein 
 | Gespeicherte Netze | Autoconnect, vergessen |
 | Netz-Bestätigung | Nach riskanten Änderungen innerhalb ~120 s bestätigen, sonst Rollback |
 | Fallback-Access-Point | Hotspot ohne LAN/WLAN-Uplink; DHCP; Standard SSID `WebSDR`, Passwort `hamradio`; UI unter `http://192.168.4.1:8088/` |
-| LAN-DHCP-Rettung | Ethernet mit DHCP erhält zusätzlich fest `192.168.4.2` – erreichbar per Direktkabel auch ohne Router-DHCP (Laptop z. B. `192.168.4.10`) |
+| LAN-DHCP-Rettung | Nur wenn Ethernet-Link **ohne** echte IP: zusätzlich `192.168.4.2` (Direktkabel ohne Router-DHCP, Laptop z. B. `192.168.4.10`). Sobald DHCP eine normale Adresse liefert, entfällt `4.2` wieder. |
 
 Der Fallback-AP startet, wenn er aktiviert ist und kein nutzbares Uplink da ist: weder LAN mit Kabel und normaler IP (nicht nur `192.168.4.2`) bzw. fest konfigurierter LAN-Adresse, noch ein **verbundenes** Client-WLAN. Ein nur gespeichertes WLAN ohne Verbindung blockiert den AP nicht. Bei Installation werden Defaults und die NetworkManager-Profile mit eingerichtet.
 

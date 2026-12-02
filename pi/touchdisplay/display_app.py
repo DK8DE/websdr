@@ -1273,16 +1273,24 @@ class DisplayApp:
                 pix[x, 0] = _PALETTE[v]
 
     def _local_ips(self) -> list[str]:
-        ips: list[str] = []
+        # LAN-Rettung 192.168.4.2 und AP 192.168.4.1 nicht mit echter DHCP-IP vermischen
+        fallback_ips = {"192.168.4.1", "192.168.4.2"}
+        primary: list[str] = []
+        fallback: list[str] = []
         try:
             out = subprocess.check_output(["hostname", "-I"], text=True, timeout=1.5)
             for part in out.split():
                 p = part.strip()
                 # nur IPv4 – kompakter auf 480 px
-                if p and p.count(".") == 3 and not p.startswith("127.") and p not in ips:
-                    ips.append(p)
+                if not p or p.count(".") != 3 or p.startswith("127.") or p in primary or p in fallback:
+                    continue
+                if p in fallback_ips:
+                    fallback.append(p)
+                else:
+                    primary.append(p)
         except Exception:
             pass
+        ips = primary + fallback
         if not ips:
             try:
                 s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -1291,6 +1299,9 @@ class DisplayApp:
                 s.close()
             except Exception:
                 pass
+        # Mit echter LAN/WLAN-IP: Rettungs-/AP-Adressen ausblenden (sonst „zwei IPs“)
+        if primary:
+            return primary[:2]
         return ips[:2]
 
     def _recording_counts(self, relays: list[dict]) -> list[tuple[str, int]]:
