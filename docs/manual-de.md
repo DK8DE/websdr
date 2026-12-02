@@ -488,6 +488,10 @@ Voraussetzungen: öffentliche **HTTPS‑Basis‑URL** eingetragen, FTP/Webspace 
 
 Der **Kalender** im Player ist als **Heatmap** eingefärbt: Je mehr Aufnahmen an einem Tag, desto kräftiger die Farbe (Tooltip: Anzahl und Minuten).
 
+### Transkripte (optional)
+
+Wenn in `config.json` unter `transcript` der Schalter `enabled` gesetzt ist, wandelt ein Hintergrunddienst (`websdr-transcript`) fertige Aufnahmen mit **whisper.cpp** in Text um. Pro Datei entsteht eine Sidecar-Datei `<stem>.transcript.json`; im Player erscheint der Text während der Wiedergabe als **Laufschrift**. Altbestand wird schonend nachgezogen (`websdr-transcript-backfill.timer`). Modell und Binary liegen typisch unter `~/websdr/models/` bzw. `~/websdr/bin/` (siehe `config.example.json`). Suche im Archiv und Live-Spracherkennung folgen später.
+
 ---
 
 ## 10. Display
@@ -568,7 +572,7 @@ Sind die Links tot: im Shop nach **SPI IPS 3.5" 320x480 Touchscreen** suchen und
 
 ## 11. Dienste
 
-Tabelle je Dienst (Empfang, Upload, Web, Display):
+Tabelle je Dienst (Empfang, Upload, Web, Display; bei aktivierten Transkripten zusätzlich der Transkript-Worker):
 
 | Element | Wirkung |
 |---|---|
@@ -576,7 +580,7 @@ Tabelle je Dienst (Empfang, Upload, Web, Display):
 | Autostart an/aus | Nach Boot automatisch? |
 | Start / Stop / Restart | Sofort steuern |
 
-Empfang stoppt Aufnahmen sauber (SIGTERM). Web-Stopp trennt deine Config-Seite.
+Empfang stoppt Aufnahmen sauber (SIGTERM). Web-Stopp trennt deine Config-Seite. Der Transkript-Worker läuft mit niedriger Priorität und stört den Empfang nicht.
 
 ### Störungsmeldungen per Telegram
 

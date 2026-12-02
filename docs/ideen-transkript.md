@@ -1,7 +1,16 @@
 # Idee (später): Transkript der Funkdurchgänge
 
-Status: **nur Skizze – noch nicht umgesetzt.** Ziel: Aufnahmen automatisch in Text umwandeln, damit man im Archiv
-nach Wörtern/Rufzeichen suchen kann („Wann hat DL1XYZ gesprochen?“).
+Status: **v1 umgesetzt** (Batch-Worker, DB, Sidecar, Backfill, Player-Laufschrift). Suche offline/online und Live-STT folgen später.
+Ziel: Aufnahmen automatisch in Text umwandeln, damit man im Archiv nach Wörtern/Rufzeichen suchen kann („Wann hat DL1XYZ gesprochen?“).
+
+## Betrieb (kurz)
+
+- Config `transcript.enabled: true`, Modell unter `~/websdr/models/ggml-base.bin`.
+- Binary: `whisper-cli` (oder `~/websdr/bin/whisper-cli.sh` mit `LD_LIBRARY_PATH=~/websdr/lib`).
+- Dienste: `websdr-transcript.service`, Timer `websdr-transcript-backfill.timer`.
+- Sidecar: `<stem>.transcript.json` neben der MP3; Katalog-Tabellen `transcripts` / `transcript_segments` (+ FTS5).
+- Auf armhf: whisper.cpp mit `-latomic` linken; Modell einmalig von Hugging Face laden.
+
 
 ## Nutzen
 

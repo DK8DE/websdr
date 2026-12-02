@@ -115,6 +115,9 @@ def deliver_recording(
     wf = meta.get("waveform_file")
     if wf and (recordings_dir / wf).is_file():
         files.append(recordings_dir / wf)
+    tr = recordings_dir / f"{meta_path.stem}.transcript.json"
+    if tr.is_file():
+        files.append(tr)
     # MP3 zuerst, Meta zuletzt
     for f in files:
         if not f.is_file():

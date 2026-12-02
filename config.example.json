@@ -91,6 +91,27 @@
     }
   },
 
+  "transcript": {
+    "enabled": false,
+    "engine": "whisper_cpp",
+    "model": "base",
+    "language": "de",
+    "min_duration_s": 2.5,
+    "binary": "whisper-cli",
+    "model_path": "~/websdr/models/ggml-base.bin",
+    "publish": false,
+    "backfill": {
+      "enabled": true,
+      "batch_size": 30,
+      "order": "newest"
+    },
+    "live": {
+      "enabled": false,
+      "engine": "vosk",
+      "model_path": ""
+    }
+  },
+
   "player": {
     "enabled": true,
     "public_https_base": "",

@@ -1,0 +1,12 @@
+[Unit]
+Description=WebSDR Transkript-Backfill alle 30 Minuten
+
+[Timer]
+OnBootSec=5min
+OnUnitActiveSec=30min
+AccuracySec=2min
+Persistent=true
+Unit=websdr-transcript-backfill.service
+
+[Install]
+WantedBy=timers.target

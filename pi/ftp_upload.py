@@ -560,6 +560,9 @@ def deliver_ftp_one(rem: Remote, cfg: AppConfig, meta_path: Path, meta: dict) ->
     wf = meta.get("waveform_file")
     if wf and (base / wf).is_file():
         files.append(base / wf)
+    tr = base / f"{meta_path.stem}.transcript.json"
+    if tr.is_file():
+        files.append(tr)
     for f in files:
         rem.put(f, f"{rdir}/{f.name}", atomic=True)
     rem.put(meta_path, f"{rdir}/{meta_path.name}", atomic=True)
@@ -1114,7 +1117,8 @@ def cleanup_local(cfg: AppConfig, st: dict, local_days: int, remote_days: int) -
 
     for row in db.local_cleanup_rows(_day_limit(local_days), req):
         d = db.locate_dir(root, row)
-        for name in (row["mp3"], row["waveform"]):
+        extra = [f"{row['stem']}.transcript.json"]
+        for name in (row["mp3"], row["waveform"], *extra):
             if name and (d / name).is_file():
                 try:
                     (d / name).unlink()
@@ -1126,7 +1130,8 @@ def cleanup_local(cfg: AppConfig, st: dict, local_days: int, remote_days: int) -
     n_rows = 0
     for row in db.expired_rows(_day_limit(remote_days), req):
         d = db.locate_dir(root, row)
-        for name in (row["mp3"], row["waveform"], row["meta"]):
+        extra = [f"{row['stem']}.transcript.json"]
+        for name in (row["mp3"], row["waveform"], row["meta"], *extra):
             if name:
                 try:
                     (d / name).unlink(missing_ok=True)

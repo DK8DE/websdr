@@ -390,18 +390,72 @@
       const ctx = els.ctx;
       const W = els.canvas.width;
       const H = els.canvas.height;
+      const dpr = window.devicePixelRatio || 1;
       ctx.fillStyle = "#050a14";
       ctx.fillRect(0, 0, W, H);
       if (!freqBuf || !peakHold) return;
+      const an = getAnalyser();
+      if (!an || !an.context) return;
+      const sr = an.context.sampleRate || 48000;
+      const fftSize = an.fftSize || freqBuf.length * 2;
+      const hzPerBin = sr / fftSize;
       const m = freqBuf.length;
-      const barW = W / m;
-      for (let i = 0; i < m; i++) {
-        const h = (freqBuf[i] / 255) * H * 0.9;
-        ctx.fillStyle = "#3fb6ff";
-        ctx.fillRect(i * barW, H - h, Math.max(1, barW - 0.5), h);
-        const ph = peakHold[i] * H * 0.9;
-        ctx.fillStyle = "rgba(255,220,120,.85)";
-        ctx.fillRect(i * barW, H - ph - 1, Math.max(1, barW - 0.5), 1);
+      // Sprach-/Nutzband logarithmisch über volle Breite (nicht linear bis Nyquist)
+      const FMIN = 120;
+      const FMAX = Math.min(5200, sr * 0.49);
+      if (!(FMAX > FMIN)) return;
+      const nBars = Math.max(48, Math.min(140, Math.floor(W / (5 * dpr))));
+      const labelH = Math.round(12 * dpr);
+      const top = H - labelH - 2 * dpr;
+      const bw = W / nBars;
+      const gap = Math.max(1, bw * 0.18);
+      const grad = ctx.createLinearGradient(0, top, 0, 0);
+      grad.addColorStop(0, "#2a9d5c");
+      grad.addColorStop(0.45, "#3fb6ff");
+      grad.addColorStop(1, "#e9f6ff");
+
+      ctx.beginPath();
+      let peakStarted = false;
+      for (let i = 0; i < nBars; i++) {
+        const f0 = FMIN * Math.pow(FMAX / FMIN, i / nBars);
+        const f1 = FMIN * Math.pow(FMAX / FMIN, (i + 1) / nBars);
+        const b0 = Math.max(1, Math.floor(f0 / hzPerBin));
+        const b1 = Math.max(b0 + 1, Math.min(m, Math.ceil(f1 / hzPerBin)));
+        let vMax = 0;
+        let pMax = 0;
+        for (let b = b0; b < b1; b++) {
+          if (freqBuf[b] > vMax) vMax = freqBuf[b];
+          if (peakHold[b] > pMax) pMax = peakHold[b];
+        }
+        // leichte Höhenanhebung für höhere Bänder (wie Mini-Spektrum)
+        let v = Math.min(1, Math.pow(vMax / 255, 1.25) * (1 + (i / nBars) * 0.45));
+        const h = Math.max(1.5 * dpr, v * top * 0.96);
+        const x = i * bw + gap / 2;
+        const w = Math.max(1, bw - gap);
+        ctx.fillStyle = grad;
+        ctx.fillRect(x, top - h, w, h);
+        const ph = Math.max(0, Math.min(1, pMax)) * top * 0.96;
+        const px = x + w * 0.5;
+        const py = top - ph;
+        if (!peakStarted) {
+          ctx.moveTo(px, py);
+          peakStarted = true;
+        } else {
+          ctx.lineTo(px, py);
+        }
+      }
+      ctx.strokeStyle = "rgba(255,220,120,.9)";
+      ctx.lineWidth = Math.max(1, 1.25 * dpr);
+      ctx.stroke();
+
+      ctx.fillStyle = "rgba(180,200,220,.55)";
+      ctx.font = `${Math.round(9 * dpr)}px system-ui,sans-serif`;
+      ctx.textBaseline = "bottom";
+      for (const f of [200, 500, 1000, 2000, 4000]) {
+        if (f < FMIN || f > FMAX) continue;
+        const x = (Math.log(f / FMIN) / Math.log(FMAX / FMIN)) * W;
+        const label = f >= 1000 ? `${f / 1000}k` : String(f);
+        ctx.fillText(label, Math.min(W - 18 * dpr, Math.max(0, x - 6 * dpr)), H - 1);
       }
     }
 

@@ -94,7 +94,16 @@ def _recording_entry(meta: dict, meta_path: Path) -> dict[str, Any]:
     stem = meta_path.stem
     wf = meta.get("waveform_file") or f"{stem}.waveform.json"
     mp3 = meta.get("filename") or f"{stem}.mp3"
-    return {
+    tr_name = f"{stem}.transcript.json"
+    tr_path = meta_path.with_name(tr_name)
+    transcript_short = ""
+    if tr_path.is_file():
+        try:
+            raw_tr = json.loads(tr_path.read_text(encoding="utf-8"))
+            transcript_short = str((raw_tr or {}).get("text") or "").strip()[:160]
+        except (OSError, json.JSONDecodeError, TypeError):
+            transcript_short = ""
+    entry = {
         "id": stem,
         "relay_id": meta.get("relay_id", ""),
         "relay_name": meta.get("relay_name", ""),
@@ -106,6 +115,10 @@ def _recording_entry(meta: dict, meta_path: Path) -> dict[str, Any]:
         "waveform": wf,
         "meta": meta_path.name,
     }
+    if transcript_short or tr_path.is_file():
+        entry["transcript"] = tr_name
+        entry["transcript_short"] = transcript_short
+    return entry
 
 
 # path -> (mtime_ns, size, meta | None); Upload ruft den Scan mehrmals pro Runde auf
@@ -118,7 +131,11 @@ def iter_recording_metas(recordings_dir: Path, skip_stems: Optional[set[str]] = 
         names = sorted(
             e.name
             for e in os.scandir(recordings_dir)
-            if e.name.endswith(".json") and ".waveform." not in e.name
+            if (
+                e.name.endswith(".json")
+                and ".waveform." not in e.name
+                and ".transcript." not in e.name
+            )
         )
     except OSError:
         return
@@ -266,6 +283,8 @@ def _build_index_unlocked(
         rec_dir = remote_recording_dir(relay_id, day)
         entry["mp3_url"] = f"{rec_dir}/{entry['mp3']}"
         entry["waveform_url"] = f"{rec_dir}/{entry['waveform']}" if entry["waveform"] else ""
+        if entry.get("transcript"):
+            entry["transcript_url"] = f"{rec_dir}/{entry['transcript']}"
         tree[relay_id][day][hour].append(entry)
 
     def _write_json_if_changed(path: Path, payload: dict, *, ignore_keys: tuple[str, ...] = ()) -> None:
@@ -665,6 +684,8 @@ def update_index_after_recording(meta_path: Path, cfg: Optional[AppConfig] = Non
                 entry["waveform_url"] = (
                     f"{rec_dir}/{entry['waveform']}" if entry["waveform"] else ""
                 )
+                if entry.get("transcript"):
+                    entry["transcript_url"] = f"{rec_dir}/{entry['transcript']}"
                 _upsert_hour_recording(index_dir, relay_id, day, hour, entry)
             except Exception as exc:  # noqa: BLE001
                 # Robustheit: bei kaputtem Teilindex lieber einmal vollständig neu

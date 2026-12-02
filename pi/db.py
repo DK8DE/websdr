@@ -35,7 +35,7 @@ from typing import Any, Iterable, Iterator, Optional
 from runtime_home import HOME
 
 TARGETS = ("usb", "nas", "ftp")
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 DB_DIR = Path(os.environ.get("WEBSDR_DB_DIR") or (HOME / "db"))
 DB_PATH = DB_DIR / "websdr.db"
@@ -138,6 +138,29 @@ CREATE TABLE IF NOT EXISTS config_history(
   sha TEXT NOT NULL,
   content TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS transcripts(
+  stem TEXT PRIMARY KEY,
+  status TEXT NOT NULL DEFAULT 'pending',
+  text TEXT NOT NULL DEFAULT '',
+  lang TEXT NOT NULL DEFAULT '',
+  model TEXT NOT NULL DEFAULT '',
+  error TEXT NOT NULL DEFAULT '',
+  created_utc TEXT NOT NULL DEFAULT '',
+  updated_utc TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS tr_status ON transcripts(status, updated_utc);
+
+CREATE TABLE IF NOT EXISTS transcript_segments(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  stem TEXT NOT NULL,
+  seg_idx INTEGER NOT NULL DEFAULT 0,
+  start_s REAL NOT NULL DEFAULT 0,
+  end_s REAL NOT NULL DEFAULT 0,
+  text TEXT NOT NULL DEFAULT '',
+  UNIQUE(stem, seg_idx)
+);
+CREATE INDEX IF NOT EXISTS trseg_stem ON transcript_segments(stem, start_s);
 """
 
 
@@ -158,6 +181,15 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
         if key in _schema_ready:
             return
         conn.executescript(_SCHEMA)
+        # FTS5 für spätere Suche (Segmente); Fehler nicht fatal (sehr alte SQLite)
+        try:
+            conn.execute(
+                "CREATE VIRTUAL TABLE IF NOT EXISTS transcripts_fts USING fts5("
+                "stem UNINDEXED, start_s UNINDEXED, end_s UNINDEXED, text, "
+                "tokenize='unicode61')"
+            )
+        except sqlite3.Error:
+            pass
         row = conn.execute("SELECT v FROM kv WHERE k='schema_version'").fetchone()
         cur = int(json.loads(row[0])) if row else 0
         if cur < SCHEMA_VERSION:
@@ -425,7 +457,217 @@ def set_local_missing(stem: str) -> None:
 def delete_recording(stem: str) -> None:
     with tx() as c:
         c.execute("DELETE FROM deliveries WHERE stem=?", (stem,))
+        try:
+            c.execute("DELETE FROM transcripts_fts WHERE stem=?", (stem,))
+        except sqlite3.Error:
+            pass
+        c.execute("DELETE FROM transcript_segments WHERE stem=?", (stem,))
+        c.execute("DELETE FROM transcripts WHERE stem=?", (stem,))
         c.execute("DELETE FROM recordings WHERE stem=?", (stem,))
+
+
+# ------------------------------------------------------------------ Transkripte
+
+def enqueue_transcript(
+    stem: str,
+    *,
+    duration_s: float = 0.0,
+    min_duration_s: float = 2.5,
+    force: bool = False,
+) -> str:
+    """
+    Aufnahme zur Transkription vormerken.
+    Rückgabe: pending|skipped|done|unchanged
+    """
+    stem = str(stem or "").strip()
+    if not stem:
+        return "skipped"
+    if not force and float(duration_s or 0) > 0 and float(duration_s) < float(min_duration_s):
+        now = utc_now()
+        get_conn().execute(
+            """INSERT INTO transcripts(stem,status,error,created_utc,updated_utc)
+               VALUES(?,?,?,?,?)
+               ON CONFLICT(stem) DO UPDATE SET
+                 status=excluded.status, error=excluded.error, updated_utc=excluded.updated_utc
+               WHERE transcripts.status NOT IN ('done','running')""",
+            (stem, "skipped", "zu kurz", now, now),
+        )
+        return "skipped"
+    row = get_conn().execute(
+        "SELECT status FROM transcripts WHERE stem=?", (stem,)
+    ).fetchone()
+    if row and row["status"] == "done" and not force:
+        return "done"
+    if row and row["status"] == "running" and not force:
+        return "unchanged"
+    now = utc_now()
+    get_conn().execute(
+        """INSERT INTO transcripts(stem,status,error,created_utc,updated_utc)
+           VALUES(?,?,?,?,?)
+           ON CONFLICT(stem) DO UPDATE SET
+             status='pending', error='', updated_utc=excluded.updated_utc""",
+        (stem, "pending", "", now, now),
+    )
+    return "pending"
+
+
+def reset_stale_running_transcripts() -> int:
+    """Nach Worker-Neustart hängende 'running'-Jobs wieder auf pending."""
+    with tx() as c:
+        c.execute(
+            "UPDATE transcripts SET status='pending', error='', updated_utc=? WHERE status='running'",
+            (utc_now(),),
+        )
+        return int(c.execute("SELECT changes()").fetchone()[0])
+
+
+def claim_next_transcript() -> Optional[str]:
+    """Nächstes pending-Stem atomar auf running setzen."""
+    with tx() as c:
+        row = c.execute(
+            "SELECT stem FROM transcripts WHERE status='pending' "
+            "ORDER BY updated_utc ASC LIMIT 1"
+        ).fetchone()
+        if not row:
+            return None
+        stem = row["stem"]
+        c.execute(
+            "UPDATE transcripts SET status='running', updated_utc=?, error='' WHERE stem=? AND status='pending'",
+            (utc_now(), stem),
+        )
+        if c.execute("SELECT changes()").fetchone()[0] != 1:
+            return None
+        return stem
+
+
+def save_transcript_result(
+    stem: str,
+    *,
+    text: str,
+    segments: list[dict[str, Any]],
+    lang: str = "",
+    model: str = "",
+) -> None:
+    """Ergebnis speichern + Segmente + FTS aktualisieren."""
+    now = utc_now()
+    with tx() as c:
+        c.execute(
+            """INSERT INTO transcripts(stem,status,text,lang,model,error,created_utc,updated_utc)
+               VALUES(?,?,?,?,?,?,?,?)
+               ON CONFLICT(stem) DO UPDATE SET
+                 status='done', text=excluded.text, lang=excluded.lang,
+                 model=excluded.model, error='', updated_utc=excluded.updated_utc""",
+            (stem, "done", text or "", lang or "", model or "", "", now, now),
+        )
+        c.execute("DELETE FROM transcript_segments WHERE stem=?", (stem,))
+        try:
+            c.execute("DELETE FROM transcripts_fts WHERE stem=?", (stem,))
+        except sqlite3.Error:
+            pass
+        rows = []
+        fts_rows = []
+        for i, seg in enumerate(segments or []):
+            t = str(seg.get("text") or "").strip()
+            if not t:
+                continue
+            try:
+                start_s = float(seg.get("start_s") if seg.get("start_s") is not None else seg.get("start") or 0)
+            except (TypeError, ValueError):
+                start_s = 0.0
+            try:
+                end_s = float(seg.get("end_s") if seg.get("end_s") is not None else seg.get("end") or start_s)
+            except (TypeError, ValueError):
+                end_s = start_s
+            rows.append((stem, i, start_s, end_s, t))
+            fts_rows.append((stem, start_s, end_s, t))
+        if rows:
+            c.executemany(
+                "INSERT INTO transcript_segments(stem,seg_idx,start_s,end_s,text) VALUES(?,?,?,?,?)",
+                rows,
+            )
+        if fts_rows:
+            try:
+                c.executemany(
+                    "INSERT INTO transcripts_fts(stem,start_s,end_s,text) VALUES(?,?,?,?)",
+                    fts_rows,
+                )
+            except sqlite3.Error:
+                pass
+
+
+def mark_transcript_error(stem: str, error: str) -> None:
+    get_conn().execute(
+        "UPDATE transcripts SET status='error', error=?, updated_utc=? WHERE stem=?",
+        ((error or "")[:500], utc_now(), stem),
+    )
+
+
+def get_transcript(stem: str) -> Optional[sqlite3.Row]:
+    return get_conn().execute("SELECT * FROM transcripts WHERE stem=?", (stem,)).fetchone()
+
+
+def list_transcript_segments(stem: str) -> list[sqlite3.Row]:
+    return list(
+        get_conn().execute(
+            "SELECT seg_idx,start_s,end_s,text FROM transcript_segments "
+            "WHERE stem=? ORDER BY seg_idx",
+            (stem,),
+        )
+    )
+
+
+def transcript_counts() -> dict[str, int]:
+    rows = get_conn().execute(
+        "SELECT status, COUNT(*) AS n FROM transcripts GROUP BY status"
+    ).fetchall()
+    out = {"pending": 0, "running": 0, "done": 0, "error": 0, "skipped": 0}
+    for r in rows:
+        out[str(r["status"])] = int(r["n"])
+    return out
+
+
+def backfill_transcripts(
+    *,
+    batch_size: int = 30,
+    min_duration_s: float = 2.5,
+    order: str = "newest",
+    force: bool = False,
+) -> dict[str, int]:
+    """
+    Alte Aufnahmen ohne Transkript einreihen.
+    Returns: {queued, skipped, already_done, scanned}
+    """
+    batch_size = max(1, min(500, int(batch_size)))
+    order_sql = "DESC" if str(order).lower() != "oldest" else "ASC"
+    sql = (
+        "SELECT r.stem, r.duration_s FROM recordings r "
+        "LEFT JOIN transcripts t ON t.stem=r.stem "
+        "WHERE r.local_present=1 "
+    )
+    if not force:
+        sql += "AND (t.stem IS NULL OR t.status IN ('error','skipped','')) "
+    sql += f"ORDER BY r.start_utc {order_sql} LIMIT ?"
+    rows = get_conn().execute(sql, (batch_size,)).fetchall()
+    queued = skipped = already = 0
+    for r in rows:
+        st = enqueue_transcript(
+            r["stem"],
+            duration_s=float(r["duration_s"] or 0),
+            min_duration_s=min_duration_s,
+            force=force,
+        )
+        if st == "pending":
+            queued += 1
+        elif st == "done":
+            already += 1
+        else:
+            skipped += 1
+    return {
+        "queued": queued,
+        "skipped": skipped,
+        "already_done": already,
+        "scanned": len(rows),
+    }
 
 
 # ------------------------------------------------------------------ Zustellung

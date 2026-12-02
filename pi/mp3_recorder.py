@@ -439,6 +439,20 @@ def _encode(job: _FinishJob) -> Optional[RecordingMeta]:
             rel_dir=rel_dir,
             size=int(check.size or 0),
         )
+        # Transkript-Warteschlange (asynchroner Worker)
+        try:
+            from config_loader import load_config
+            from transcripts import transcript_cfg
+
+            tcfg = transcript_cfg(load_config().raw)
+            if tcfg.get("enabled"):
+                db.enqueue_transcript(
+                    Path(json_path).stem,
+                    duration_s=float(duration_s or 0),
+                    min_duration_s=float(tcfg.get("min_duration_s") or 2.5),
+                )
+        except Exception as tr_exc:  # noqa: BLE001
+            log.debug("Transkript-Enqueue: %s", tr_exc)
     except Exception as exc:  # noqa: BLE001
         log.error("Katalog-Eintrag fehlgeschlagen (Rescan holt nach): %s", exc)
 

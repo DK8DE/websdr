@@ -199,7 +199,9 @@ subst() {
 for unit in websdr-multi-rx.service websdr-upload.service websdr-web.service \
             websdr-display.service \
             websdr-net-rollback.service websdr-net-rollback.timer \
-            websdr-fallback-ap.service websdr-fallback-ap.timer; do
+            websdr-fallback-ap.service websdr-fallback-ap.timer \
+            websdr-transcript.service \
+            websdr-transcript-backfill.service websdr-transcript-backfill.timer; do
   src="$ROOT/packaging/systemd/$unit"
   [[ -f "$src" ]] || src="$ROOT/pi/$unit"
   [[ -f "$src" ]] || continue
@@ -250,6 +252,21 @@ print(msg if ok else f"Fallback-AP Profil: {msg}")
 PY
 systemctl enable websdr-fallback-ap.timer 2>/dev/null || true
 systemctl restart websdr-fallback-ap.timer || systemctl start websdr-fallback-ap.timer || true
+# Transkript-Worker nur wenn in Config aktiv
+mkdir -p "$WEBSDR_HOME/models"
+chown "${REAL_USER}:${REAL_USER}" "$WEBSDR_HOME/models" || true
+if [[ -f "$WEBSDR_HOME/config.json" ]] && python3 -c "
+import json,sys
+c=json.load(open(sys.argv[1]))
+sys.exit(0 if (c.get('transcript') or {}).get('enabled') else 1)
+" "$WEBSDR_HOME/config.json" 2>/dev/null; then
+  systemctl enable websdr-transcript.service websdr-transcript-backfill.timer 2>/dev/null || true
+  systemctl restart websdr-transcript.service || systemctl start websdr-transcript.service || true
+  systemctl restart websdr-transcript-backfill.timer || systemctl start websdr-transcript-backfill.timer || true
+else
+  systemctl disable --now websdr-transcript.service 2>/dev/null || true
+  systemctl disable --now websdr-transcript-backfill.timer 2>/dev/null || true
+fi
 systemctl restart websdr-web.service || systemctl start websdr-web.service
 systemctl restart websdr-upload.service || systemctl start websdr-upload.service
 systemctl restart websdr-multi-rx.service || systemctl start websdr-multi-rx.service || true

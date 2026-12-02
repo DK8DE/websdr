@@ -425,7 +425,10 @@ class RelayPlayer {
       info: q(".rec-info"), sound: q(".p-sound"),
       zoomIn: q(".btn-zoom-in"), zoomOut: q(".btn-zoom-out"), zoomLabel: q(".zoom-label"),
       calToggle: q(".cal-toggle"), calToggleDate: q(".cal-toggle-date"),
+      trBox: q(".p-transcript"), trText: q(".p-transcript-text"),
     };
+    this._trCache = new Map(); // id → {text, segments}
+    this._trShown = "";
     this.el.calToggle.addEventListener("click", () => this.setCalOpen(!this.root.classList.contains("cal-open")));
     this.el.zoomIn.addEventListener("click", () => this.zoomStep(1));
     this.el.zoomOut.addEventListener("click", () => this.zoomStep(-1));
@@ -776,6 +779,7 @@ class RelayPlayer {
     const base = `rec/${this.id}/${day}`;
     const mp3Path = e.mp3_url || `${base}/${e.mp3}`;
     const wfPath = e.waveform_url || (e.waveform ? `${base}/${e.waveform}` : "");
+    const trPath = e.transcript_url || (e.transcript ? `${base}/${e.transcript}` : "");
     return {
       id: e.id,
       start,
@@ -783,6 +787,8 @@ class RelayPlayer {
       dur: dur / 1000,
       mp3: mediaUrl(mp3Path),
       wf: wfPath ? mediaUrl(wfPath) : "",
+      transcript: trPath ? mediaUrl(trPath) : "",
+      transcriptShort: e.transcript_short || "",
       file: e.mp3,
     };
   }
@@ -1475,6 +1481,75 @@ class RelayPlayer {
     if (this.infoText && Date.now() < this.infoUntil) this.el.info.textContent = this.infoText;
     else if (r) this.el.info.textContent = t("player.rec_info", { clock: fmtClock(r.start), dur: fmtDur(r.dur) });
     else this.el.info.textContent = has ? t("player.no_rec_here") : "";
+    this.updateTranscriptMarquee();
+  }
+
+  /** Transkript-Laufschrift: Segment zur Playhead-Zeit, sonst ganzer Text. */
+  updateTranscriptMarquee() {
+    const box = this.el.trBox;
+    const span = this.el.trText;
+    if (!box || !span) return;
+    const r = this.current || this.selected();
+    if (!r || (!r.transcript && !r.transcriptShort)) {
+      box.hidden = true;
+      this._trShown = "";
+      return;
+    }
+    const apply = (data) => {
+      if (!data) {
+        box.hidden = true;
+        return;
+      }
+      const offsetS = Math.max(0, (this.t - r.start) / 1000);
+      let line = "";
+      const segs = data.segments || [];
+      for (const s of segs) {
+        const a = +s.start_s || 0;
+        const b = +s.end_s || a;
+        if (offsetS >= a - 0.05 && offsetS <= b + 0.15) {
+          line = String(s.text || "").trim();
+          break;
+        }
+      }
+      if (!line) line = String(data.text || r.transcriptShort || "").trim();
+      if (!line) {
+        box.hidden = true;
+        return;
+      }
+      box.hidden = false;
+      if (line !== this._trShown) {
+        this._trShown = line;
+        span.textContent = line;
+        // Animation neu starten
+        span.style.animation = "none";
+        void span.offsetWidth;
+        span.style.animation = "";
+      }
+    };
+    if (r.transcriptShort && !r.transcript) {
+      apply({ text: r.transcriptShort, segments: [] });
+      return;
+    }
+    const cached = this._trCache.get(r.id);
+    if (cached) {
+      apply(cached);
+      return;
+    }
+    if (r.transcriptShort) apply({ text: r.transcriptShort, segments: [] });
+    if (!r.transcript) return;
+    fetch(r.transcript, { cache: "force-cache" })
+      .then(res => (res.ok ? res.json() : null))
+      .then(data => {
+        if (!data) return;
+        this._trCache.set(r.id, {
+          text: String(data.text || ""),
+          segments: Array.isArray(data.segments) ? data.segments : [],
+        });
+        if ((this.current && this.current.id === r.id) || (this.selected() && this.selected().id === r.id)) {
+          apply(this._trCache.get(r.id));
+        }
+      })
+      .catch(() => {});
   }
 
   resize() {
@@ -1526,6 +1601,8 @@ class RelayPlayer {
     if (!this.lastUi || now - this.lastUi > 250) {
       this.lastUi = now;
       this.updateUi();
+    } else if (this.playing) {
+      this.updateTranscriptMarquee();
     }
     this.draw();
   }
