@@ -686,7 +686,7 @@
   "network.wifi_autoconnect": "Autoconnect",
   "network.wifi_autoconnect_hint": "Mit gespeicherten Zugangsdaten verbindet sich das WLAN automatisch (auch nach Neustart).",
   "network.fallback_ap_h": "Fallback-Access-Point",
-  "network.fallback_ap_help": "Hotspot, wenn kein nutzbares Netz: weder LAN mit echter IP (Kabel + DHCP/static, nicht nur 192.168.4.2) noch verbundenes Client-WLAN. Nach Boot ~30 s, dann SSID WebSDR (2,4 GHz Kanal 6), Passwort hamradio → http://192.168.4.1:8088/. LAN-DHCP-Rettung 192.168.4.2 nur bei Link ohne echte IP.",
+  "network.fallback_ap_help": "Hotspot, wenn kein nutzbares Netz: weder LAN mit echter IP (Kabel + DHCP/static, nicht nur 192.168.4.2) noch verbundenes Client-WLAN. Nach Boot ~30 s, dann SSID WebSDR (2,4 GHz Kanal 6), Passwort hamradio → http://192.168.4.1:8088/. Bei späterem LAN bleibt der AP, solange Clients verbunden sind.",
   "network.fallback_lan_note": "LAN-DHCP-Rettung: 192.168.4.2/24 nur bei Ethernet-Link ohne echte IP.",
   "network.fallback_ap_no_wifi": "Kein WLAN-Adapter – Fallback-AP nicht verfügbar.",
   "network.fallback_ap_status": "Status:",

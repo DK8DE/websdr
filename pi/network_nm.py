@@ -1289,11 +1289,27 @@ def fallback_ap_active() -> bool:
     return False
 
 
+def fallback_ap_station_count() -> int:
+    """Anzahl assoziierter WLAN-Clients am Fallback-AP (0 wenn aus/unbekannt)."""
+    if not fallback_ap_active():
+        return 0
+    st = wifi_status()
+    ifname = (st.get("device") or "wlan0").strip() or "wlan0"
+    for iw in ("/usr/sbin/iw", "/sbin/iw", "iw"):
+        code, out, _ = _run([iw, "dev", ifname, "station", "dump"], timeout=10)
+        if code != 0:
+            continue
+        # Jeder Block beginnt mit "Station aa:bb:…"
+        return sum(1 for line in out.splitlines() if line.startswith("Station "))
+    return 0
+
+
 def fallback_ap_status(raw: Optional[dict[str, Any]] = None) -> dict[str, Any]:
     cfg = fallback_ap_cfg(raw)
     want, reason = should_run_fallback_ap(raw)
     st = wifi_status()
     active = fallback_ap_active()
+    stations = fallback_ap_station_count() if active else 0
     return {
         "enabled": cfg["enabled"],
         "ssid": cfg["ssid"],
@@ -1304,6 +1320,7 @@ def fallback_ap_status(raw: Optional[dict[str, Any]] = None) -> dict[str, Any]:
         "active": active,
         "should_run": want,
         "reason": reason,
+        "stations": stations,
         "wifi_available": bool(st.get("available")),
         "wifi_hw": st.get("hw") or "",
         "grace_s": FALLBACK_AP_GRACE_S,
@@ -1559,8 +1576,9 @@ def sync_fallback_ap_from_config(raw: Optional[dict[str, Any]] = None) -> tuple[
     lan_ok, lan_msg = sync_lan_dhcp_fallback()
     cfg = fallback_ap_cfg(raw)
     want, reason = should_run_fallback_ap(raw)
+    active = fallback_ap_active()
     # Laufenden AP nicht alle 30s per connection-modify anfassen (Beacon stirbt sonst)
-    if want and fallback_ap_active():
+    if want and active:
         return True, f"{lan_msg}; AP läuft ({reason})"
     if want:
         ok, msg = ensure_fallback_ap_profile(cfg["ssid"], cfg["password"])
@@ -1568,7 +1586,12 @@ def sync_fallback_ap_from_config(raw: Optional[dict[str, Any]] = None) -> tuple[
             return False, f"{lan_msg}; AP: {msg}"
         ok_u, msg_u = fallback_ap_up(cfg["ssid"], cfg["password"])
         return ok_u and lan_ok, f"{lan_msg}; {msg_u}"
-    if fallback_ap_active():
+    if active:
+        # Uplink wieder da – AP trotzdem lassen, solange jemand verbunden ist
+        # (sonst stirbt der Hotspot mitten in der Config-Session am Handy)
+        stations = fallback_ap_station_count()
+        if stations > 0:
+            return True, f"{lan_msg}; AP bleibt ({reason}, {stations} Client(s))"
         ok_d, msg_d = fallback_ap_down()
         return ok_d and lan_ok, f"{lan_msg}; {msg_d} ({reason})"
     # Profil nur pflegen wenn AP aus ist (kein Stören eines aktiven Hotspots)
