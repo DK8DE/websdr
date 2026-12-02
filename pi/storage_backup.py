@@ -21,12 +21,14 @@ from config_loader import load_config, save_config
 from player_branding import site_dir
 from player_sources import fs_roots
 from runtime_home import HOME
-from storage_targets import get_storage
+from storage_fs import is_mount_usable, target_root
+from storage_targets import DEFAULT_STORAGE, get_storage
 
 BUNDLE_NAME = "config-bundle.json"
 BACKUP_DIRNAME = "backup"
 BRANDING_DIRNAME = "branding"
 LOGO_NAMES = ("logo-dark.jpg", "logo-light.jpg", "branding.json", "favicon.ico")
+BUNDLE_HISTORY_KEEP = 8
 
 
 def _utc() -> str:
@@ -81,6 +83,45 @@ def branding_backup_dir(root: Path) -> Path:
     return root / BACKUP_DIRNAME / BRANDING_DIRNAME
 
 
+def _bundle_relay_count(data: Optional[dict[str, Any]]) -> int:
+    if not isinstance(data, dict):
+        return 0
+    cfg = data.get("config") if isinstance(data.get("config"), dict) else {}
+    relays = cfg.get("relays") if isinstance(cfg.get("relays"), list) else []
+    return len([r for r in relays if isinstance(r, dict) and r.get("id")])
+
+
+def discover_disk_roots(raw: Optional[dict[str, Any]] = None) -> list[tuple[str, Path]]:
+    """
+    Gemountete USB/NAS-Wurzeln für Backup-Liste/Restore.
+    Auch wenn das Ziel in der lokalen Config noch disabled ist (Frischinstall).
+    """
+    raw = raw if isinstance(raw, dict) else load_config().raw
+    storage = get_storage(raw)
+    out: list[tuple[str, Path]] = []
+    seen: set[str] = set()
+    # Zuerst angehakte, nutzbare Ziele (Priorität usb→nas)
+    for name, root in fs_roots(raw):
+        out.append((name, root))
+        seen.add(name)
+    for key in ("usb", "nas"):
+        if key in seen:
+            continue
+        cfg = storage.get(key) or {}
+        defaults = DEFAULT_STORAGE[key]
+        mp = Path(str(cfg.get("mount_point") or defaults["mount_point"]))
+        sub = str(cfg.get("subdir") if cfg.get("subdir") is not None else defaults.get("subdir") or "")
+        uuid = str(cfg.get("uuid") or "") if key == "usb" else ""
+        ok, _ = is_mount_usable(mp, expect_uuid=uuid)
+        if not ok and key == "usb" and uuid:
+            ok, _ = is_mount_usable(mp)
+        if not ok:
+            continue
+        out.append((key, target_root(mp, sub)))
+        seen.add(key)
+    return out
+
+
 def _atomic_write_json(path: Path, data: dict[str, Any], *, mode: int = 0o600) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(path.name + ".tmp")
@@ -95,6 +136,25 @@ def _atomic_write_json(path: Path, data: dict[str, Any], *, mode: int = 0o600) -
         os.chmod(path, mode)
     except OSError:
         pass
+
+
+def _rotate_existing_bundle(path: Path) -> None:
+    """Aktuelles Bundle als timestampierte Kopie behalten (Rolling History)."""
+    if not path.is_file():
+        return
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    hist = path.with_name(f"config-bundle-{stamp}.json")
+    try:
+        shutil.copy2(path, hist)
+    except OSError:
+        return
+    parent = path.parent
+    old = sorted(parent.glob("config-bundle-*.json"), key=lambda p: p.name)
+    for obsolete in old[:-BUNDLE_HISTORY_KEEP]:
+        try:
+            obsolete.unlink()
+        except OSError:
+            pass
 
 
 def _copy_branding_to(root: Path) -> int:
@@ -121,26 +181,42 @@ def write_bundle_to_root(
     raw: Optional[dict[str, Any]] = None,
     *,
     include_secrets: Optional[bool] = None,
-) -> Path:
+    force: bool = False,
+) -> tuple[Path, str]:
+    """
+    Bundle schreiben.
+    Schützt reichere Remote-Backups (mehr Relais) vor Überschreiben durch leere Frischinstall.
+    Rückgabe: (path, status) mit status in written|skipped_richer.
+    """
     raw = raw if isinstance(raw, dict) else load_config().raw
     if include_secrets is None:
         include_secrets = backup_include_secrets(raw)
     bundle = build_export(includes_secrets=include_secrets, include_auth=include_secrets)
     path = bundle_path(root)
+    if path.is_file() and not force:
+        existing, _ = read_bundle_file(path)
+        if existing is not None and _bundle_relay_count(existing) > _bundle_relay_count(bundle):
+            return path, "skipped_richer"
+    _rotate_existing_bundle(path)
     _atomic_write_json(path, bundle, mode=0o600)
     _copy_branding_to(root)
-    return path
+    return path, "written"
 
 
-def mirror_all(raw: Optional[dict[str, Any]] = None) -> list[str]:
+def mirror_all(raw: Optional[dict[str, Any]] = None, *, force: bool = False) -> list[str]:
     """Bundle (+ Branding) auf alle angehakten gemounteten Ziele schreiben."""
     raw = raw if isinstance(raw, dict) else load_config().raw
     done: list[str] = []
     secrets = backup_include_secrets(raw)
     for name, root in fs_roots(raw):
         try:
-            write_bundle_to_root(root, raw, include_secrets=secrets)
-            done.append(name)
+            _path, status = write_bundle_to_root(
+                root, raw, include_secrets=secrets, force=force
+            )
+            if status == "written":
+                done.append(name)
+            elif status == "skipped_richer":
+                done.append(f"{name}(behalten)")
         except OSError:
             continue
     return done
@@ -158,8 +234,9 @@ def mirror_if_stale(raw: Optional[dict[str, Any]] = None, *, max_age_s: float = 
                 age = now - path.stat().st_mtime
                 if age < max_age_s:
                     continue
-            write_bundle_to_root(root, raw)
-            done.append(name)
+            _path, status = write_bundle_to_root(root, raw)
+            if status == "written":
+                done.append(name)
         except OSError:
             continue
     return done
@@ -183,10 +260,10 @@ def read_bundle_file(path: Path) -> tuple[Optional[dict[str, Any]], str]:
 
 
 def list_disk_bundles(raw: Optional[dict[str, Any]] = None) -> list[dict[str, Any]]:
-    """Gefundene Bundles auf gemounteten angehakten Zielen."""
+    """Gefundene Bundles auf gemounteten Zielen (auch wenn lokal noch disabled)."""
     raw = raw if isinstance(raw, dict) else load_config().raw
     out: list[dict[str, Any]] = []
-    for name, root in fs_roots(raw):
+    for name, root in discover_disk_roots(raw):
         path = bundle_path(root)
         if not path.is_file():
             continue
@@ -248,7 +325,7 @@ def restore_bundle_from_source(
 ) -> tuple[bool, str]:
     raw = raw if isinstance(raw, dict) else load_config().raw
     source = (source or "").strip().lower()
-    for name, root in fs_roots(raw):
+    for name, root in discover_disk_roots(raw):
         if name != source:
             continue
         data, msg = read_bundle_file(bundle_path(root))
@@ -261,6 +338,7 @@ def restore_bundle_from_source(
             import_auth=has_secrets and isinstance(data.get("auth"), dict),
             replace_relays=replace_relays,
             confirm_network_note=True,
+            restore_source=source,
         )
         if ok:
             # Branding zurück
@@ -272,6 +350,11 @@ def restore_bundle_from_source(
                     src = bdir / name_f
                     if src.is_file():
                         shutil.copy2(src, site / name_f)
+            # Gutes Bundle nach Sanitize zurückspiegeln (force, inkl. History)
+            try:
+                write_bundle_to_root(root, load_config().raw, force=True)
+            except OSError:
+                pass
         return ok, imsg
     return False, f"Kein Bundle für Quelle „{source}“."
 

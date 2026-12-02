@@ -26,4 +26,7 @@ cp -f "$OUT/websdr-manual-${V}-en.pdf" "$OUT/$STAGE/docs/" 2>/dev/null || true
 cd "$OUT"
 tar czf "websdr-${V}.tar.gz" "$STAGE"
 sha256sum "websdr-${V}.tar.gz" > "websdr-${V}.tar.gz.sha256"
+cp -f "$ROOT/install/install-websdr.sh" "$OUT/install-websdr.sh"
+chmod +x "$OUT/install-websdr.sh"
 echo "Fertig: $OUT/websdr-${V}.tar.gz"
+echo "Bootstrap: $OUT/install-websdr.sh"

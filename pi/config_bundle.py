@@ -254,10 +254,12 @@ def apply_import(
     import_auth: bool,
     replace_relays: bool,
     confirm_network_note: bool,
+    restore_source: Optional[str] = None,
 ) -> tuple[bool, str]:
     """
     Import anwenden. Netzwerk wird nie geändert.
     confirm_network_note: Nutzer bestätigt, dass Netz unverändert bleibt.
+    restore_source: usb/nas – steuert Sanitize (fehlende Platten abschalten).
     """
     if not confirm_network_note:
         return False, "Bitte bestätigen: Netzwerk-Einstellungen werden nicht importiert."
@@ -354,9 +356,26 @@ def apply_import(
         if "local_audio_state" in bundle:
             _save_local_audio_state(bundle.get("local_audio_state"))
 
-        # Nochmal laden zur Kontrolle
-        load_config(HOME / "config.json")
-        return True, f"Import OK. Backup: {snap.name}. Netzwerk unverändert (NetworkManager)."
+        # Fehlende USB/NAS-Ziele abschalten (Einstellungen bleiben)
+        from storage_targets import sanitize_storage_targets
+
+        loaded = load_config(HOME / "config.json")
+        notes = sanitize_storage_targets(loaded.raw, restore_source=restore_source)
+        if notes:
+            save_config(loaded, HOME / "config.json")
+
+        msg_out = f"Import OK. Backup: {snap.name}. Netzwerk unverändert (NetworkManager)."
+        if notes:
+            msg_out += " " + " · ".join(notes)
+        n_rel = len(
+            [
+                r
+                for r in (loaded.raw.get("relays") or [])
+                if isinstance(r, dict) and r.get("id")
+            ]
+        )
+        msg_out += f" Relais: {n_rel}."
+        return True, msg_out
     except Exception as exc:  # noqa: BLE001
         try:
             _restore_snapshot(snap)

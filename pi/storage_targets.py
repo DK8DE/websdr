@@ -90,6 +90,57 @@ def any_target_enabled(storage: dict[str, Any]) -> bool:
     return bool(enabled_targets(storage))
 
 
+def sanitize_storage_targets(
+    raw: dict[str, Any],
+    *,
+    restore_source: Optional[str] = None,
+) -> list[str]:
+    """
+    Nach Import/Restore: nicht verfügbare USB/NAS-Ziele abschalten, Config behalten.
+
+    restore_source: „usb“/„nas“ – Restore-Quelle bleibt bevorzugt an, wenn sie mountbar ist.
+    """
+    from pathlib import Path
+
+    from storage_fs import is_mount_usable
+
+    notes: list[str] = []
+    storage = get_storage(raw)
+    src = (restore_source or "").strip().lower()
+
+    usb = dict(storage.get("usb") or {})
+    if usb.get("enabled"):
+        mp = Path(str(usb.get("mount_point") or DEFAULT_STORAGE["usb"]["mount_point"]))
+        uuid = str(usb.get("uuid") or "")
+        ok, msg = is_mount_usable(mp, expect_uuid=uuid)
+        if not ok and src == "usb":
+            # Quelle war USB: UUID ggf. neu – ohne UUID nochmals prüfen
+            ok, msg = is_mount_usable(mp)
+        if not ok:
+            usb["enabled"] = False
+            notes.append(f"USB deaktiviert ({msg})")
+    storage["usb"] = usb
+
+    nas = dict(storage.get("nas") or {})
+    if nas.get("enabled"):
+        mp = Path(str(nas.get("mount_point") or DEFAULT_STORAGE["nas"]["mount_point"]))
+        ok, msg = is_mount_usable(mp)
+        if not ok:
+            try:
+                from storage_nas import ensure_mounted
+
+                ok, msg = ensure_mounted(nas)
+            except Exception as exc:  # noqa: BLE001
+                ok, msg = False, str(exc)
+        if not ok:
+            nas["enabled"] = False
+            notes.append(f"NAS deaktiviert ({msg})")
+    storage["nas"] = nas
+
+    raw["storage"] = storage
+    return notes
+
+
 def default_target_status(status: str = "pending") -> dict[str, Any]:
     return {
         "status": status,

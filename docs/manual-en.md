@@ -130,33 +130,26 @@ Optional: fixed IP via router DHCP reservation or NetworkManager so the address 
 
 ### 2.4 Install the software
 
-On the Pi (SSH or terminal), download the **latest release**, unpack and run the installer:
+On the Pi (SSH or terminal), download and run the bootstrap script – it fetches the latest version, unpacks it and starts the installer:
 
 ```bash
-# Fetch latest version number from GitHub
-VER=$(curl -sL https://api.github.com/repos/DK8DE/websdr/releases/latest | grep -o '"tag_name": *"v[^"]*"' | head -1 | sed 's/.*"v//;s/"//')
-echo "Installing WebSDR ${VER} …"
-
-# Download package
-wget "https://github.com/DK8DE/websdr/releases/latest/download/websdr-${VER}.tar.gz"
-
-# Unpack
-tar xzf "websdr-${VER}.tar.gz"
-cd "websdr-${VER}"
-
-# Make installer executable and run
-chmod +x install/install.sh
-sudo ./install/install.sh
+wget -O install-websdr.sh https://github.com/DK8DE/websdr/releases/latest/download/install-websdr.sh
+chmod +x install-websdr.sh
+sudo ./install-websdr.sh
 ```
 
-Manual version (check the [Releases page](https://github.com/DK8DE/websdr/releases)):
+Not in the latest release yet? Use `main`:
 
 ```bash
-wget https://github.com/DK8DE/websdr/releases/latest/download/websdr-1.2.10.tar.gz
-tar xzf websdr-1.2.10.tar.gz
-cd websdr-1.2.10
-chmod +x install/install.sh
-sudo ./install/install.sh
+wget -O install-websdr.sh https://raw.githubusercontent.com/DK8DE/websdr/main/install/install-websdr.sh
+chmod +x install-websdr.sh
+sudo ./install-websdr.sh
+```
+
+Pin a version (optional, see the [Releases page](https://github.com/DK8DE/websdr/releases)):
+
+```bash
+sudo ./install-websdr.sh 1.2.10
 ```
 
 The installer sets up, among other things:

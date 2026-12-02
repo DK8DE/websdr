@@ -264,7 +264,24 @@ chmod +x "$WEBSDR_HOME/bin/"*.sh 2>/dev/null || true
 chmod +x "$WEBSDR_HOME/bin/websdr_update_apply.sh" 2>/dev/null || true
 
 systemctl daemon-reload
-systemctl enable websdr-multi-rx.service websdr-upload.service websdr-web.service
+systemctl enable "${PREFIX}-upload.service" "${PREFIX}-web.service"
+# Empfang (multi-rx) erst mit erstem Relais starten – sonst blockiert die SDR-Liste in der UI
+_HAS_RELAY=0
+if [[ -f "$WEBSDR_HOME/config.json" ]] && python3 -c "
+import json,sys
+c=json.load(open(sys.argv[1]))
+rels=c.get('relays') or []
+sys.exit(0 if any(isinstance(e,dict) and e.get('id') for e in rels) else 1)
+" "$WEBSDR_HOME/config.json" 2>/dev/null; then
+  _HAS_RELAY=1
+fi
+if [[ "$_HAS_RELAY" -eq 1 ]]; then
+  systemctl enable "${PREFIX}-multi-rx.service" 2>/dev/null || true
+else
+  systemctl disable --now "${PREFIX}-multi-rx.service" 2>/dev/null || true
+  # Legacy-Name falls PREFIX noch websdr, Unit aber schon umbenannt
+  systemctl disable --now websdr-multi-rx.service 2>/dev/null || true
+fi
 # Display-Unit installieren; Autostart nur wenn local_audio oder touchdisplay aktiv
 if [[ -f "$WEBSDR_HOME/config.json" ]] && python3 -c "
 import json,sys
@@ -322,7 +339,11 @@ else
 fi
 systemctl restart "${PREFIX}-web.service" || systemctl start "${PREFIX}-web.service"
 systemctl restart "${PREFIX}-upload.service" || systemctl start "${PREFIX}-upload.service"
-systemctl restart "${PREFIX}-multi-rx.service" || systemctl start "${PREFIX}-multi-rx.service" || true
+if [[ "$_HAS_RELAY" -eq 1 ]]; then
+  systemctl restart "${PREFIX}-multi-rx.service" || systemctl start "${PREFIX}-multi-rx.service" || true
+else
+  echo "Empfang (multi-rx): wartet auf erstes Relais in der Config-UI."
+fi
 
 echo "[8/8] Kurzcheck …"
 IP="$(hostname -I 2>/dev/null | awk '{print $1}')"
@@ -356,7 +377,8 @@ echo "=========================================="
 echo " Installation fertig."
 echo " Config-UI:  http://${IP}:8088/   (HTTP, nicht HTTPS)"
 echo " Login:      Admin / Admin  (Passwort sofort ändern)"
-echo " Rufzeichen & Relais in der Web-UI eintragen (receivers/relays starten leer)."
+echo " Rufzeichen, Empfänger & Relais in der Web-UI eintragen (starten leer)."
+echo " Empfang startet automatisch mit dem ersten Relais."
 echo " Updates:    Tab „Update“ (GitHub ${GITHUB_REPO})."
 echo " HackRF/RTL: Gruppen plugdev + udev; bei HackRF Soapy über system-site-packages."
 echo " Touchdisplay/USB-Audio: Tab „Display“ in der Web-UI (SPI/I2C wurden vorbereitet)."

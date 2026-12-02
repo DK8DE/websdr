@@ -34,7 +34,7 @@ Extern (optional)
 
 ## 2. Installation
 
-Siehe [README.md](README.md). Installer: `sudo ./install/install.sh`  
+Siehe [README.md](README.md). Bootstrap: `install/install-websdr.sh` (wget vom Release); Installer: `sudo ./install/install.sh`  
 setzt Pakete, RTL-Blacklist, udev, Gruppen, journald, venv, Units, sudoers.
 
 ---

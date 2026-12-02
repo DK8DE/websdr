@@ -125,11 +125,25 @@ def write_sidecar(
     return path
 
 
+def _loads_json_bytes(raw: bytes) -> Any:
+    """JSON laden; Whisper/ältere Sidecars können CP1252 statt UTF-8 sein."""
+    text = None
+    for enc in ("utf-8-sig", "utf-8", "cp1252", "latin-1"):
+        try:
+            text = raw.decode(enc)
+            break
+        except UnicodeDecodeError:
+            continue
+    if text is None:
+        text = raw.decode("utf-8", errors="replace")
+    return json.loads(text)
+
+
 def load_sidecar(path: Path) -> Optional[dict[str, Any]]:
     try:
-        data = json.loads(Path(path).read_text(encoding="utf-8"))
+        data = _loads_json_bytes(Path(path).read_bytes())
         return data if isinstance(data, dict) else None
-    except (OSError, json.JSONDecodeError):
+    except (OSError, json.JSONDecodeError, UnicodeError):
         return None
 
 
@@ -157,7 +171,7 @@ def resolve_whisper_binary(cfg: dict[str, Any]) -> Optional[str]:
 
 
 def _parse_whisper_json(path: Path) -> tuple[str, list[dict[str, Any]]]:
-    data = json.loads(path.read_text(encoding="utf-8"))
+    data = _loads_json_bytes(path.read_bytes())
     # whisper.cpp -oj: { transcription: [...], transcription: } oder { transcription: "..." }
     # Neuere Versionen: { "transcription": [ {timestamps, text} ] } oder result mit "transcription"
     segs: list[dict[str, Any]] = []
@@ -316,7 +330,7 @@ def transcribe_mp3(
             return False, "", [], "whisper JSON fehlt"
         try:
             text, segs = _parse_whisper_json(js)
-        except (OSError, json.JSONDecodeError, ValueError) as exc:
+        except (OSError, json.JSONDecodeError, UnicodeError, ValueError) as exc:
             return False, "", [], f"JSON parse: {exc}"
         if not text and not segs:
             return True, "", [], str(model.name)

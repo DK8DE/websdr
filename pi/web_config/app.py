@@ -329,7 +329,20 @@ def login_required(view):
     return wrapped
 
 
+def _ensure_multi_rx_enabled() -> tuple[bool, str]:
+    """Autostart für Empfang aktivieren (Frischinstall: Unit oft noch disabled)."""
+    try:
+        st = service_status("multi-rx")
+        if st.get("enabled_bool"):
+            return True, ""
+    except Exception:
+        pass
+    return service_control("multi-rx", "enable")
+
+
 def _restart_multi_rx() -> tuple[bool, str]:
+    # Erstes Relais / Update: Unit ggf. erst enable (Install startet multi-rx bewusst nicht)
+    _ensure_multi_rx_enabled()
     ok, msg = service_control("multi-rx", "restart")
     if ok:
         clear_restart_needed()
@@ -946,7 +959,10 @@ def sdr_settings():
         mark_restart_needed("SDR-Einstellungen geändert")
         return redirect(url_for("sdr_settings"))
 
-    rx_busy = _service_active() == "active"
+    # Nur „busy“, wenn Empfang wirklich Geräte halten kann.
+    # Frische Installation: multi-rx.service ist active, aber ohne Empfänger/Relais
+    # pausiert – trotzdem Geräte auflisten (sonst bleibt das Dropdown leer).
+    rx_busy = _service_active() == "active" and bool(cfg.enabled_receivers)
     devices = _list_connected_devices(rx_busy=rx_busy, receivers=cfg.receivers)
     occupied = _occupied_device_keys(
         [{"id": r.get("id"), "driver": r.get("driver"), "device_index": r.get("device_index")} for r in cfg.receivers]
@@ -1026,7 +1042,6 @@ def sdr_settings():
         audio_view["split_minutes"] = max(0.0, float(audio_view.get("split_minutes", 5)))
     except (TypeError, ValueError):
         audio_view["split_minutes"] = 5.0
-    from sdr_device import STAGE_GAIN_DRIVERS
 
     return render_template(
         "sdr.html",
@@ -1260,6 +1275,9 @@ def _save_relay(cfg, relay_id: str | None, is_new: bool):
     raw = deepcopy(cfg.raw)
     relays = raw.setdefault("relays", [])
     defaults = raw.get("defaults", {})
+    relay_count_before = len(
+        [e for e in relays if isinstance(e, dict) and e.get("id")]
+    )
 
     if action == "delete" and relay_id:
         raw["relays"] = [e for e in relays if e.get("id") != relay_id]
@@ -1380,7 +1398,9 @@ def _save_relay(cfg, relay_id: str | None, is_new: bool):
     except Exception:
         pass
 
-    if action == "save_restart":
+    # Frischinstall: multi-rx startet erst mit dem ersten Relais
+    first_relay = bool(is_new and relay_count_before == 0)
+    if action == "save_restart" or first_relay:
         ok, msg = _restart_multi_rx()
         flash(msg, "ok" if ok else "err")
     else:

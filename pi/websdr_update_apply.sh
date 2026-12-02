@@ -165,9 +165,20 @@ chown -R "${USER_NAME}:${USER_NAME}" "$APP_HOME"
 chmod +x "$APP_HOME/bin/"*.sh 2>/dev/null || true
 
 systemctl daemon-reload
-# Upload/Empfang sofort; Web verzögert, damit die Apply-HTTP-Antwort noch ankommt
-# (sonst leere Browserseite, weil Waitress mitten in der Antwort stirbt).
-systemctl restart "${PREFIX}-upload.service" "${PREFIX}-multi-rx.service" || true
+# Upload sofort; Empfang nur wenn Relais konfiguriert (Frischinstall: multi-rx bewusst aus)
+# Web verzögert, damit die Apply-HTTP-Antwort noch ankommt.
+systemctl restart "${PREFIX}-upload.service" || true
+if [[ -f "$APP_HOME/config.json" ]] && python3 -c "
+import json,sys
+c=json.load(open(sys.argv[1]))
+rels=c.get('relays') or []
+sys.exit(0 if any(isinstance(e,dict) and e.get('id') for e in rels) else 1)
+" "$APP_HOME/config.json" 2>/dev/null; then
+  systemctl enable "${PREFIX}-multi-rx.service" 2>/dev/null || true
+  systemctl restart "${PREFIX}-multi-rx.service" || true
+else
+  systemctl disable --now "${PREFIX}-multi-rx.service" 2>/dev/null || true
+fi
 # Display nur wenn aktiviert
 if [[ -f "$APP_HOME/config.json" ]] && python3 -c "
 import json,sys

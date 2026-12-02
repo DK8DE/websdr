@@ -45,7 +45,8 @@ jobs:
           # Pflichtpfade für Install/Update (siehe install/FILES.md)
           for req in \
             VERSION requirements.txt config.example.json ftp.example.json nas.example.json \
-            install/install.sh pi/websdr_update.py pi/websdr_update_apply.sh \
+            install/install.sh install/install-websdr.sh \
+            pi/websdr_update.py pi/websdr_update_apply.sh \
             pi/web_config/app.py site/index.html packaging/sudoers-websdr.in \
             packaging/systemd/websdr-web.service \
             packaging/systemd/websdr-display.service \
@@ -84,6 +85,9 @@ jobs:
           cd dist
           tar czf "websdr-${V}.tar.gz" "${STAGE}"
           sha256sum "websdr-${V}.tar.gz" > "websdr-${V}.tar.gz.sha256"
+          # Bootstrap separat als Release-Datei (wget …/install-websdr.sh)
+          cp -f "../install/install-websdr.sh" "install-websdr.sh"
+          chmod +x "install-websdr.sh"
 
       - name: Release veröffentlichen
         uses: softprops/action-gh-release@v3
@@ -91,6 +95,7 @@ jobs:
           files: |
             dist/websdr-${{ steps.ver.outputs.version }}.tar.gz
             dist/websdr-${{ steps.ver.outputs.version }}.tar.gz.sha256
+            dist/install-websdr.sh
             dist/websdr-handbuch-${{ steps.ver.outputs.version }}-de.pdf
             dist/websdr-manual-${{ steps.ver.outputs.version }}-en.pdf
           generate_release_notes: true

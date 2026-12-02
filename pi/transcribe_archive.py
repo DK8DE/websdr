@@ -116,9 +116,11 @@ def iter_jobs(root: Path, relay: str = "") -> Iterator[tuple[Path, Path, str]]:
 
 def _meta_duration_s(meta_path: Path) -> float:
     try:
-        data = json.loads(meta_path.read_text(encoding="utf-8"))
+        from transcripts import _loads_json_bytes
+
+        data = _loads_json_bytes(meta_path.read_bytes())
         return float((data or {}).get("duration_s") or 0)
-    except (OSError, json.JSONDecodeError, TypeError, ValueError):
+    except (OSError, json.JSONDecodeError, TypeError, ValueError, UnicodeError):
         return 0.0
 
 
