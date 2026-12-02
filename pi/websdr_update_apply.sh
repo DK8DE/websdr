@@ -135,6 +135,15 @@ if [[ -d "$STAGING/packaging" ]]; then
     subst_unit "$STAGING/packaging/systemd/websdr-display.service" \
       > "/etc/systemd/system/${PREFIX}-display.service"
   fi
+  if [[ -f "$STAGING/packaging/websdr-display-autodetect.sh" ]]; then
+    install -m 755 "$STAGING/packaging/websdr-display-autodetect.sh" \
+      "$APP_HOME/bin/websdr-display-autodetect.sh"
+  fi
+  if [[ -f "$STAGING/packaging/systemd/websdr-display-autodetect.service" ]]; then
+    subst_unit "$STAGING/packaging/systemd/websdr-display-autodetect.service" \
+      | sed -e "s/WEBSDR_SERVICE_PREFIX=websdr/WEBSDR_SERVICE_PREFIX=${PREFIX}/g" \
+      > "/etc/systemd/system/${PREFIX}-display-autodetect.service"
+  fi
   for _tr_src in websdr-transcript.service websdr-transcript-backfill.service websdr-transcript-backfill.timer; do
     if [[ -f "$STAGING/packaging/systemd/${_tr_src}" ]]; then
       _tr_dst="${_tr_src/websdr-/${PREFIX}-}"

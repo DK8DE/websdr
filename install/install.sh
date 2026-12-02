@@ -235,7 +235,7 @@ subst() {
 
 PREFIX="websdr"
 for unit in websdr-multi-rx.service websdr-upload.service websdr-web.service \
-            websdr-display.service \
+            websdr-display.service websdr-display-autodetect.service \
             websdr-net-rollback.service websdr-net-rollback.timer \
             websdr-fallback-ap.service websdr-fallback-ap.timer \
             websdr-transcript.service \
@@ -249,7 +249,10 @@ for unit in websdr-multi-rx.service websdr-upload.service websdr-web.service \
     PREFIX="aufzeichnen"
     dst="/etc/systemd/system/${unit/websdr-/aufzeichnen-}"
   fi
-  subst "$src" | sed -e "s/websdr-transcript/${PREFIX}-transcript/g" > "$dst"
+  subst "$src" | sed \
+    -e "s/websdr-transcript/${PREFIX}-transcript/g" \
+    -e "s/WEBSDR_SERVICE_PREFIX=websdr/WEBSDR_SERVICE_PREFIX=${PREFIX}/g" \
+    > "$dst"
 done
 
 subst "$ROOT/packaging/sudoers-websdr.in" > /etc/sudoers.d/websdr
@@ -282,16 +285,34 @@ else
   # Legacy-Name falls PREFIX noch websdr, Unit aber schon umbenannt
   systemctl disable --now websdr-multi-rx.service 2>/dev/null || true
 fi
-# Display-Unit installieren; Autostart nur wenn local_audio oder touchdisplay aktiv
+# Display-Autodetect-Skript ins bin/
+if [[ -f "$ROOT/packaging/websdr-display-autodetect.sh" ]]; then
+  install -m 755 "$ROOT/packaging/websdr-display-autodetect.sh" \
+    "$WEBSDR_HOME/bin/websdr-display-autodetect.sh"
+fi
+# Display-Unit: Autostart nur wenn schon in Config aktiv; sonst einmaliger Autodetect nach Boot
+_DISPLAY_CFG_ON=0
 if [[ -f "$WEBSDR_HOME/config.json" ]] && python3 -c "
 import json,sys
 c=json.load(open(sys.argv[1]))
 sys.exit(0 if ((c.get('local_audio') or {}).get('enabled') or (c.get('touchdisplay') or {}).get('enabled')) else 1)
 " "$WEBSDR_HOME/config.json" 2>/dev/null; then
+  _DISPLAY_CFG_ON=1
+fi
+if [[ "$_DISPLAY_CFG_ON" -eq 1 ]]; then
   systemctl enable websdr-display.service 2>/dev/null || true
   systemctl restart websdr-display.service || systemctl start websdr-display.service || true
+  systemctl disable --now websdr-display-autodetect.service 2>/dev/null || true
+  mkdir -p /var/lib/websdr
+  echo "skipped_already_enabled $(date -u +%Y-%m-%dT%H:%M:%SZ)" > /var/lib/websdr/display-autodetect.done
 else
   systemctl disable --now websdr-display.service 2>/dev/null || true
+  # Einmalig nach (ggf. SPI/I2C-)Neustart prüfen, ob Panel antwortet
+  rm -f /var/lib/websdr/display-autodetect.done 2>/dev/null || true
+  systemctl enable websdr-display-autodetect.service 2>/dev/null || true
+  if [[ ! -f /var/run/websdr-reboot-needed ]]; then
+    systemctl start websdr-display-autodetect.service 2>/dev/null || true
+  fi
 fi
 # Fallback-AP: NM-Profil (SSID WebSDR / Passwort hamradio) + Watchdog-Timer
 echo "Fallback-AP Profil + Timer …"
@@ -346,7 +367,12 @@ else
 fi
 
 echo "[8/8] Kurzcheck …"
-IP="$(hostname -I 2>/dev/null | awk '{print $1}')"
+# Erste „echte“ LAN-IP (Fallback 192.168.4.x überspringen – sonst falsche Config-UI-URL)
+IP="$(
+  hostname -I 2>/dev/null | tr ' ' '\n' | grep -E '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$' \
+    | grep -vE '^192\.168\.4\.' | head -1
+)"
+IP="${IP:-$(hostname -I 2>/dev/null | awk '{print $1}')}"
 IP="${IP:-<IP-des-Pi>}"
 # Pflicht-Imports nochmals (Empfang/UI)
 sudo -u "$REAL_USER" "$WEBSDR_HOME/venv/bin/python" -c \
@@ -382,8 +408,12 @@ echo " Empfang startet automatisch mit dem ersten Relais."
 echo " Updates:    Tab „Update“ (GitHub ${GITHUB_REPO})."
 echo " HackRF/RTL: Gruppen plugdev + udev; bei HackRF Soapy über system-site-packages."
 echo " Touchdisplay/USB-Audio: Tab „Display“ in der Web-UI (SPI/I2C wurden vorbereitet)."
+if [[ "$_DISPLAY_CFG_ON" -eq 0 ]]; then
+  echo " Display: nach Boot einmalige Erkennung (FT6336U) – wenn vorhanden, Autostart."
+fi
 if [[ -f /var/run/websdr-reboot-needed ]]; then
   echo
   echo " >>> NEUSTART NÖTIG (SPI/I2C neu aktiviert):  sudo reboot"
+  echo "     Danach prüft websdr-display-autodetect automatisch das Panel."
 fi
 echo "=========================================="

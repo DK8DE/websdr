@@ -20,6 +20,9 @@ Diese Dateien müssen im Git und im Release-`tar.gz` liegen:
 | `site/` | Player |
 | `install/install.sh` | Neuinstallation |
 | `install/install-websdr.sh` | Bootstrap (wget → Release laden → `install.sh`); Release-Artefakt gleicher Name |
+| `packaging/websdr-display-autodetect.sh` | Einmalige Display-Erkennung nach Install-Neustart |
+| `packaging/systemd/websdr-display-autodetect.service` | Oneshot-Unit dafür |
+| `pi/touchdisplay/probe_display.py` | I2C-Probe FT6336U |
 | `packaging/` | systemd (inkl. `websdr-display.service`), sudoers, udev, modprobe, journald |
 | `packaging/setup-display-hw.sh` | Display-Hardware: apt-Pakete, SPI/I2C in `config.txt`, i2c-dev, Gruppen, udev (von Installer + Update) |
 | `pi/local_panel.py` | Optional: Touchdisplay + USB-Live-Audio |

@@ -51,6 +51,9 @@ jobs:
             packaging/systemd/websdr-web.service \
             packaging/systemd/websdr-display.service \
             packaging/setup-display-hw.sh packaging/99-websdr-display.rules \
+            packaging/websdr-display-autodetect.sh \
+            packaging/systemd/websdr-display-autodetect.service \
+            pi/touchdisplay/probe_display.py \
             pi/local_panel.py \
             pi/db.py pi/db_migrate.py pi/db_backup.py pi/db_tools.py \
             docs/manual-de.md docs/manual-en.md docs/build-pdf.sh; do

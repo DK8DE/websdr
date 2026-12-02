@@ -1,0 +1,15 @@
+[Unit]
+Description=WebSDR Display einmalig nach Installation erkennen
+After=local-fs.target systemd-modules-load.service
+ConditionPathExists=!/var/lib/websdr/display-autodetect.done
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+Environment=WEBSDR_HOME=/home/__WEBSDR_USER__/websdr
+Environment=WEBSDR_SERVICE_PREFIX=websdr
+ExecStart=/home/__WEBSDR_USER__/websdr/bin/websdr-display-autodetect.sh
+Nice=10
+
+[Install]
+WantedBy=multi-user.target
