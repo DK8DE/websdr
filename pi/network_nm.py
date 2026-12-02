@@ -1008,13 +1008,19 @@ def fallback_ap_cfg(raw: Optional[dict[str, Any]] = None) -> dict[str, Any]:
 
 
 def lan_has_runtime_ipv4(*, ignore_fallback: bool = True) -> bool:
-    """True wenn Ethernet eine nutzbare IPv4 hat (optional ohne 192.168.4.2)."""
+    """True wenn Ethernet Link+nutzbare IPv4 hat (optional ohne 192.168.4.2)."""
     for d in list_devices():
         if d.get("is_wifi"):
             continue
         if (d.get("type") or "") != "ethernet":
             continue
-        for ip, _pref in _device_ipv4_all(d["device"]):
+        dev = str(d.get("device") or "")
+        if not dev or not _device_has_carrier(dev):
+            continue
+        state = (d.get("state") or "").lower()
+        if "unavailable" in state or state in ("disconnected", "unmanaged"):
+            continue
+        for ip, _pref in _device_ipv4_all(dev):
             if ignore_fallback and ip == FALLBACK_LAN_IP:
                 continue
             return True
@@ -1143,17 +1149,30 @@ def wifi_client_configured() -> bool:
     """Gespeicherte Client-WLAN-Profile und/oder aktive Client-Verbindung."""
     if wifi_saved_connections():
         return True
+    return wifi_client_connected()
+
+
+def wifi_client_connected() -> bool:
+    """True nur wenn Client-WLAN wirklich verbunden (nicht nur Profil gespeichert)."""
     st = wifi_status()
     state = (st.get("state") or "").lower()
     conn = (st.get("connection") or "").strip()
-    if conn and conn != FALLBACK_AP_CONN and "connected" in state:
-        if _wifi_conn_mode(conn) != "ap":
-            return True
+    if not conn or conn == FALLBACK_AP_CONN:
+        return False
+    if _wifi_conn_mode(conn) == "ap":
+        return False
+    # nmcli: connected / connected (externally) – nicht connecting/disconnected
+    if state.startswith("connected") and "disconnect" not in state:
+        return True
     return False
 
 
 def should_run_fallback_ap(raw: Optional[dict[str, Any]] = None) -> tuple[bool, str]:
-    """Ob der Fallback-AP jetzt laufen soll."""
+    """
+    Fallback-AP wenn kein nutzbares Uplink-Netz:
+    - LAN: nur echte IP mit Carrier (nicht nur 192.168.4.2) oder fest konfigurierte LAN-IP
+    - WLAN: nur wenn Client wirklich verbunden (gespeichertes, aber totes WLAN blockiert den AP nicht)
+    """
     cfg = fallback_ap_cfg(raw)
     if not cfg["enabled"]:
         return False, "deaktiviert"
@@ -1164,8 +1183,8 @@ def should_run_fallback_ap(raw: Optional[dict[str, Any]] = None) -> tuple[bool, 
         return False, "kein WLAN"
     if _uptime_s() < FALLBACK_AP_GRACE_S:
         return False, "boot-grace"
-    if wifi_client_configured():
-        return False, "wlan-konfiguriert"
+    if wifi_client_connected():
+        return False, "wlan-verbunden"
     if lan_has_runtime_ipv4():
         return False, "lan-ip"
     if lan_has_static_profile():

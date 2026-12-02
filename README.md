@@ -74,17 +74,13 @@ Optional: feste IP im Router (DHCP-Reservierung) oder in `raspi-config` / Networ
 Auf dem Pi (SSH oder Terminal) Bootstrap laden und starten – Version, Download, Entpacken und Installer laufen automatisch:
 
 ```bash
-wget -O install-websdr.sh https://github.com/DK8DE/websdr/releases/latest/download/install-websdr.sh
-chmod +x install-websdr.sh
-sudo ./install-websdr.sh
+wget -O install-websdr.sh https://github.com/DK8DE/websdr/releases/latest/download/install-websdr.sh && chmod +x install-websdr.sh && sudo ./install-websdr.sh
 ```
 
 Noch nicht im letzten Release? Dann von `main`:
 
 ```bash
-wget -O install-websdr.sh https://raw.githubusercontent.com/DK8DE/websdr/main/install/install-websdr.sh
-chmod +x install-websdr.sh
-sudo ./install-websdr.sh
+wget -O install-websdr.sh https://raw.githubusercontent.com/DK8DE/websdr/main/install/install-websdr.sh && chmod +x install-websdr.sh && sudo ./install-websdr.sh
 ```
 
 Feste Version (optional, Nummer von der [Releases-Seite](https://github.com/DK8DE/websdr/releases)):

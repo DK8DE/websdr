@@ -686,7 +686,7 @@
   "network.wifi_autoconnect": "Autoconnect",
   "network.wifi_autoconnect_hint": "With saved credentials, Wi‑Fi connects automatically (including after reboot).",
   "network.fallback_ap_h": "Fallback access point",
-  "network.fallback_ap_help": "When neither LAN (a normal IP, not only the rescue address) nor client Wi‑Fi is configured, the Pi runs its own hotspot with DHCP. Default: SSID WebSDR, password hamradio. Reachable at http://192.168.4.1:8088/. LAN on DHCP also always gets 192.168.4.2 – so you can reach the Pi by Ethernet cable even without router DHCP (set the laptop e.g. to 192.168.4.10).",
+  "network.fallback_ap_help": "Hotspot when there is no usable uplink: neither LAN with a real IP (cable + DHCP/static, not only 192.168.4.2) nor a connected client Wi‑Fi. A saved Wi‑Fi profile that is offline does not block the AP. Default: SSID WebSDR, password hamradio → http://192.168.4.1:8088/. LAN DHCP also gets 192.168.4.2 (cable without router DHCP; set the laptop e.g. to 192.168.4.10).",
   "network.fallback_lan_note": "LAN DHCP rescue: additional 192.168.4.2/24 on Ethernet (alongside DHCP).",
   "network.fallback_ap_no_wifi": "No Wi‑Fi adapter – fallback AP unavailable.",
   "network.fallback_ap_status": "Status:",

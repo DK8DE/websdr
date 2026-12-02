@@ -133,17 +133,13 @@ Optional: feste IP im Router (DHCP-Reservierung) oder in `raspi-config` / Networ
 Auf dem Pi (SSH oder Terminal) Bootstrap laden und starten – Version, Download, Entpacken und Installer laufen automatisch:
 
 ```bash
-wget -O install-websdr.sh https://github.com/DK8DE/websdr/releases/latest/download/install-websdr.sh
-chmod +x install-websdr.sh
-sudo ./install-websdr.sh
+wget -O install-websdr.sh https://github.com/DK8DE/websdr/releases/latest/download/install-websdr.sh && chmod +x install-websdr.sh && sudo ./install-websdr.sh
 ```
 
 Noch nicht im letzten Release? Dann von `main`:
 
 ```bash
-wget -O install-websdr.sh https://raw.githubusercontent.com/DK8DE/websdr/main/install/install-websdr.sh
-chmod +x install-websdr.sh
-sudo ./install-websdr.sh
+wget -O install-websdr.sh https://raw.githubusercontent.com/DK8DE/websdr/main/install/install-websdr.sh && chmod +x install-websdr.sh && sudo ./install-websdr.sh
 ```
 
 Feste Version (optional, Nummer von der [Releases-Seite](https://github.com/DK8DE/websdr/releases)):
@@ -615,7 +611,7 @@ Zusätzlich steht in der Tabelle die Zeile **Datenbank (SQLite)**. Sie ist kein 
 | Fallback-Access-Point | Hotspot ohne LAN/WLAN-Uplink; DHCP; Standard SSID `WebSDR`, Passwort `hamradio`; UI unter `http://192.168.4.1:8088/` |
 | LAN-DHCP-Rettung | Ethernet mit DHCP erhält zusätzlich fest `192.168.4.2` – erreichbar per Direktkabel auch ohne Router-DHCP (Laptop z. B. `192.168.4.10`) |
 
-Der Fallback-AP startet nur, wenn er aktiviert ist und weder Client-WLAN konfiguriert noch LAN mit einer normalen IP (nicht nur `192.168.4.2`) vorliegt. Bei Installation werden Defaults und die NetworkManager-Profile mit eingerichtet.
+Der Fallback-AP startet, wenn er aktiviert ist und kein nutzbares Uplink da ist: weder LAN mit Kabel und normaler IP (nicht nur `192.168.4.2`) bzw. fest konfigurierter LAN-Adresse, noch ein **verbundenes** Client-WLAN. Ein nur gespeichertes WLAN ohne Verbindung blockiert den AP nicht. Bei Installation werden Defaults und die NetworkManager-Profile mit eingerichtet.
 
 ---
 

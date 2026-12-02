@@ -133,17 +133,13 @@ Optional: fixed IP via router DHCP reservation or NetworkManager so the address 
 On the Pi (SSH or terminal), download and run the bootstrap script – it fetches the latest version, unpacks it and starts the installer:
 
 ```bash
-wget -O install-websdr.sh https://github.com/DK8DE/websdr/releases/latest/download/install-websdr.sh
-chmod +x install-websdr.sh
-sudo ./install-websdr.sh
+wget -O install-websdr.sh https://github.com/DK8DE/websdr/releases/latest/download/install-websdr.sh && chmod +x install-websdr.sh && sudo ./install-websdr.sh
 ```
 
 Not in the latest release yet? Use `main`:
 
 ```bash
-wget -O install-websdr.sh https://raw.githubusercontent.com/DK8DE/websdr/main/install/install-websdr.sh
-chmod +x install-websdr.sh
-sudo ./install-websdr.sh
+wget -O install-websdr.sh https://raw.githubusercontent.com/DK8DE/websdr/main/install/install-websdr.sh && chmod +x install-websdr.sh && sudo ./install-websdr.sh
 ```
 
 Pin a version (optional, see the [Releases page](https://github.com/DK8DE/websdr/releases)):
@@ -609,7 +605,7 @@ The table also contains a **Database (SQLite)** row. It is not a separate system
 | Fallback access point | Hotspot with no LAN/Wi‑Fi uplink; DHCP; default SSID `WebSDR`, password `hamradio`; UI at `http://192.168.4.1:8088/` |
 | LAN DHCP rescue | Ethernet on DHCP also gets fixed `192.168.4.2` – reachable by direct cable even without router DHCP (laptop e.g. `192.168.4.10`) |
 
-The fallback AP starts only when enabled and neither client Wi‑Fi is configured nor LAN has a normal IP (not only `192.168.4.2`). Installation seeds the defaults and the NetworkManager profiles.
+The fallback AP starts when enabled and there is no usable uplink: neither LAN with cable and a normal IP (not only `192.168.4.2`) or a statically configured LAN address, nor a **connected** client Wi‑Fi. A saved Wi‑Fi profile that is offline does not block the AP. Installation seeds the defaults and the NetworkManager profiles.
 
 ---
 

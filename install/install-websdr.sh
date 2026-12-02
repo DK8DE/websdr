@@ -2,9 +2,7 @@
 # WebSDR Bootstrap: neueste Release laden, entpacken, Installer starten.
 #
 # Verwendung (auf dem Pi / Debian):
-#   wget -O install-websdr.sh https://github.com/DK8DE/websdr/releases/latest/download/install-websdr.sh
-#   chmod +x install-websdr.sh
-#   sudo ./install-websdr.sh
+#   wget -O install-websdr.sh https://github.com/DK8DE/websdr/releases/latest/download/install-websdr.sh && chmod +x install-websdr.sh && sudo ./install-websdr.sh
 #
 # Optional feste Version:  sudo ./install-websdr.sh 1.2.10
 set -euo pipefail
