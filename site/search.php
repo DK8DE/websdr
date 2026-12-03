@@ -3,6 +3,7 @@ declare(strict_types=1);
 /**
  * Online-Transkript-Suche über data/transcripts-search.sqlite (FTS5).
  * Auth wie media.php (HMAC-Token), nur SELECT.
+ * Rufzeichen: Query-Expansion (kompakt / gespaced / bunched), AND→OR-Fallback.
  */
 require_once __DIR__ . '/security-headers.php';
 websdr_security_headers();
@@ -56,41 +57,125 @@ if ($limit > 200) {
     $limit = 200;
 }
 
-function websdr_fts_match(string $raw): string
+function websdr_query_tokens(string $raw): array
 {
     $buf = '';
     $len = strlen($raw);
     for ($i = 0; $i < $len; $i++) {
         $ch = $raw[$i];
-        if (preg_match('/[A-Za-z0-9_\\-\\.@\\/]/u', $ch) || ctype_byte($ch) > 127) {
+        $o = ord($ch);
+        if (preg_match('/[A-Za-z0-9_\\-\\.@\\/]/', $ch) || $o > 127) {
             $buf .= $ch;
         } elseif (ctype_space($ch)) {
             $buf .= ' ';
         }
     }
     $parts = preg_split('/\\s+/', trim($buf), -1, PREG_SPLIT_NO_EMPTY) ?: [];
+    $out = [];
+    foreach ($parts as $p) {
+        $token = str_replace('"', '', $p);
+        if ($token !== '') {
+            $out[] = $token;
+        }
+    }
+    return $out;
+}
+
+function websdr_is_callsign_token(string $token): bool
+{
+    $s = preg_replace('/[^A-Za-z0-9]/', '', $token) ?? '';
+    if (preg_match('/^[A-Za-z]{1,2}\\d[A-Za-z]{1,4}$/', $s)) {
+        return true;
+    }
+    return (bool)preg_match('/^[A-Za-z]{1,2}\\d$/', $s);
+}
+
+function websdr_callsign_variants(string $token): array
+{
+    $s = strtoupper(preg_replace('/[^A-Za-z0-9]/', '', $token) ?? '');
+    $vars = [$s];
+    if (preg_match('/^([A-Z]{1,2})(\\d)([A-Z]{1,4})$/', $s, $m)) {
+        $vars[] = implode(' ', str_split($s));
+        $vars[] = $m[1] . ' ' . $m[2] . ' ' . $m[3];
+    } elseif (preg_match('/^([A-Z]{1,2})(\\d)$/', $s, $m)) {
+        $vars[] = implode(' ', str_split($s));
+        $vars[] = $m[1] . ' ' . $m[2];
+    }
+    return array_values(array_unique($vars));
+}
+
+function websdr_umlaut_variants(string $token): array
+{
+    $out = [$token];
+    $low = mb_strtolower($token, 'UTF-8');
+    $pairs = [['ä', 'ae'], ['ö', 'oe'], ['ü', 'ue'], ['ß', 'ss']];
+    foreach ($pairs as [$a, $b]) {
+        if (mb_strpos($low, $a, 0, 'UTF-8') !== false) {
+            $out[] = str_replace($a, $b, $low);
+        }
+        if (mb_strpos($low, $b, 0, 'UTF-8') !== false) {
+            $out[] = str_replace($b, $a, $low);
+        }
+    }
+    return array_values(array_unique($out));
+}
+
+function websdr_token_group(string $token): string
+{
+    $variants = websdr_is_callsign_token($token)
+        ? websdr_callsign_variants($token)
+        : websdr_umlaut_variants($token);
+    $parts = [];
+    foreach ($variants as $v) {
+        if ($v === '') {
+            continue;
+        }
+        if (strlen($v) >= 2 && strpos($v, ' ') === false) {
+            $parts[] = '"' . $v . '"*';
+            $parts[] = '"' . $v . '"';
+        } else {
+            $parts[] = '"' . $v . '"';
+        }
+    }
+    $parts = array_values(array_unique($parts));
     if (!$parts) {
         return '';
     }
-    $out = [];
-    $n = count($parts);
-    for ($i = 0; $i < $n; $i++) {
-        $token = str_replace('"', '', $parts[$i]);
-        if ($token === '') {
-            continue;
-        }
-        if ($i === $n - 1 && strlen($token) >= 2) {
-            $out[] = '"' . $token . '"*';
-        } else {
-            $out[] = '"' . $token . '"';
-        }
-    }
-    return implode(' AND ', $out);
+    return '(' . implode(' OR ', $parts) . ')';
 }
 
-$match = websdr_fts_match($q);
-if ($match === '') {
-    echo json_encode(['ok' => true, 'q' => $q, 'hits' => [], 'count' => 0], JSON_UNESCAPED_UNICODE);
+function websdr_fts_match(string $raw, string $mode = 'and'): string
+{
+    $parts = websdr_query_tokens($raw);
+    if (!$parts) {
+        return '';
+    }
+    $groups = [];
+    foreach ($parts as $p) {
+        $g = websdr_token_group($p);
+        if ($g !== '') {
+            $groups[] = $g;
+        }
+    }
+    if (!$groups) {
+        return '';
+    }
+    $join = $mode === 'or' ? ' OR ' : ' AND ';
+    return implode($join, $groups);
+}
+
+function websdr_classify_query(string $raw): string
+{
+    $parts = websdr_query_tokens($raw);
+    if ($parts && count(array_filter($parts, 'websdr_is_callsign_token')) === count($parts)) {
+        return 'callsign';
+    }
+    return 'text';
+}
+
+$matchAnd = websdr_fts_match($q, 'and');
+if ($matchAnd === '') {
+    echo json_encode(['ok' => true, 'q' => $q, 'hits' => [], 'count' => 0, 'match_mode' => 'strict'], JSON_UNESCAPED_UNICODE);
     exit;
 }
 
@@ -114,24 +199,41 @@ try {
     exit;
 }
 
-$sql = 'SELECT h.stem, h.relay, h.day, h.start_utc, h.duration_s, h.mp3, h.relay_name, h.text_snip, h.text
-        FROM hits h
-        WHERE h.stem IN (SELECT stem FROM hits_fts WHERE hits_fts MATCH :match)';
-$params = [':match' => $match];
-if ($from !== '') {
-    $sql .= ' AND h.day >= :dfrom';
-    $params[':dfrom'] = $from;
-}
-if ($to !== '') {
-    $sql .= ' AND h.day <= :dto';
-    $params[':dto'] = $to;
-}
-$sql .= ' ORDER BY h.start_utc DESC LIMIT ' . (int)$limit;
-
-try {
+function websdr_search_rows(PDO $pdo, string $match, string $from, string $to, int $limit): array
+{
+    $sql = 'SELECT h.stem, h.relay, h.day, h.start_utc, h.duration_s, h.mp3, h.relay_name, h.text_snip, h.text
+            FROM hits h
+            WHERE h.stem IN (SELECT stem FROM hits_fts WHERE hits_fts MATCH :match)';
+    $params = [':match' => $match];
+    if ($from !== '') {
+        $sql .= ' AND h.day >= :dfrom';
+        $params[':dfrom'] = $from;
+    }
+    if ($to !== '') {
+        $sql .= ' AND h.day <= :dto';
+        $params[':dto'] = $to;
+    }
+    $sql .= ' ORDER BY h.start_utc DESC LIMIT ' . (int)$limit;
     $stmt = $pdo->prepare($sql);
     $stmt->execute($params);
-    $rows = $stmt->fetchAll();
+    return $stmt->fetchAll();
+}
+
+$matchMode = 'strict';
+try {
+    $rows = websdr_search_rows($pdo, $matchAnd, $from, $to, $limit);
+    if (!$rows) {
+        $matchOr = websdr_fts_match($q, 'or');
+        if ($matchOr !== '' && $matchOr !== $matchAnd) {
+            $rows = websdr_search_rows($pdo, $matchOr, $from, $to, $limit);
+            if ($rows) {
+                $matchMode = 'soft';
+            }
+        }
+    }
+    if ($rows && websdr_classify_query($q) === 'callsign') {
+        $matchMode = 'callsign';
+    }
 } catch (Throwable $e) {
     http_response_code(500);
     echo json_encode(['ok' => false, 'error' => 'query'], JSON_UNESCAPED_UNICODE);
@@ -159,6 +261,7 @@ foreach ($rows as $r) {
         'mp3_url' => $recDir . '/' . $mp3,
         'text_snip' => (string)($r['text_snip'] ?? ''),
         'text' => (string)($r['text'] ?? ''),
+        'match_mode' => $matchMode,
     ];
 }
 
@@ -167,4 +270,5 @@ echo json_encode([
     'q' => $q,
     'hits' => $hits,
     'count' => count($hits),
+    'match_mode' => $matchMode,
 ], JSON_UNESCAPED_UNICODE);

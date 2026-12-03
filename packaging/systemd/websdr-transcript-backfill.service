@@ -1,6 +1,7 @@
 [Unit]
 Description=WebSDR Transkript-Backfill (Altbestand einreihen)
 After=websdr-transcript.service
+# Kein Konflikt mit Dauer-Worker: dieses Unit reiht nur ein (kein Whisper)
 
 [Service]
 Type=oneshot
@@ -9,4 +10,5 @@ Group=__WEBSDR_USER__
 WorkingDirectory=/home/__WEBSDR_USER__/websdr
 Environment=PYTHONUNBUFFERED=1
 Nice=15
+# --backfill --once = nur Warteschlange füllen; Whisper macht websdr-transcript.service
 ExecStart=/home/__WEBSDR_USER__/websdr/venv/bin/python -u /home/__WEBSDR_USER__/websdr/bin/transcript_worker.py --backfill --once

@@ -15,8 +15,11 @@ Environment=LD_LIBRARY_PATH=/home/__WEBSDR_USER__/websdr/lib
 ExecStart=/home/__WEBSDR_USER__/websdr/venv/bin/python -u /home/__WEBSDR_USER__/websdr/bin/transcript_worker.py
 Restart=always
 RestartSec=45
-# Empfang hat Vorrang
+# Empfang/Streams/Aufnahme haben Vorrang (niedrigeres Nice, höheres CPUWeight)
 Nice=15
+CPUWeight=20
+# Max. ~2 Kerne (passt zu whisper -t 2); Rest bleibt für RX/Audio/Web
+CPUQuota=200%
 IOSchedulingClass=best-effort
 IOSchedulingPriority=7
 

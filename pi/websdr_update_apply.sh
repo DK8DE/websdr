@@ -277,10 +277,11 @@ sys.exit(0 if (c.get('transcript') or {}).get('enabled') else 1)
   systemctl enable "${PREFIX}-transcript.service" "${PREFIX}-transcript-backfill.timer" 2>/dev/null || true
   systemctl restart "${PREFIX}-transcript.service" || systemctl start "${PREFIX}-transcript.service" || true
   systemctl restart "${PREFIX}-transcript-backfill.timer" || systemctl start "${PREFIX}-transcript-backfill.timer" || true
-  # Nice-Drop-in aus Config
+  # Nice/CPU-Drop-in aus Config (Threads → CPUQuota)
   NICE=$(python3 -c "import json,sys;c=json.load(open(sys.argv[1]));print(int((c.get('transcript') or {}).get('nice') or 15))" "$APP_HOME/config.json" 2>/dev/null || echo 15)
+  THREADS=$(python3 -c "import json,sys;c=json.load(open(sys.argv[1]));print(int((c.get('transcript') or {}).get('threads') or 2))" "$APP_HOME/config.json" 2>/dev/null || echo 2)
   if [[ -x "$APP_HOME/bin/transcript_svc_apply.sh" ]]; then
-    bash "$APP_HOME/bin/transcript_svc_apply.sh" "$NICE" || true
+    bash "$APP_HOME/bin/transcript_svc_apply.sh" "$NICE" "$THREADS" || true
   fi
 else
   systemctl disable --now "${PREFIX}-transcript.service" 2>/dev/null || true

@@ -13,6 +13,7 @@ Diese Dateien müssen im Git und im Release-`tar.gz` liegen:
 | `pi/websdr_update.py` | Update-Check/Apply |
 | `pi/websdr_update_apply.sh` | sudo Apply (inkl. DB-Snapshot vor dem Update) |
 | `pi/db.py` | SQLite-Katalog (Aufnahmen, Zustellstatus, Index-Merkliste, Archiv-Katalog) |
+| `pi/callsign_search.py` | Rufzeichen-Rekonstruktion/Query-Expansion für Transkript-Suche |
 | `pi/db_migrate.py` | Einmal-Migration, Layout-Umstellung (`relay/tag`), Neuaufbau aus Dateien |
 | `pi/db_backup.py` | DB-Snapshots (lokal + USB/NAS), Restore, Auto-Heilung |
 | `pi/db_tools.py` | CLI: `status`, `check`, `backup`, `list`, `restore`, `rebuild`, `migrate` |

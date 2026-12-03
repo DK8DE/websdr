@@ -2110,7 +2110,7 @@ def transcript_settings_save():
     except ValueError:
         block["nice"] = 15
     try:
-        block["threads"] = max(1, min(8, int(request.form.get("tr_threads") or 2)))
+        block["threads"] = max(1, min(4, int(request.form.get("tr_threads") or 2)))
     except ValueError:
         block["threads"] = 2
     try:
@@ -2156,16 +2156,21 @@ def transcript_settings_save():
         except Exception:
             pass
 
-    # Nice-Drop-in (systemd) wenn geändert
+    # Nice/CPU-Drop-in (systemd) wenn Nice/Threads geändert oder Neustart
     new_nice = int(block["nice"])
-    if new_nice != int(prev.get("nice") or 15) or action == "save_restart":
+    new_threads = int(block["threads"])
+    if (
+        new_nice != int(prev.get("nice") or 15)
+        or new_threads != int(prev.get("threads") or 2)
+        or action == "save_restart"
+    ):
         try:
             from runtime_home import HOME as _H
 
             script = _H / "bin" / "transcript_svc_apply.sh"
             if script.is_file():
                 subprocess.run(
-                    ["sudo", "-n", "bash", str(script), str(new_nice)],
+                    ["sudo", "-n", "bash", str(script), str(new_nice), str(new_threads)],
                     capture_output=True,
                     text=True,
                     timeout=60,
@@ -3712,6 +3717,71 @@ def ftp_settings():
     )
 
 
+def _top_cpu_processes(limit: int = 20) -> dict[str, Any]:
+    """Top-N Prozesse nach CPU (ps); für Protokolle-Diagnose."""
+    limit = max(1, min(50, int(limit or 20)))
+    now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    out: dict[str, Any] = {"ok": True, "updated": now, "rows": [], "error": ""}
+    try:
+        r = subprocess.run(
+            [
+                "ps",
+                "-eo",
+                "pid=,pcpu=,pmem=,rss=,user=,comm=,args=",
+                "--sort=-pcpu",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        out["ok"] = False
+        out["error"] = str(exc)[:200]
+        return out
+    if r.returncode != 0 and not (r.stdout or "").strip():
+        out["ok"] = False
+        out["error"] = (r.stderr or "ps fehlgeschlagen")[:200]
+        return out
+    rows: list[dict[str, Any]] = []
+    for line in (r.stdout or "").splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        parts = line.split(None, 6)
+        if len(parts) < 6:
+            continue
+        try:
+            pid = int(parts[0])
+            pcpu = float(parts[1].replace(",", "."))
+            pmem = float(parts[2].replace(",", "."))
+            rss_kb = int(float(parts[3]))
+        except ValueError:
+            continue
+        user = parts[4]
+        comm = parts[5]
+        args = parts[6] if len(parts) > 6 else comm
+        # Kommandozeile kürzen, aber wiedererkennbar lassen
+        cmd = " ".join(args.split())
+        if len(cmd) > 120:
+            cmd = cmd[:117] + "…"
+        rows.append(
+            {
+                "pid": pid,
+                "cpu": round(pcpu, 1),
+                "mem": round(pmem, 1),
+                "rss_mb": round(rss_kb / 1024.0, 1),
+                "user": user,
+                "comm": comm,
+                "cmd": cmd,
+            }
+        )
+        if len(rows) >= limit:
+            break
+    out["rows"] = rows
+    return out
+
+
 @app.route("/logs", methods=["GET", "POST"])
 @login_required
 def logs_view():
@@ -3771,7 +3841,19 @@ def logs_view():
         usage=usage,
         export_from=export_from,
         export_to=export_to,
+        top_procs=_top_cpu_processes(20),
     )
+
+
+@app.route("/logs/top")
+@login_required
+def logs_top():
+    """Top-CPU-Prozesse als JSON (Aktualisieren-Button)."""
+    try:
+        limit = int(request.args.get("n") or 20)
+    except ValueError:
+        limit = 20
+    return jsonify(_top_cpu_processes(limit))
 
 
 def _parse_log_export_bound(raw: str, *, end: bool) -> Optional[datetime]:

@@ -15,6 +15,7 @@ import logging
 import os
 import sys
 import time
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from pathlib import Path
 
 from runtime_home import HOME
@@ -499,28 +500,59 @@ def main() -> int:
         log.info("hängende running-Jobs zurückgesetzt: %d", n_stale)
 
     if args.backfill:
-        run_backfill(cfg, raw)
+        stats = run_backfill(cfg, raw)
+        # Timer/oneshot (--backfill --once): nur einreihen. Sonst laufen zwei Worker
+        # parallel (Dienst + Backfill) und verdoppeln die Whisper-Prozesse.
+        if args.once:
+            log.info(
+                "Backfill nur Warteschlange (%s) – Verarbeitung durch Dauer-Worker",
+                stats,
+            )
+            return 0
+
+    # threads = parallele Whisper-Jobs; je Job 1 CPU-Thread (Deckel = Nice/CPUQuota)
+    n_workers = max(1, min(4, int(cfg.get("threads") or 2)))
+    if args.once:
+        n_workers = 1
+    job_cfg = dict(cfg)
+    job_cfg["threads"] = 1
+    log.info("parallele Jobs=%d (whisper -t 1 je Job)", n_workers)
 
     did = 0
-    while True:
-        stem = db.claim_next_transcript()
-        if not stem:
+    inflight: dict = {}
+    with ThreadPoolExecutor(max_workers=n_workers) as pool:
+        while True:
+            slots = n_workers - len(inflight)
             if args.once:
+                slots = max(0, 1 - did - len(inflight))
+            for _ in range(slots):
+                stem = db.claim_next_transcript()
+                if not stem:
+                    break
+                fut = pool.submit(process_stem, stem, job_cfg, rec_root, raw)
+                inflight[fut] = stem
+
+            if not inflight:
+                if args.once:
+                    break
+                if cfg.get("backfill", {}).get("enabled", True):
+                    run_backfill(cfg, raw)
+                time.sleep(max(5.0, float(args.loop_sleep)))
+                continue
+
+            done, _ = wait(inflight.keys(), timeout=1.0, return_when=FIRST_COMPLETED)
+            for fut in done:
+                stem = inflight.pop(fut)
+                try:
+                    fut.result()
+                    did += 1
+                except Exception as exc:  # noqa: BLE001
+                    log.exception("%s", stem)
+                    db.mark_transcript_error(stem, str(exc)[:400])
+            if args.once and (did >= 1 or not inflight):
                 break
-            # Gelegentlich nachfüllen
-            if cfg.get("backfill", {}).get("enabled", True):
-                run_backfill(cfg, raw)
-            time.sleep(max(5.0, float(args.loop_sleep)))
-            continue
-        try:
-            process_stem(stem, cfg, rec_root, raw)
-            did += 1
-        except Exception as exc:  # noqa: BLE001
-            log.exception("%s", stem)
-            db.mark_transcript_error(stem, str(exc)[:400])
-        if args.once:
-            break
-        time.sleep(1.0)
+            if not args.once and not inflight:
+                time.sleep(1.0)
     log.info("fertig (%d Jobs), Status=%s", did, db.transcript_counts())
     return 0
 

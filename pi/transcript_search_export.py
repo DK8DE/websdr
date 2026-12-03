@@ -14,6 +14,11 @@ from pathlib import Path
 from typing import Any, Optional
 
 import db
+from callsign_search import (
+    classify_query,
+    fts_match_query as build_fts_match,
+    search_appendix,
+)
 from config_loader import AppConfig, expand_path, load_config
 from json_index import remote_recording_dir
 from transcripts import transcript_cfg
@@ -86,7 +91,8 @@ def build_search_sqlite(cfg: Optional[AppConfig] = None, *, force: bool = False)
         try:
             conn.execute(
                 "CREATE VIRTUAL TABLE hits_fts USING fts5("
-                "stem UNINDEXED, text, tokenize='unicode61')"
+                "stem UNINDEXED, text, "
+                "tokenize='unicode61 remove_diacritics 1')"
             )
         except sqlite3.Error as exc:
             log.warning("FTS5 Search-Export: %s", exc)
@@ -111,20 +117,23 @@ def build_search_sqlite(cfg: Optional[AppConfig] = None, *, force: bool = False)
             if not text:
                 continue
             snip = text[:SNIP_LEN]
+            relay = str(r["relay"] or "")
+            relay_name = str(r["relay_name"] or "")
             hit_rows.append(
                 (
                     r["stem"],
-                    r["relay"],
+                    relay,
                     r["day"],
                     r["start_utc"],
                     float(r["duration_s"] or 0),
                     r["mp3"] or f"{r['stem']}.mp3",
-                    r["relay_name"] or "",
+                    relay_name,
                     snip,
                     text,
                 )
             )
-            fts_rows.append((r["stem"], text))
+            app = search_appendix(text, relay_id=relay, relay_name=relay_name)
+            fts_rows.append((r["stem"], f"{text} {app}".strip() if app else text))
 
         conn.executemany(
             "INSERT INTO hits(stem,relay,day,start_utc,duration_s,mp3,relay_name,text_snip,text)"
@@ -171,44 +180,18 @@ def ensure_search_export(cfg: Optional[AppConfig] = None) -> Optional[Path]:
     return path if path.is_file() else None
 
 
-def fts_match_query(raw: str) -> str:
-    """Benutzertext → sichere FTS5-MATCH-Klausel (AND über Tokens)."""
-    cleaned = []
-    for ch in (raw or ""):
-        if ch.isalnum() or ch in (" ", "-", "_", ".", "@", "/"):
-            cleaned.append(ch)
-        elif ch.isspace():
-            cleaned.append(" ")
-    parts = [p for p in "".join(cleaned).split() if p]
-    if not parts:
-        return ""
-    # Prefix-Suche für letztes Token erleichtert Teilworte (Rufzeichen)
-    out = []
-    for i, p in enumerate(parts):
-        token = p.replace('"', "")
-        if not token:
-            continue
-        if i == len(parts) - 1 and len(token) >= 2:
-            out.append(f'"{token}"*')
-        else:
-            out.append(f'"{token}"')
-    return " AND ".join(out)
+def fts_match_query(raw: str, *, mode: str = "and") -> str:
+    """Benutzertext → sichere FTS5-MATCH-Klausel (Rufzeichen-Expansion)."""
+    return build_fts_match(raw, mode=mode)
 
 
-def search_local(
-    q: str,
+def _run_local_match(
+    match: str,
     *,
-    day_from: str = "",
-    day_to: str = "",
-    limit: int = 50,
-) -> list[dict[str, Any]]:
-    """Suche in websdr.db (lokaler Player)."""
-    limit = max(1, min(200, int(limit or 50)))
-    match = fts_match_query(q)
-    if not match:
-        return []
-    day_from = (day_from or "").strip()[:10]
-    day_to = (day_to or "").strip()[:10]
+    day_from: str,
+    day_to: str,
+    limit: int,
+) -> list[sqlite3.Row]:
     sql = """
         SELECT r.stem, r.relay, r.day, r.start_utc, r.duration_s, r.mp3, r.relay_name,
                t.text AS text
@@ -228,8 +211,37 @@ def search_local(
         params.append(day_to)
     sql += " ORDER BY r.start_utc DESC LIMIT ?"
     params.append(limit)
+    return list(db.get_conn().execute(sql, params).fetchall())
+
+
+def search_local(
+    q: str,
+    *,
+    day_from: str = "",
+    day_to: str = "",
+    limit: int = 50,
+) -> list[dict[str, Any]]:
+    """Suche in websdr.db (lokaler Player)."""
+    limit = max(1, min(200, int(limit or 50)))
+    day_from = (day_from or "").strip()[:10]
+    day_to = (day_to or "").strip()[:10]
+    match_and = fts_match_query(q, mode="and")
+    if not match_and:
+        return []
+
+    match_mode = "strict"
     try:
-        rows = db.get_conn().execute(sql, params).fetchall()
+        rows = _run_local_match(match_and, day_from=day_from, day_to=day_to, limit=limit)
+        if not rows:
+            match_or = fts_match_query(q, mode="or")
+            if match_or and match_or != match_and:
+                rows = _run_local_match(
+                    match_or, day_from=day_from, day_to=day_to, limit=limit
+                )
+                if rows:
+                    match_mode = "soft"
+        if classify_query(q) == "callsign" and rows:
+            match_mode = "callsign"
     except sqlite3.Error as exc:
         log.warning("Lokale Suche: %s", exc)
         return []
@@ -255,6 +267,7 @@ def search_local(
                 "mp3_url": f"{rec_dir}/{mp3}",
                 "text_snip": snip,
                 "text": text,
+                "match_mode": match_mode,
             }
         )
     return out

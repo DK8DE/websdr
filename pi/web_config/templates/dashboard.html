@@ -239,8 +239,8 @@
         {% else %}<span class="badge off">{{ tr.service_state or '—' }}</span>{% endif %}
       </div>
     </div>
-    <div class="status-item"><div class="k">{{ _('dash.transcript_model') }}</div><div class="v" data-k="tr_model">{{ tr.model or '—' }}{% if tr.language %} · {{ tr.language }}{% endif %}</div></div>
-    <div class="status-item"><div class="k">{{ _('dash.transcript_running') }}</div><div class="v" style="font-size:.9rem" data-k="tr_running">{{ tr.running_stem or '—' }}</div></div>
+    <div class="status-item"><div class="k">{{ _('dash.transcript_model') }}</div><div class="v" data-k="tr_model">{{ tr.model or '—' }}{% if tr.language %} · {{ tr.language }}{% endif %}{% if tr.threads %} · {{ tr.threads }}×{% endif %}</div></div>
+    <div class="status-item"><div class="k">{{ _('dash.transcript_running') }}</div><div class="v" style="font-size:.9rem;white-space:pre-line" data-k="tr_running">{% if tr.running_stems %}{{ tr.running_stems|join('\n') }}{% elif tr.running_stem %}{{ tr.running_stem }}{% else %}—{% endif %}</div></div>
   </div>
   <table style="margin-top:.75rem">
     <thead><tr>
@@ -253,7 +253,7 @@
     <tbody>
       <tr id="dash-tr-counts" class="{% if trc.pending or trc.running %}q-backlog{% endif %}">
         <td class="tr-pending">{% if trc.pending %}<strong>{{ trc.pending }}</strong>{% else %}0{% endif %}</td>
-        <td class="tr-running">{{ trc.running or 0 }}</td>
+        <td class="tr-running">{% if tr.threads %}{{ trc.running or 0 }} / {{ tr.threads }}{% else %}{{ trc.running or 0 }}{% endif %}</td>
         <td class="tr-done">{{ trc.done or 0 }}</td>
         <td class="tr-error">{{ trc.error or 0 }}</td>
         <td class="tr-skipped">{{ trc.skipped or 0 }}</td>
@@ -512,18 +512,22 @@
     }
     const modelBits = [tr.model || '—'];
     if (tr.language) modelBits.push(tr.language);
+    if (tr.threads) modelBits.push(String(tr.threads) + '×');
     setText('[data-k="tr_model"]', modelBits.join(' · '));
-    setText('[data-k="tr_running"]', tr.running_stem || '—');
+    const runList = Array.isArray(tr.running_stems) ? tr.running_stems.filter(Boolean) : [];
+    setText('[data-k="tr_running"]', runList.length ? runList.join('\n') : (tr.running_stem || '—'));
     const trc = tr.counts || {};
     const trRow = document.getElementById('dash-tr-counts');
     if (trRow) {
       const pend = trc.pending || 0;
+      const runN = trc.running || 0;
+      const cap = tr.threads || 0;
       trRow.querySelector('.tr-pending').innerHTML = pend ? ('<strong>'+pend+'</strong>') : '0';
-      trRow.querySelector('.tr-running').textContent = trc.running || 0;
+      trRow.querySelector('.tr-running').textContent = cap ? (runN + ' / ' + cap) : String(runN);
       trRow.querySelector('.tr-done').textContent = trc.done || 0;
       trRow.querySelector('.tr-error').textContent = trc.error || 0;
       trRow.querySelector('.tr-skipped').textContent = trc.skipped || 0;
-      trRow.classList.toggle('q-backlog', !!(pend || trc.running));
+      trRow.classList.toggle('q-backlog', !!(pend || runN));
     }
     let lastLine = '—';
     if (tr.last_stem) {

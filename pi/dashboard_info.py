@@ -761,6 +761,7 @@ def transcript_status(cfg) -> dict[str, Any]:
         "enabled": bool(tcfg.get("enabled")),
         "model": str(tcfg.get("model") or ""),
         "language": str(tcfg.get("language") or ""),
+        "threads": max(1, min(4, int(tcfg.get("threads") or 2))),
         "counts": {
             "pending": 0,
             "running": 0,
@@ -769,6 +770,7 @@ def transcript_status(cfg) -> dict[str, Any]:
             "skipped": 0,
         },
         "running_stem": "",
+        "running_stems": [],
         "last_stem": "",
         "last_status": "",
         "last_text": "",
@@ -800,12 +802,13 @@ def transcript_status(cfg) -> dict[str, Any]:
             out["last_text"] = str(row["text"] or "")[:120]
             out["last_error"] = str(row["error"] or "")[:160]
             out["last_updated"] = str(row["updated_utc"] or "")
-        run = db.get_conn().execute(
+        runs = db.get_conn().execute(
             "SELECT stem FROM transcripts WHERE status='running' "
-            "ORDER BY updated_utc DESC LIMIT 1"
-        ).fetchone()
-        if run:
-            out["running_stem"] = str(run["stem"] or "")
+            "ORDER BY updated_utc DESC LIMIT 8"
+        ).fetchall()
+        stems = [str(r["stem"] or "") for r in runs if r["stem"]]
+        out["running_stems"] = stems
+        out["running_stem"] = " · ".join(stems)
     except Exception as exc:  # noqa: BLE001
         out["last_error"] = str(exc)[:160]
     return out

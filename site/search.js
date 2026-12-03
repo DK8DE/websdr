@@ -111,6 +111,24 @@ function fmtDur(s) {
     : `${Math.round(s)}${t("player.dur_s")}`;
 }
 
+function highlightHtml(text, q) {
+  const raw = String(text || "");
+  const esc = escapeHtml(raw);
+  const tokens = String(q || "")
+    .split(/\s+/)
+    .map((t) => t.replace(/[^\wÄÖÜäöüß\-./@]/gi, ""))
+    .filter((t) => t.length >= 2);
+  if (!tokens.length) return esc;
+  // Kompakte Rufzeichen auch als Einzelzeichen-Folge highlighten entfällt — nur Query-Tokens
+  const uniq = [...new Set(tokens.map((t) => t.toLowerCase()))];
+  let out = esc;
+  for (const tok of uniq) {
+    const re = new RegExp("(" + tok.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + ")", "gi");
+    out = out.replace(re, "<mark class=\"search-hl\">$1</mark>");
+  }
+  return out;
+}
+
 function escapeHtml(s) {
   return String(s)
     .replace(/&/g, "&amp;")
@@ -227,6 +245,8 @@ const els = {
 };
 
 let hits = [];
+let lastQuery = "";
+let lastMatchMode = "strict";
 const hitById = new Map();
 const preview = new Audio();
 preview.preload = "none";
@@ -417,15 +437,17 @@ function render() {
     const full = String(h.text || h.text_snip || "").trim();
     const snip = String(h.text_snip || full).trim();
     const canExpand = full.length > snip.length || full.length > 120;
+    const snipHl = highlightHtml(snip, lastQuery);
+    const fullHl = highlightHtml(full, lastQuery);
     const snipHtml = canExpand
       ? `<button type="button" class="snip-toggle" aria-expanded="false"
             title="${escapeHtml(t("search.expand"))}" aria-label="${escapeHtml(t("search.expand"))}"
             data-id="${escapeHtml(h.id)}">
-           <span class="snip-preview">${escapeHtml(snip)}${full.length > snip.length ? "…" : ""}</span>
+           <span class="snip-preview">${snipHl}${full.length > snip.length ? "…" : ""}</span>
            <span class="snip-chevron" aria-hidden="true">▾</span>
          </button>
-         <div class="snip-full" hidden>${escapeHtml(full)}</div>`
-      : `<span class="snip-preview">${escapeHtml(snip || full)}</span>`;
+         <div class="snip-full" hidden>${fullHl}</div>`
+      : `<span class="snip-preview">${snipHl || fullHl}</span>`;
 
     tr.innerHTML = `
       <td class="col-check"><input type="checkbox" class="row-sel" value="${escapeHtml(h.id)}" ${avail === "archive" ? "disabled" : ""}></td>
@@ -466,9 +488,15 @@ async function runSearch(ev) {
       return;
     }
     hits = Array.isArray(data.hits) ? data.hits : [];
+    lastQuery = q;
+    lastMatchMode = String(data.match_mode || (hits[0] && hits[0].match_mode) || "strict");
     hitById.clear();
     for (const h of hits) hitById.set(h.id || h.stem, h);
-    setStatus(hits.length ? t("search.hits_n", { n: hits.length }) : t("search.empty"));
+    let status = hits.length ? t("search.hits_n", { n: hits.length }) : t("search.empty");
+    if (hits.length && (lastMatchMode === "soft" || lastMatchMode === "callsign")) {
+      status += " · " + t("search.match_" + lastMatchMode);
+    }
+    setStatus(status);
     render();
   } catch (_) {
     setStatus(t("search.fail"));

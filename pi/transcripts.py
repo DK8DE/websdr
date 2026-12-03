@@ -61,7 +61,7 @@ def transcript_cfg(raw: Optional[dict[str, Any]] = None) -> dict[str, Any]:
         mp = HOME / "models" / f"ggml-{model}.bin"
     block["model_path"] = str(mp)
     block["min_duration_s"] = float(block.get("min_duration_s") or 2.5)
-    block["threads"] = max(1, min(8, int(block.get("threads") or 2)))
+    block["threads"] = max(1, min(4, int(block.get("threads") or 2)))
     block["nice"] = max(0, min(19, int(block.get("nice") or 15)))
     block["enabled"] = bool(block.get("enabled"))
     lang = str(block.get("language") or "de").strip().lower() or "de"
@@ -282,7 +282,8 @@ def transcribe_mp3(
             return False, "", [], (r.stderr or "ffmpeg fehlgeschlagen")[:300]
 
         out_base = tmp_p / "out"
-        threads = max(1, min(8, int(cfg.get("threads") or 2)))
+        # Worker setzt threads=1 je parallelem Job; Direktaufruf darf bis 4
+        threads = max(1, min(4, int(cfg.get("threads") or 2)))
         cmd = [
             binary,
             "-m", str(model),

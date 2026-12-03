@@ -270,7 +270,16 @@ def api_search():
     except ValueError:
         limit = 50
     hits = search_local(q, day_from=day_from, day_to=day_to, limit=limit)
-    return _json_response({"ok": True, "q": q, "hits": hits, "count": len(hits)})
+    match_mode = hits[0].get("match_mode") if hits else "strict"
+    return _json_response(
+        {
+            "ok": True,
+            "q": q,
+            "hits": hits,
+            "count": len(hits),
+            "match_mode": match_mode or "strict",
+        }
+    )
 
 
 @player_bp.route("/data/station.json")

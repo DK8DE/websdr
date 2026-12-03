@@ -53,6 +53,7 @@
     const getRf = typeof opts.getRf === "function" ? opts.getRf : null;
     const ctx = canvas.getContext("2d");
     let raf = 0;
+    let hideTimer = 0;
     let running = false;
     let dpr = 1;
     let W = 0;
@@ -378,13 +379,14 @@
       const fs = Math.max(12, Math.round(13 * dpr));
       const tickLen = Math.max(10, Math.round(14 * dpr));
       const pad = Math.max(2, Math.round(2 * dpr));
-      const halo = Math.max(2, Math.round(2.5 * dpr));
       const tickW = Math.max(3, Math.round(3.5 * dpr));
       const tickOutline = tickW + Math.max(2, Math.round(2 * dpr));
       ctx.save();
       ctx.font = `700 ${fs}px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace`;
       ctx.textBaseline = "top";
       ctx.lineCap = "round";
+      ctx.shadowColor = "#000";
+      ctx.shadowBlur = Math.max(2, Math.round(3 * dpr));
       for (const m of timeMarks) {
         const y = Math.round(m.y) + 0.5;
         if (y < 0 || y >= H) continue;
@@ -392,7 +394,6 @@
           const x0 = Math.round(r.x);
           const tx = x0 + tickLen + pad;
           const ty = y + pad;
-          // Strich: schwarz umrandet, weiß innen
           ctx.beginPath();
           ctx.moveTo(x0, y);
           ctx.lineTo(x0 + tickLen, y);
@@ -405,15 +406,6 @@
           ctx.strokeStyle = "#fff";
           ctx.lineWidth = tickW;
           ctx.stroke();
-          // Schwarzer Halo, dann weiße Uhrzeit
-          ctx.fillStyle = "#000";
-          for (let dy = -halo; dy <= halo; dy++) {
-            for (let dx = -halo; dx <= halo; dx++) {
-              if (dx === 0 && dy === 0) continue;
-              if (dx * dx + dy * dy > halo * halo + 0.5) continue;
-              ctx.fillText(m.label, tx + dx, ty + dy);
-            }
-          }
           ctx.fillStyle = "#fff";
           ctx.fillText(m.label, tx, ty);
         }
@@ -450,11 +442,8 @@
       const stamp = rx.stamp || 0;
       if (stamp && stamp !== lastRfStamp) lastRfStamp = stamp;
 
-      // ~20 Zeilen/s mit interpolierten Bins (nicht nur Kopie derselben FFT)
-      if (now - lastWf < 50) {
-        paintWfWithMarks();
-        return;
-      }
+      // ~20 Zeilen/s – zwischen den Zeilen Canvas nicht neu blitten (spart GPU/CPU)
+      if (now - lastWf < 50) return;
       lastWf = now;
 
       const step = Math.max(1, Math.round(dpr));
@@ -525,14 +514,24 @@
 
     function frame(now) {
       if (!running) return;
+      if (document.hidden) {
+        if (raf) cancelAnimationFrame(raf);
+        raf = 0;
+        if (!hideTimer) {
+          hideTimer = setTimeout(() => {
+            hideTimer = 0;
+            if (running) raf = requestAnimationFrame(frame);
+          }, 500);
+        }
+        return;
+      }
       resize();
       const rf = getRf ? getRf() : null;
       if (rf && rf.ch && rf.ch.length) {
         if (mode === "bars") drawRfBars(rf);
         else drawRfWaterfall(rf, now);
       } else if (mode === "wf" && wfPix) {
-        // letztes HF-Bild halten – nicht schwarz übermalen
-        paintWfWithMarks();
+        // letztes HF-Bild halten – nicht jedes Frame neu blitten
       } else {
         const an = getAnalyser ? getAnalyser() : null;
         if (!an) {
@@ -545,8 +544,24 @@
     }
 
     return {
-      start() { if (running) return; running = true; resize(); raf = requestAnimationFrame(frame); },
-      stop() { running = false; if (raf) cancelAnimationFrame(raf); raf = 0; },
+      start() {
+        if (running) return;
+        running = true;
+        resize();
+        if (hideTimer) { clearTimeout(hideTimer); hideTimer = 0; }
+        if (raf) cancelAnimationFrame(raf);
+        raf = requestAnimationFrame(frame);
+      },
+      stop() {
+        running = false;
+        if (raf) cancelAnimationFrame(raf);
+        if (hideTimer) clearTimeout(hideTimer);
+        raf = 0;
+        hideTimer = 0;
+        scratch = null;
+        wfPix = null;
+        timeMarks = [];
+      },
       setMode(m) {
         mode = m === "wf" ? "wf" : "bars";
         resize();

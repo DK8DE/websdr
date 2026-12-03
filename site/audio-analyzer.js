@@ -482,46 +482,95 @@
       }
     }
 
+    function ensureMetersDom() {
+      if (els.meters.dataset.ready === "1") return;
+      els.meters.innerHTML =
+        `<div class="anal-meter" data-m="peak"><span>Peak</span><i><b></b></i><em></em></div>` +
+        `<div class="anal-meter" data-m="rms"><span>RMS</span><i><b class="rms"></b></i><em></em></div>` +
+        `<div class="anal-kpis">` +
+        `<div data-k="crest"><small>Crest</small><strong></strong></div>` +
+        `<div data-k="head"><small>${tr("anal.headroom", "Reserve")}</small><strong></strong></div>` +
+        `<div data-k="clip"><small>Clipping</small><strong></strong></div>` +
+        `<div data-k="loud"><small>${tr("anal.loud_est", "Lautheit ~")}</small><strong></strong></div>` +
+        `</div>`;
+      els.meters.dataset.ready = "1";
+    }
+
     function renderMeters(m) {
+      ensureMetersDom();
       const peakPct = clamp((db(m.peak) + 60) / 60, 0, 1) * 100;
       const rmsPct = clamp((db(m.rms) + 60) / 60, 0, 1) * 100;
-      els.meters.innerHTML =
-        `<div class="anal-meter"><span>Peak</span><i><b style="width:${peakPct}%"></b></i>` +
-        `<em>${db(m.peak).toFixed(1)} dBFS</em></div>` +
-        `<div class="anal-meter"><span>RMS</span><i><b class="rms" style="width:${rmsPct}%"></b></i>` +
-        `<em>${db(m.rms).toFixed(1)} dBFS</em></div>` +
-        `<div class="anal-kpis">` +
-        `<div><small>Crest</small><strong>${m.crest.toFixed(1)} dB</strong></div>` +
-        `<div><small>${tr("anal.headroom", "Reserve")}</small><strong>${m.headroom.toFixed(1)} dB</strong></div>` +
-        `<div><small>Clipping</small><strong>${m.clipPct.toFixed(2)} %</strong></div>` +
-        `<div><small>${tr("anal.loud_est", "Lautheit ~")}</small><strong>${m.loud.toFixed(1)} LUFS*</strong></div>` +
-        `</div>`;
+      const peak = els.meters.querySelector('[data-m="peak"]');
+      const rms = els.meters.querySelector('[data-m="rms"]');
+      if (peak) {
+        peak.querySelector("b").style.width = peakPct + "%";
+        peak.querySelector("em").textContent = db(m.peak).toFixed(1) + " dBFS";
+      }
+      if (rms) {
+        rms.querySelector("b").style.width = rmsPct + "%";
+        rms.querySelector("em").textContent = db(m.rms).toFixed(1) + " dBFS";
+      }
+      const setK = (k, v) => {
+        const el = els.meters.querySelector(`[data-k="${k}"] strong`);
+        if (el) el.textContent = v;
+      };
+      setK("crest", m.crest.toFixed(1) + " dB");
+      setK("head", m.headroom.toFixed(1) + " dB");
+      setK("clip", m.clipPct.toFixed(2) + " %");
+      setK("loud", m.loud.toFixed(1) + " LUFS*");
+    }
+
+    function ensureValsDom() {
+      if (els.vals.dataset.ready === "1") return;
+      const keys = [
+        "RMS", "Peak", "True Peak ~", "Crest", "noise", "snr", "bw", "DC-Offset", "ZCR", "Centroid", "Flatness",
+      ];
+      els.vals.innerHTML = keys.map((k) =>
+        `<div class="anal-row" data-v="${k}"><span></span><strong></strong></div>`
+      ).join("") + `<p class="anal-note">${tr("anal.est_note", "* geschätzt / nicht kalibriert")}</p>`;
+      els.vals.dataset.ready = "1";
     }
 
     function renderVals(m) {
+      ensureValsDom();
       const rows = [
-        ["RMS", `${db(m.rms).toFixed(1)} dBFS`],
-        ["Peak", `${db(m.peak).toFixed(1)} dBFS`],
-        ["True Peak ~", `${db(m.tpeak).toFixed(1)} dBFS`],
-        ["Crest", `${m.crest.toFixed(1)} dB`],
-        [tr("anal.noise_est", "Rauschen ~"), `${m.noiseFloor.toFixed(1)} dBFS`],
-        [tr("anal.snr_est", "SNR ~"), `${m.snr.toFixed(1)} dB`],
-        [tr("anal.bandwidth", "Bandbreite"), `${Math.round(m.fLo)}–${Math.round(m.fHi)} Hz`],
-        ["DC-Offset", m.dc.toFixed(4)],
-        ["ZCR", `${m.zc.toFixed(0)} /s`],
-        ["Centroid", `${Math.round(m.centroid)} Hz`],
-        ["Flatness", m.flatness.toFixed(3)],
+        ["RMS", "RMS", `${db(m.rms).toFixed(1)} dBFS`],
+        ["Peak", "Peak", `${db(m.peak).toFixed(1)} dBFS`],
+        ["True Peak ~", "True Peak ~", `${db(m.tpeak).toFixed(1)} dBFS`],
+        ["Crest", "Crest", `${m.crest.toFixed(1)} dB`],
+        ["noise", tr("anal.noise_est", "Rauschen ~"), `${m.noiseFloor.toFixed(1)} dBFS`],
+        ["snr", tr("anal.snr_est", "SNR ~"), `${m.snr.toFixed(1)} dB`],
+        ["bw", tr("anal.bandwidth", "Bandbreite"), `${Math.round(m.fLo)}–${Math.round(m.fHi)} Hz`],
+        ["DC-Offset", "DC-Offset", m.dc.toFixed(4)],
+        ["ZCR", "ZCR", `${m.zc.toFixed(0)} /s`],
+        ["Centroid", "Centroid", `${Math.round(m.centroid)} Hz`],
+        ["Flatness", "Flatness", m.flatness.toFixed(3)],
       ];
-      els.vals.innerHTML = rows.map(([k, v]) =>
-        `<div class="anal-row"><span>${k}</span><strong>${v}</strong></div>`
-      ).join("") + `<p class="anal-note">${tr("anal.est_note", "* geschätzt / nicht kalibriert")}</p>`;
+      for (const [k, label, val] of rows) {
+        const row = els.vals.querySelector(`[data-v="${k}"]`);
+        if (!row) continue;
+        row.querySelector("span").textContent = label;
+        row.querySelector("strong").textContent = val;
+      }
+    }
+
+    function ensureBandsDom() {
+      if (els.bands.dataset.ready === "1") return;
+      els.bands.innerHTML = BANDS.map((_, i) =>
+        `<div class="anal-band" data-b="${i}"><span></span><i><b></b></i><em></em></div>`
+      ).join("");
+      els.bands.dataset.ready = "1";
     }
 
     function renderBands(m) {
-      els.bands.innerHTML = m.bandPct.map((p, i) =>
-        `<div class="anal-band"><span>${tr(BAND_KEYS[i], BANDS[i][0] + "–" + BANDS[i][1])}</span>` +
-        `<i><b style="width:${clamp(p, 0, 100)}%"></b></i><em>${p.toFixed(0)} %</em></div>`
-      ).join("");
+      ensureBandsDom();
+      m.bandPct.forEach((p, i) => {
+        const row = els.bands.querySelector(`[data-b="${i}"]`);
+        if (!row) return;
+        row.querySelector("span").textContent = tr(BAND_KEYS[i], BANDS[i][0] + "–" + BANDS[i][1]);
+        row.querySelector("b").style.width = clamp(p, 0, 100) + "%";
+        row.querySelector("em").textContent = p.toFixed(0) + " %";
+      });
     }
 
     function renderHints(m) {
@@ -562,13 +611,17 @@
       };
     }
 
-    function frame() {
+    let lastMeterUi = 0;
+    function frame(now) {
       if (!open) return;
       raf = requestAnimationFrame(frame);
+      if (document.hidden) return;
       const an = getAnalyser();
       const playing = !!getPlaying();
+      const tnow = now || performance.now();
       if (!an || !playing) {
-        if (els) {
+        if (els && (!lastMeterUi || tnow - lastMeterUi > 250)) {
+          lastMeterUi = tnow;
           const m = idleMetrics();
           resizeCanvas();
           if (tab === "meter") renderMeters(m);
@@ -588,14 +641,19 @@
       }
       const m = measure(an);
       resizeCanvas();
-      if (tab === "meter") renderMeters(m);
-      else if (tab === "scope") drawScope(m);
+      // Canvas-Tabs jedes Frame; Meter/Text ~10 Hz
+      const uiDue = !lastMeterUi || tnow - lastMeterUi > 100;
+      if (tab === "scope") drawScope(m);
       else if (tab === "env") drawEnv();
       else if (tab === "fft") drawFft();
       else if (tab === "histo") drawHisto();
-      else if (tab === "vals") renderVals(m);
-      else if (tab === "bands") renderBands(m);
-      renderHints(m);
+      else if (uiDue) {
+        lastMeterUi = tnow;
+        if (tab === "meter") renderMeters(m);
+        else if (tab === "vals") renderVals(m);
+        else if (tab === "bands") renderBands(m);
+      }
+      if (uiDue) renderHints(m);
     }
 
     function setOpen(on) {

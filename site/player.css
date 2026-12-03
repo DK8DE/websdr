@@ -316,6 +316,12 @@ html.consent-open body { padding-bottom: 7.5rem; }
   color: var(--text); line-height: 1.45;
   max-width: 40rem;
 }
+.marks-table mark.search-hl {
+  background: color-mix(in srgb, var(--brand, #3d8bfd) 35%, transparent);
+  color: inherit;
+  padding: 0 .1em;
+  border-radius: 2px;
+}
 .marks-table tr.needs-restore { opacity: .85; }
 .sr-only {
   position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;

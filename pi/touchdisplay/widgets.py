@@ -471,7 +471,8 @@ def draw_system_dashboard(
 
     tiles = rows[:3]
     n_tiles = max(1, len(tiles))
-    tile_h = 72
+    # Kompakter, damit DB/NTP unten nicht in den Rand laufen
+    tile_h = 64
     tile_w = (w - pad * 2 - gap * (n_tiles - 1)) // n_tiles
     for i, (label, pct, detail, ok) in enumerate(tiles):
         x0 = pad + i * (tile_w + gap)
@@ -479,28 +480,28 @@ def draw_system_dashboard(
         y0, y1 = y, y + tile_h
         draw.rounded_rectangle([x0, y0, x1, y1], radius=10, fill=card, outline=line, width=1)
         fill = _fill_color_for_pct(theme, pct, ok)
-        _text(draw, (x0 + 10, y0 + 5), label, theme.font_sm, muted)
+        _text(draw, (x0 + 8, y0 + 4), label, theme.font_xs, muted)
         pct_txt = f"{int(round(pct * 100))}%" if ok else "!"
-        _text(draw, (x0 + 10, y0 + 20), pct_txt, theme.font_xl, text if ok else theme.rgb("status_error"))
+        _text(draw, (x0 + 8, y0 + 16), pct_txt, theme.font_lg, text if ok else theme.rgb("status_error"))
         _text(
-            draw, (x0 + 10, y0 + 42),
+            draw, (x0 + 8, y0 + 36),
             fit_text(
                 draw,
                 detail or (_t(locale, "common.ok") if ok else _t(locale, "lcd.offline")),
-                theme.font_xs, tile_w - 20,
+                theme.font_xs, tile_w - 16,
             ),
             theme.font_xs, muted,
         )
-        _bar_fill(draw, (x0 + 10, y0 + 56, x1 - 10, y0 + 66), pct if ok else 0.0, fill, track)
+        _bar_fill(draw, (x0 + 8, y0 + 50, x1 - 8, y0 + 58), pct if ok else 0.0, fill, track)
     y += tile_h + gap
 
     if ftp_on:
         draw.rounded_rectangle(
-            [pad, y, w - pad, y + 20], radius=8, fill=card, outline=line, width=1,
+            [pad, y, w - pad, y + 18], radius=8, fill=card, outline=line, width=1,
         )
-        draw.ellipse([pad + 10, y + 5, pad + 20, y + 15], fill=theme.rgb("accent"))
-        _text(draw, (pad + 28, y + 3), _t(locale, "lcd.ftp_active"), theme.font_sm, text)
-        y += 20 + gap
+        draw.ellipse([pad + 10, y + 4, pad + 18, y + 12], fill=theme.rgb("accent"))
+        _text(draw, (pad + 26, y + 2), _t(locale, "lcd.ftp_active"), theme.font_xs, text)
+        y += 18 + gap
 
     # --- CPU / RAM / Temp ---
     host = host if isinstance(host, dict) else {}
@@ -532,45 +533,45 @@ def draw_system_dashboard(
             temp_f is None or temp_f < 75,
         ),
     ]
-    host_h = 64
+    host_h = 54
     hw = (w - pad * 2 - gap * 2) // 3
     for i, (label, pct, value, ok) in enumerate(host_tiles):
         x0 = pad + i * (hw + gap)
         x1 = x0 + hw
         draw.rounded_rectangle([x0, y, x1, y + host_h], radius=10, fill=card, outline=line, width=1)
         fill = _fill_color_for_pct(theme, pct, ok)
-        _text(draw, (x0 + 10, y + 6), label, theme.font_xs, muted)
-        _text(draw, (x0 + 10, y + 20), value, theme.font_lg, text if ok else theme.rgb("status_error"))
-        _bar_fill(draw, (x0 + 10, y + 44, x1 - 10, y + 56), pct, fill, track)
+        _text(draw, (x0 + 8, y + 4), label, theme.font_xs, muted)
+        _text(draw, (x0 + 8, y + 16), value, theme.font_md, text if ok else theme.rgb("status_error"))
+        _bar_fill(draw, (x0 + 8, y + 38, x1 - 8, y + 48), pct, fill, track)
     y += host_h + gap
 
     # --- Netz + Dienste ---
-    mid_h = 52
+    mid_h = 46
     left_w = int(w * 0.42)
     draw.rounded_rectangle(
         [pad, y, pad + left_w, y + mid_h], radius=10, fill=card, outline=line, width=1,
     )
-    _text(draw, (pad + 10, y + 6), _t(locale, "lcd.net"), theme.font_xs, muted)
+    _text(draw, (pad + 8, y + 4), _t(locale, "lcd.net"), theme.font_xs, muted)
     if ap_active:
         ap_lbl = _t(locale, "lcd.accesspoint")
         ap_w = _text_w(draw, ap_lbl, theme.font_xs)
         _text(
             draw,
-            (pad + left_w - 10 - ap_w, y + 6),
+            (pad + left_w - 8 - ap_w, y + 4),
             ap_lbl,
             theme.font_xs,
             theme.rgb("status_ok"),
         )
     ip_txt = ips[0] if ips else _t(locale, "lcd.no_ip")
     _text(
-        draw, (pad + 10, y + 22),
-        fit_text(draw, ip_txt, theme.font_md, left_w - 20),
-        theme.font_md, text,
+        draw, (pad + 8, y + 20),
+        fit_text(draw, ip_txt, theme.font_sm, left_w - 16),
+        theme.font_sm, text,
     )
     if len(ips) > 1:
         _text(
-            draw, (pad + 10, y + 38),
-            fit_text(draw, ips[1], theme.font_xs, left_w - 20),
+            draw, (pad + 8, y + 34),
+            fit_text(draw, ips[1], theme.font_xs, left_w - 16),
             theme.font_xs, muted,
         )
 
@@ -578,44 +579,40 @@ def draw_system_dashboard(
     draw.rounded_rectangle(
         [sx0, y, w - pad, y + mid_h], radius=10, fill=card, outline=line, width=1,
     )
-    _text(draw, (sx0 + 10, y + 6), _t(locale, "lcd.services"), theme.font_xs, muted)
+    _text(draw, (sx0 + 8, y + 4), _t(locale, "lcd.services"), theme.font_xs, muted)
     svc_labels = {"multi-rx": "RX", "upload": "Up", "web": "Web", "display": "Disp"}
-    slot = max(1, (w - pad - sx0 - 16) // max(1, min(4, len(services) or 4)))
+    slot = max(1, (w - pad - sx0 - 12) // max(1, min(4, len(services) or 4)))
     for i, svc in enumerate(services[:4]):
         key = str(svc.get("key") or "")
         active = str(svc.get("active") or "") == "active"
         label = svc_labels.get(key, key[:4])
-        cx = sx0 + 12 + i * slot
-        cy = y + 30
-        r = 6
+        cx = sx0 + 10 + i * slot
+        cy = y + 28
+        r = 5
         col = theme.rgb("status_ok") if active else theme.rgb("status_error")
         draw.ellipse([cx, cy - r, cx + 2 * r, cy + r], fill=col)
-        _text(draw, (cx + 2 * r + 4, cy - 7), label, theme.font_sm, text if active else muted)
+        _text(draw, (cx + 2 * r + 3, cy - 6), label, theme.font_xs, text if active else muted)
     y += mid_h + gap
 
-    # --- Datenbank + Zeitserver (unterer Platz) ---
+    # --- Datenbank + Zeitserver (Restfläche, ohne Überlappung) ---
     db = db if isinstance(db, dict) else {}
     ntp = ntp if isinstance(ntp, dict) else {}
-    bot_h = max(40, min(56, h - y - pad))
+    bot_h = max(38, h - y - pad)
 
     db_ok = bool(db.get("ok", True)) if db else True
     db_size = _fmt_db_size(db.get("size_kb")) if db else "—"
+    rec_n = 0
     try:
         rec_n = int(db.get("recordings") or 0)
-        db_detail = _t(locale, "conn.db_recs", n=rec_n)
     except (TypeError, ValueError):
-        db_detail = str(db.get("detail") or "")[:28] or "—"
+        rec_n = 0
+    db_line = f"{db_size} · {rec_n}" if rec_n or db else db_size
     if db and not db_ok:
-        db_detail = fit_text(
-            draw,
-            str(db.get("detail") or _t(locale, "common.error"))[:40],
-            theme.font_xs, (w - pad * 2 - gap) // 2 - 20,
-        )
+        db_line = str(db.get("detail") or _t(locale, "common.error"))[:28]
 
     ntp_on = bool(ntp.get("ntp_enabled")) if ntp else False
     ntp_sync = bool(ntp.get("ntp_synchronized")) if ntp else False
     if not ntp:
-        # Fallback aus system_info
         host_ntp = host.get("ntp_sync")
         if host_ntp is True:
             ntp_on, ntp_sync = True, True
@@ -636,9 +633,9 @@ def draw_system_dashboard(
         servers = str(ntp.get("ntp_servers") or "").strip()
         ntp_detail = (servers.split()[0] if servers else _t(locale, "lcd.ntp_waiting"))
 
-    for i, (label, value, detail, ok) in enumerate(
+    for i, (label, primary, secondary, ok) in enumerate(
         (
-            (_t(locale, "lcd.db"), db_size, db_detail, db_ok),
+            (_t(locale, "lcd.db"), db_line, "", db_ok),
             (_t(locale, "lcd.ntp"), ntp_value, ntp_detail, ntp_ok),
         )
     ):
@@ -648,20 +645,28 @@ def draw_system_dashboard(
         draw.rounded_rectangle(
             [x0, y, x1, y + bot_h], radius=10, fill=card, outline=line, width=1,
         )
-        # Status-Punkt
         col = theme.rgb("status_ok") if ok else theme.rgb("status_error")
-        draw.ellipse([x0 + 10, y + 8, x0 + 18, y + 16], fill=col)
-        _text(draw, (x0 + 24, y + 5), label, theme.font_xs, muted)
-        _text(
-            draw, (x0 + 10, y + 20),
-            fit_text(draw, value, theme.font_md, tw - 20),
-            theme.font_md, text if ok else theme.rgb("status_error"),
-        )
-        _text(
-            draw, (x0 + 10, y + bot_h - 18),
-            fit_text(draw, detail, theme.font_xs, tw - 20),
-            theme.font_xs, muted,
-        )
+        draw.ellipse([x0 + 8, y + 7, x0 + 16, y + 15], fill=col)
+        _text(draw, (x0 + 20, y + 4), label, theme.font_xs, muted)
+        # Hauptzeile; NTP-Detail nur als 2. Zeile wenn genug Höhe, sonst kombiniert
+        if secondary and bot_h >= 50:
+            _text(
+                draw, (x0 + 8, y + 18),
+                fit_text(draw, primary, theme.font_md, tw - 16),
+                theme.font_md, text if ok else theme.rgb("status_error"),
+            )
+            _text(
+                draw, (x0 + 8, y + bot_h - 15),
+                fit_text(draw, secondary, theme.font_xs, tw - 16),
+                theme.font_xs, muted,
+            )
+        else:
+            main = primary if not secondary else f"{primary} · {secondary}"
+            _text(
+                draw, (x0 + 8, y + 18),
+                fit_text(draw, main, theme.font_sm, tw - 16),
+                theme.font_sm, text if ok else theme.rgb("status_error"),
+            )
 
 
 REC_ROW_H = 34

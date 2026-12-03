@@ -355,11 +355,11 @@ def _encode(job: _FinishJob) -> Optional[RecordingMeta]:
     mp3_path = rec_dir / f"{base}.mp3"
     json_path = rec_dir / f"{base}.json"
 
-    # nice + -q 7: Empfang hat Vorrang; Sprache bei 32 kbps braucht kein q≤2
+    # nice 5: über Whisper (15), unter Demod (0/-5); q7 reicht bei 32 kbps
     cmd = [
         "nice",
         "-n",
-        "15",
+        "5",
         "lame",
         "--quiet",
         "-q",

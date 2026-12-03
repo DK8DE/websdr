@@ -35,7 +35,13 @@ from typing import Any, Iterable, Iterator, Optional
 from runtime_home import HOME
 
 TARGETS = ("usb", "nas", "ftp")
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
+_FTS_TOKENIZE = "unicode61 remove_diacritics 1"
+_FTS_CREATE = (
+    "CREATE VIRTUAL TABLE IF NOT EXISTS transcripts_fts USING fts5("
+    "stem UNINDEXED, start_s UNINDEXED, end_s UNINDEXED, text, "
+    f"tokenize='{_FTS_TOKENIZE}')"
+)
 
 DB_DIR = Path(os.environ.get("WEBSDR_DB_DIR") or (HOME / "db"))
 DB_PATH = DB_DIR / "websdr.db"
@@ -181,19 +187,19 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
         if key in _schema_ready:
             return
         conn.executescript(_SCHEMA)
-        # FTS5 für spätere Suche (Segmente); Fehler nicht fatal (sehr alte SQLite)
+        # FTS5 für Suche (Segmente); Fehler nicht fatal (sehr alte SQLite)
         try:
-            conn.execute(
-                "CREATE VIRTUAL TABLE IF NOT EXISTS transcripts_fts USING fts5("
-                "stem UNINDEXED, start_s UNINDEXED, end_s UNINDEXED, text, "
-                "tokenize='unicode61')"
-            )
+            conn.execute(_FTS_CREATE)
         except sqlite3.Error:
             pass
         row = conn.execute("SELECT v FROM kv WHERE k='schema_version'").fetchone()
         cur = int(json.loads(row[0])) if row else 0
         if cur < SCHEMA_VERSION:
-            # Künftige Schema-Migrationen hier in Reihenfolge anhängen.
+            if cur < 3:
+                try:
+                    rebuild_transcripts_fts(conn)
+                except sqlite3.Error:
+                    pass
             conn.execute(
                 "INSERT OR REPLACE INTO kv(k,v) VALUES('schema_version',?)",
                 (json.dumps(SCHEMA_VERSION),),
@@ -579,6 +585,63 @@ def claim_next_transcript() -> Optional[str]:
         return stem
 
 
+def rebuild_transcripts_fts(conn: Optional[sqlite3.Connection] = None) -> int:
+    """
+    transcripts_fts neu anlegen (remove_diacritics) und aus done-Transkripten füllen.
+    Enthält Rohsegmente + Rufzeichen-/Relais-Appendix.
+    """
+    from callsign_search import search_appendix
+
+    c = conn or get_conn()
+    try:
+        c.execute("DROP TABLE IF EXISTS transcripts_fts")
+    except sqlite3.Error:
+        pass
+    c.execute(
+        "CREATE VIRTUAL TABLE transcripts_fts USING fts5("
+        "stem UNINDEXED, start_s UNINDEXED, end_s UNINDEXED, text, "
+        f"tokenize='{_FTS_TOKENIZE}')"
+    )
+    rows = c.execute(
+        """
+        SELECT t.stem, t.text, r.relay, r.relay_name
+        FROM transcripts t
+        LEFT JOIN recordings r ON r.stem = t.stem
+        WHERE t.status = 'done' AND IFNULL(t.text, '') != ''
+        """
+    ).fetchall()
+    n = 0
+    for r in rows:
+        stem = str(r["stem"])
+        segs = c.execute(
+            "SELECT start_s, end_s, text FROM transcript_segments WHERE stem=? ORDER BY seg_idx",
+            (stem,),
+        ).fetchall()
+        fts_rows: list[tuple] = []
+        if segs:
+            for seg in segs:
+                t = str(seg["text"] or "").strip()
+                if t:
+                    fts_rows.append((stem, float(seg["start_s"] or 0), float(seg["end_s"] or 0), t))
+        full = str(r["text"] or "").strip()
+        if not segs and full:
+            fts_rows.append((stem, 0.0, 0.0, full))
+        app = search_appendix(
+            full,
+            relay_id=str(r["relay"] or ""),
+            relay_name=str(r["relay_name"] or ""),
+        )
+        if app:
+            fts_rows.append((stem, 0.0, 0.0, app))
+        if fts_rows:
+            c.executemany(
+                "INSERT INTO transcripts_fts(stem,start_s,end_s,text) VALUES(?,?,?,?)",
+                fts_rows,
+            )
+            n += 1
+    return n
+
+
 def save_transcript_result(
     stem: str,
     *,
@@ -588,7 +651,12 @@ def save_transcript_result(
     model: str = "",
 ) -> None:
     """Ergebnis speichern + Segmente + FTS aktualisieren."""
+    from callsign_search import search_appendix
+
     now = utc_now()
+    rec = get_recording(stem)
+    relay_id = str(rec["relay"] or "") if rec else ""
+    relay_name = str(rec["relay_name"] or "") if rec else ""
     with tx() as c:
         c.execute(
             """INSERT INTO transcripts(stem,status,text,lang,model,error,created_utc,updated_utc)
@@ -619,6 +687,12 @@ def save_transcript_result(
                 end_s = start_s
             rows.append((stem, i, start_s, end_s, t))
             fts_rows.append((stem, start_s, end_s, t))
+        full = (text or "").strip()
+        app = search_appendix(full, relay_id=relay_id, relay_name=relay_name)
+        if app:
+            fts_rows.append((stem, 0.0, 0.0, app))
+        elif full and not rows:
+            fts_rows.append((stem, 0.0, 0.0, full))
         if rows:
             c.executemany(
                 "INSERT INTO transcript_segments(stem,seg_idx,start_s,end_s,text) VALUES(?,?,?,?,?)",

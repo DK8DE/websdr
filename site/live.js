@@ -21,6 +21,7 @@
   // Trägeranzeige + Wasserfall: Versatz aus Webplayer-Config (live_av_delay_s, Default 4)
   const STATUS_HIST_MS = 32000;
   const SPEC_DELAY_HIST_MS = 32000;
+  const SPEC_HIST_MAX = 48;       // ~14 s bei 300 ms Poll – Ringpuffer hart begrenzen
   const MAX_AHEAD_S = 2.8;
 
   const brand = () => window.WEBSDR_BRANDING || {};
@@ -229,6 +230,8 @@
     statusUpdated: 0,
     statusTried: false,
     statusHist: [],         // {t, relays} – Open/VU verzögert ans Audio
+    _renderDirty: true,
+    _lastRenderKey: "",
     volume: 0.9,
     mode: "wf", // immer Wasserfall – kein Balken-/„Spektrum“-Umschalter
     beat: 0,
@@ -658,6 +661,10 @@
       this.render();
     },
 
+    markRenderDirty() {
+      this._renderDirty = true;
+    },
+
     render() {
       const p = this.panel;
       if (!p) return;
@@ -665,6 +672,18 @@
       const online = !!st && (Date.now() - this.statusUpdated) < STALE_MS;
       const relays = this.displayRelays();
       const ids = Object.keys(relays);
+      // Nur bei Änderung / Dirty neuzeichnen (kein Blind-250-ms-DOM)
+      let key = `${online ? 1 : 0}|${ids.length}|${this.chans.size}`;
+      try {
+        for (const id of ids) {
+          const r = relays[id] || {};
+          const ch = this.chans.get(id);
+          key += `|${id}:${r.open ? 1 : 0}:${r.rec ? 1 : 0}:${Math.round((r.level || 0) * 10)}:${ch ? ch.state : "-"}`;
+        }
+      } catch (_) { /* ignore */ }
+      if (!this._renderDirty && key === this._lastRenderKey) return;
+      this._renderDirty = false;
+      this._lastRenderKey = key;
       p.hidden = !(st || this.statusTried);
       p.classList.toggle("offline", !online);
       p.classList.toggle("has-listen", this.chans.size > 0);
@@ -786,6 +805,7 @@
         this.statusHist.push({ t: Date.now(), relays: j.relays });
         const cut = Date.now() - STATUS_HIST_MS;
         while (this.statusHist.length && this.statusHist[0].t < cut) this.statusHist.shift();
+        this.markRenderDirty();
       }
       this.render();
     },
@@ -795,8 +815,18 @@
       const j = await getJson("live/spec.json");
       if (j && Array.isArray(j.rx)) {
         const now = Date.now();
-        let mark = "";
-        try { mark = JSON.stringify(j.rx); } catch (_) { mark = String(j.updated || now); }
+        // Billige Dedup statt JSON.stringify der gesamten Bins
+        let mark = String(j.updated || "");
+        try {
+          mark += "|" + j.rx.length;
+          for (const g of j.rx) {
+            mark += `:${g.id || ""}:${(g.ch && g.ch.length) || 0}`;
+            if (g.ch && g.ch[0] && g.ch[0].bins) {
+              const b = g.ch[0].bins;
+              mark += `:${b.length}:${b[0]|0}:${b[b.length >> 1]|0}:${b[b.length - 1]|0}`;
+            }
+          }
+        } catch (_) { mark = String(j.updated || now); }
         if (mark && mark === this._specMark) {
           this.specSeen = now;
           return;
@@ -808,7 +838,9 @@
         this.specHist.push({ t: now, data: j });
         const cut = now - Math.max(SPEC_HIST_MS, SPEC_DELAY_HIST_MS);
         while (this.specHist.length && this.specHist[0].t < cut) this.specHist.shift();
+        while (this.specHist.length > SPEC_HIST_MAX) this.specHist.shift();
         this.syncSpecPanels();
+        this.markRenderDirty();
       }
     },
 
@@ -828,9 +860,15 @@
       specTick();
       if (this.spectrumAllowed()) this.burstSpec();
       setInterval(() => this.heartbeat(), LISTEN_MS);
-      // Verzögerte Träger-/Wasserfall-Anzeige weiterschieben (auch ohne Mithören)
-      setInterval(() => this.render(), 250);
+      // Verzögerte Träger-/VU-Anzeige – nur bei Dirty/Änderung (nicht blind DOM)
+      setInterval(() => {
+        if (document.hidden) return;
+        this.render();
+      }, 400);
       document.addEventListener("websdr:lang", () => this.applyI18n());
+      document.addEventListener("visibilitychange", () => {
+        if (!document.hidden) this.markRenderDirty();
+      });
     },
   };
 

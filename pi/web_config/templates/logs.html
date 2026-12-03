@@ -102,8 +102,119 @@
   <pre class="log-view">{% for line in lines %}{{ line }}
 {% else %}{{ _('logs.empty') }}{% endfor %}</pre>
 </div>
+
+<div class="card" id="logs-top-card">
+  <div style="display:flex;flex-wrap:wrap;align-items:baseline;justify-content:space-between;gap:.75rem">
+    <h2 style="margin:0">{{ _('logs.top_h') }}</h2>
+    <div style="display:flex;align-items:center;gap:.75rem">
+      <span class="muted" id="logs-top-updated" data-updated="{{ top_procs.updated or '' }}">
+        {% if top_procs.updated %}{{ _('logs.top_updated') }}: {{ top_procs.updated }}{% endif %}
+      </span>
+      <button type="button" class="btn secondary small" id="logs-top-refresh">{{ _('logs.top_refresh') }}</button>
+    </div>
+  </div>
+  <p class="muted">{{ _('logs.top_help') }}</p>
+  <p class="flash" id="logs-top-err" {% if top_procs.ok or not top_procs.error %}hidden{% endif %}>{{ top_procs.error or '' }}</p>
+  <div style="overflow-x:auto">
+    <table id="logs-top-table">
+      <thead>
+        <tr>
+          <th>{{ _('logs.top_cpu') }}</th>
+          <th>{{ _('logs.top_mem') }}</th>
+          <th>{{ _('logs.top_rss') }}</th>
+          <th>{{ _('logs.top_pid') }}</th>
+          <th>{{ _('logs.top_user') }}</th>
+          <th>{{ _('logs.top_cmd') }}</th>
+        </tr>
+      </thead>
+      <tbody id="logs-top-body">
+        {% for r in top_procs.rows or [] %}
+        <tr>
+          <td>{{ '%.1f'|format(r.cpu) }}%</td>
+          <td>{{ '%.1f'|format(r.mem) }}%</td>
+          <td>{{ '%.1f'|format(r.rss_mb) }}</td>
+          <td>{{ r.pid }}</td>
+          <td>{{ r.user }}</td>
+          <td title="{{ r.cmd }}">{{ r.cmd }}</td>
+        </tr>
+        {% else %}
+        <tr><td colspan="6" class="muted">{{ _('logs.top_empty') }}</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
 {% endblock %}
 
 {% block scripts %}
 <script src="{{ url_for('static', filename='datetime-picker.js') }}"></script>
+<script>
+(function () {
+  const btn = document.getElementById('logs-top-refresh');
+  const body = document.getElementById('logs-top-body');
+  const errEl = document.getElementById('logs-top-err');
+  const updEl = document.getElementById('logs-top-updated');
+  if (!btn || !body) return;
+  const labels = {
+    updated: {{ _('logs.top_updated')|tojson }},
+    empty: {{ _('logs.top_empty')|tojson }},
+    fail: {{ _('logs.top_fail')|tojson }},
+  };
+  function esc(s) {
+    return String(s == null ? '' : s)
+      .replace(/&/g, '&amp;').replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  }
+  function render(data) {
+    if (updEl) {
+      updEl.textContent = data.updated
+        ? (labels.updated + ': ' + data.updated)
+        : '';
+    }
+    if (errEl) {
+      if (data.ok === false && data.error) {
+        errEl.hidden = false;
+        errEl.textContent = data.error;
+      } else {
+        errEl.hidden = true;
+        errEl.textContent = '';
+      }
+    }
+    const rows = data.rows || [];
+    if (!rows.length) {
+      body.innerHTML = '<tr><td colspan="6" class="muted">' + esc(labels.empty) + '</td></tr>';
+      return;
+    }
+    body.innerHTML = rows.map(function (r) {
+      return '<tr>'
+        + '<td>' + esc(Number(r.cpu).toFixed(1)) + '%</td>'
+        + '<td>' + esc(Number(r.mem).toFixed(1)) + '%</td>'
+        + '<td>' + esc(Number(r.rss_mb).toFixed(1)) + '</td>'
+        + '<td>' + esc(r.pid) + '</td>'
+        + '<td>' + esc(r.user) + '</td>'
+        + '<td title="' + esc(r.cmd) + '">' + esc(r.cmd) + '</td>'
+        + '</tr>';
+    }).join('');
+  }
+  btn.addEventListener('click', function () {
+    btn.disabled = true;
+    fetch({{ url_for('logs_top')|tojson }} + '?n=20', {
+      credentials: 'same-origin',
+      headers: { 'Accept': 'application/json' },
+    })
+      .then(function (r) {
+        if (!r.ok) throw new Error('HTTP ' + r.status);
+        return r.json();
+      })
+      .then(render)
+      .catch(function (e) {
+        if (errEl) {
+          errEl.hidden = false;
+          errEl.textContent = labels.fail + ': ' + (e && e.message ? e.message : e);
+        }
+      })
+      .finally(function () { btn.disabled = false; });
+  });
+})();
+</script>
 {% endblock %}

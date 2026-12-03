@@ -376,6 +376,8 @@ class RelayPlayer {
     this.dirty = true;
     this.shownDay = "";
     this.calMonth = null;         // { y, m } des angezeigten Kalendermonats
+    this._lastPlayDirty = 0;      // Wiedergabe: Zeichnen drosseln (~12 fps)
+    this._refreshBusy = false;
 
     this.audio = new Audio();
     this.audio.preload = "none";  // MP3 erst beim Abspielen laden
@@ -571,29 +573,76 @@ class RelayPlayer {
     setInterval(() => this.refreshLive(), REFRESH_MS);
   }
 
+  /** Alte Stunden-/Waveform-/Transkript-Caches begrenzen (Langzeit-Speicher). */
+  pruneCaches() {
+    const keep = new Set();
+    const from = hourOf(this.t - this.span) - HOUR;
+    const to = hourOf(this.t + this.span) + HOUR;
+    const nowH = hourOf(Date.now());
+    for (let hs = from; hs <= to; hs += HOUR) keep.add(hs);
+    keep.add(nowH - HOUR);
+    keep.add(nowH);
+    keep.add(nowH + HOUR);
+    for (const hs of [...this.hourCache.keys()]) {
+      if (!keep.has(hs)) this.hourCache.delete(hs);
+    }
+    const visible = new Set();
+    try {
+      for (const r of this.visibleRecs() || []) {
+        if (r && r.id) visible.add(r.id);
+      }
+    } catch (_) { /* ignore */ }
+    if (this.current && this.current.id) visible.add(this.current.id);
+    for (const id of [...this.wfCache.keys()]) {
+      if (!visible.has(id)) this.wfCache.delete(id);
+    }
+    if (this._trCache) {
+      for (const id of [...this._trCache.keys()]) {
+        if (!visible.has(id) && (!this.current || this.current.id !== id)) {
+          this._trCache.delete(id);
+        }
+      }
+      while (this._trCache.size > 40) {
+        const first = this._trCache.keys().next().value;
+        this._trCache.delete(first);
+      }
+    }
+    while (this.wfCache.size > 80) {
+      const first = this.wfCache.keys().next().value;
+      this.wfCache.delete(first);
+    }
+  }
+
   // ---------------------------------------------------------------- Daten
 
   /** Index + Stunden um „jetzt“ aktiv nachladen (unabhängig vom Zeichen-dirty). */
   async refreshLive() {
-    await this.loadIndex();
-    const now = Date.now();
-    const want = new Set([hourOf(now) - HOUR, hourOf(now)]);
-    // Sichtbare Stunden ebenfalls auffrischen, falls der Nutzer dort steht
-    const from = hourOf(this.t - this.span / 2) - HOUR;
-    const to = hourOf(this.t + this.span / 2) + HOUR;
-    for (let hs = from; hs <= to; hs += HOUR) want.add(hs);
-    // Am Live-Ende: aktuelle Stunde immer mitprüfen (neue Aufnahme nach Stopp-Punkt)
-    if (this.playing && this.awaitingNext) {
-      want.add(hourOf(this.t));
-      want.add(hourOf(this.t) + HOUR);
-    }
-    await Promise.all([...want].map(hs => this.getHour(hs, true)));
-    this.dirty = true;
-    // Play bleibt an: sobald eine neuere Aufnahme da ist, sofort starten
-    if (this.playing && this.awaitingNext) {
-      if (!this.group || this.group.active === this) {
-        await this.continueAt(this.t);
+    if (this._refreshBusy) return;
+    this._refreshBusy = true;
+    try {
+      await this.loadIndex();
+      const now = Date.now();
+      const want = new Set([hourOf(now) - HOUR, hourOf(now)]);
+      // Sichtbare Stunden ebenfalls auffrischen, falls der Nutzer dort steht
+      const from = hourOf(this.t - this.span / 2) - HOUR;
+      const to = hourOf(this.t + this.span / 2) + HOUR;
+      for (let hs = from; hs <= to; hs += HOUR) want.add(hs);
+      // Am Live-Ende: aktuelle Stunde immer mitprüfen (neue Aufnahme nach Stopp-Punkt)
+      if (this.playing && this.awaitingNext) {
+        want.add(hourOf(this.t));
+        want.add(hourOf(this.t) + HOUR);
       }
+      await Promise.all([...want].map(hs => this.getHour(hs, true)));
+      this.pruneCaches();
+      this.dirty = true;
+      // Play bleibt an: sobald eine neuere Aufnahme da ist, sofort starten
+      if (this.playing && this.awaitingNext) {
+        if (!this.group || this.group.active === this) {
+          await this.continueAt(this.t);
+        }
+      }
+    } finally {
+      this._refreshBusy = false;
     }
   }
 
@@ -1578,7 +1627,16 @@ class RelayPlayer {
       this.tickClock();
     } else if (this.playing && this.current && !a.paused && !a.seeking && a.readyState >= 2) {
       this.t = this.current.start + a.currentTime * 1000;
-      this.dirty = true;
+      // Nicht jedes RAF (~60 fps) neu zeichnen – Zeitleiste reicht ~12 fps
+      const nowP = performance.now();
+      if (!this._lastPlayDirty || nowP - this._lastPlayDirty >= 80) {
+        this._lastPlayDirty = nowP;
+        this.dirty = true;
+      } else {
+        // Uhrzeit trotzdem glatt aktualisieren
+        this.el.time.textContent = fmtClock(this.t);
+        return;
+      }
     }
     if (!this.dirty) return;
     this.dirty = false;
@@ -1881,12 +1939,21 @@ async function main() {
   }, REFRESH_MS);
 
   const loop = () => {
+    if (document.hidden) {
+      setTimeout(() => requestAnimationFrame(loop), 500);
+      return;
+    }
     // Player mit Ton zuerst, damit stumme Partner im selben Bild dieselbe Zeit zeigen
     for (const p of players) if (!p.group || p.group.active === p) p.frame();
     for (const p of players) if (p.group && p.group.active !== p) p.frame();
     requestAnimationFrame(loop);
   };
   requestAnimationFrame(loop);
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) {
+      for (const p of players) p.dirty = true;
+    }
+  });
 }
 
 function onLangChange() {
