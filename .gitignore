@@ -32,6 +32,8 @@ Thumbs.db
 .vscode/
 *.tmp
 _tmp_*.py
+_debug_*.py
+_shot*.py
 _migrate_websdr.py
 
 # Build / Release lokal
