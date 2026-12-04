@@ -15,7 +15,8 @@ Group=__WEBSDR_USER__
 WorkingDirectory=/home/__WEBSDR_USER__/websdr
 Environment=PYTHONUNBUFFERED=1
 ExecStart=/home/__WEBSDR_USER__/websdr/venv/bin/python -u /home/__WEBSDR_USER__/websdr/bin/multi_rx.py --config /home/__WEBSDR_USER__/websdr/config.json
-Restart=on-failure
+# Watchdog/IQ-Stall → automatisch neu (auch bei Exit 1)
+Restart=always
 RestartSec=10
 # USB-SDR braucht Zeit nach Boot
 ExecStartPre=/bin/sleep 3
@@ -24,6 +25,9 @@ TimeoutStartSec=120
 TimeoutStopSec=60
 KillMode=mixed
 KillSignal=SIGTERM
+# Empfang + Live-Stream vor Spracherkennung
+Nice=-5
+CPUWeight=500
 
 StandardOutput=journal
 StandardError=journal

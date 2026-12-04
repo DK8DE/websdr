@@ -116,22 +116,29 @@
   <h2>{{ _('dash.pi') }}</h2>
   <div class="status-grid" id="dash-sys">
     <div class="status-item status-item-wide">
-      <div class="k">{{ _('dash.load') }} · {{ status.system.cpu_count or '?' }} {{ _('dash.cpu_suffix') }}</div>
-      <div class="meter-stack" data-k="load-meters">
-        {% set labels = [_('dash.load_1min'), _('dash.load_5min'), _('dash.load_15min')] %}
-        {% for i in range(3) %}
-        {% set lv = status.system.load[i] %}
-        {% set pct = (status.system.load_pct[i] if status.system.load_pct else none) %}
-        <div class="meter-row">
-          <span class="meter-label">{{ labels[i] }}</span>
-          <div class="meter" title="{{ lv }}">
-            <div class="meter-fill {% if pct is not none and pct >= 90 %}hot{% elif pct is not none and pct >= 70 %}warm{% endif %}"
-                 style="width: {{ pct if pct is not none else 0 }}%"
-                 data-load-fill="{{ i }}"></div>
-          </div>
-          <span class="meter-val" data-load-val="{{ i }}">{{ lv if lv is not none else '—' }}</span>
+      <div class="k">{{ _('dash.cpu_cores') }} · {{ status.system.cpu_count or '?' }} {{ _('dash.cpu_suffix') }}</div>
+      <div class="cpu-chart-wrap">
+        <canvas id="cpu-cores-chart" width="640" height="140" aria-label="{{ _('dash.cpu_chart') }}"></canvas>
+        <div class="cpu-core-legend" data-k="cpu-legend">
+          {% set cores = status.system.cpu_cores or [] %}
+          {% for i in range(status.system.cpu_count or 0) %}
+          <span class="cpu-leg" data-core="{{ i }}">
+            <i class="cpu-swatch" data-i="{{ i }}"></i>
+            {{ _('dash.cpu_core') }} {{ i }}
+            <b data-core-val="{{ i }}">{% if i < (cores|length) and cores[i] is not none %}{{ cores[i]|round(0)|int }}%{% else %}—{% endif %}</b>
+          </span>
+          {% endfor %}
         </div>
-        {% endfor %}
+        <div class="cpu-loadavg" data-k="load-meters">
+          {% set labels = [_('dash.load_1min'), _('dash.load_5min'), _('dash.load_15min')] %}
+          {% for i in range(3) %}
+          {% set pct = (status.system.load_pct[i] if status.system.load_pct else none) %}
+          <span class="cpu-load-pill" title="{{ status.system.load[i] if status.system.load else '' }}">
+            <span class="meter-label">{{ labels[i] }}</span>
+            <span class="meter-val" data-load-val="{{ i }}">{% if pct is not none %}{{ '%.0f'|format(pct) }}%{% else %}—{% endif %}</span>
+          </span>
+          {% endfor %}
+        </div>
       </div>
     </div>
     <div class="pi-tiles">
@@ -239,7 +246,7 @@
         {% else %}<span class="badge off">{{ tr.service_state or '—' }}</span>{% endif %}
       </div>
     </div>
-    <div class="status-item"><div class="k">{{ _('dash.transcript_model') }}</div><div class="v" data-k="tr_model">{{ tr.model or '—' }}{% if tr.language %} · {{ tr.language }}{% endif %}{% if tr.threads %} · {{ tr.threads }}×{% endif %}</div></div>
+    <div class="status-item"><div class="k">{{ _('dash.transcript_model') }}</div><div class="v" data-k="tr_model">{{ tr.model or '—' }}{% if tr.language %} · {{ tr.language }}{% endif %}{% if tr.dynamic %} · {{ tr.slots or tr.threads }}–{{ tr.threads_max }}×{% elif tr.threads %} · {{ tr.threads }}×{% endif %}</div></div>
     <div class="status-item"><div class="k">{{ _('dash.transcript_running') }}</div><div class="v" style="font-size:.9rem;white-space:pre-line" data-k="tr_running">{% if tr.running_stems %}{{ tr.running_stems|join('\n') }}{% elif tr.running_stem %}{{ tr.running_stem }}{% else %}—{% endif %}</div></div>
   </div>
   <table style="margin-top:.75rem">
@@ -253,7 +260,7 @@
     <tbody>
       <tr id="dash-tr-counts" class="{% if trc.pending or trc.running %}q-backlog{% endif %}">
         <td class="tr-pending">{% if trc.pending %}<strong>{{ trc.pending }}</strong>{% else %}0{% endif %}</td>
-        <td class="tr-running">{% if tr.threads %}{{ trc.running or 0 }} / {{ tr.threads }}{% else %}{{ trc.running or 0 }}{% endif %}</td>
+        <td class="tr-running">{% if tr.slots %}{{ trc.running or 0 }} / {{ tr.slots }}{% if tr.sorter %} <span class="muted">(+VAD)</span>{% endif %}{% elif tr.threads %}{{ trc.running or 0 }} / {{ tr.threads }}{% else %}{{ trc.running or 0 }}{% endif %}</td>
         <td class="tr-done">{{ trc.done or 0 }}</td>
         <td class="tr-error">{{ trc.error or 0 }}</td>
         <td class="tr-skipped">{{ trc.skipped or 0 }}</td>
@@ -383,6 +390,70 @@
     if (state === 'disabled') return '<span class="badge off">' + t('common.off') + '</span>';
     return '<span class="badge off">' + t('common.error') + '</span>';
   }
+  const CPU_COLORS = ['--cpu-c0','--cpu-c1','--cpu-c2','--cpu-c3','--cpu-c4','--cpu-c5','--cpu-c6','--cpu-c7'];
+  function cpuColor(i) {
+    const cs = getComputedStyle(document.documentElement);
+    return cs.getPropertyValue(CPU_COLORS[i % CPU_COLORS.length]).trim() || '#00963f';
+  }
+  function drawCpuCoresChart(hist, nCores) {
+    const canvas = document.getElementById('cpu-cores-chart');
+    if (!canvas || !canvas.getContext) return;
+    const series = (hist && hist.cores) || [];
+    const n = Math.max(1, nCores || (series[0] && series[0].length) || 1);
+    const dpr = window.devicePixelRatio || 1;
+    const cssW = canvas.clientWidth || 640;
+    const cssH = canvas.clientHeight || 140;
+    if (canvas.width !== Math.round(cssW * dpr) || canvas.height !== Math.round(cssH * dpr)) {
+      canvas.width = Math.round(cssW * dpr);
+      canvas.height = Math.round(cssH * dpr);
+    }
+    const ctx = canvas.getContext('2d');
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    const w = cssW, h = cssH;
+    const padL = 28, padR = 6, padT = 8, padB = 6;
+    const plotW = Math.max(1, w - padL - padR);
+    const plotH = Math.max(1, h - padT - padB);
+    const muted = getComputedStyle(document.documentElement).getPropertyValue('--muted').trim() || '#8a99a8';
+    const line = getComputedStyle(document.documentElement).getPropertyValue('--line').trim() || '#273544';
+    ctx.clearRect(0, 0, w, h);
+    // Grid 0/50/100
+    ctx.strokeStyle = line;
+    ctx.lineWidth = 1;
+    ctx.fillStyle = muted;
+    ctx.font = '10px system-ui,sans-serif';
+    ctx.textAlign = 'right';
+    ctx.textBaseline = 'middle';
+    [0, 50, 100].forEach((p) => {
+      const y = padT + plotH * (1 - p / 100);
+      ctx.beginPath();
+      ctx.moveTo(padL, y);
+      ctx.lineTo(padL + plotW, y);
+      ctx.stroke();
+      ctx.fillText(p + '', padL - 4, y);
+    });
+    if (series.length < 2) {
+      ctx.fillStyle = muted;
+      ctx.textAlign = 'center';
+      ctx.fillText('…', padL + plotW / 2, padT + plotH / 2);
+      return;
+    }
+    const maxPts = series.length;
+    for (let c = 0; c < n; c++) {
+      ctx.beginPath();
+      ctx.strokeStyle = cpuColor(c);
+      ctx.lineWidth = 1.6;
+      ctx.lineJoin = 'round';
+      for (let i = 0; i < maxPts; i++) {
+        const row = series[i] || [];
+        const v = Math.max(0, Math.min(100, Number(row[c]) || 0));
+        const x = padL + (maxPts <= 1 ? 0 : (i / (maxPts - 1)) * plotW);
+        const y = padT + plotH * (1 - v / 100);
+        if (i === 0) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      }
+      ctx.stroke();
+    }
+  }
   function applyDash(d) {
     if (!d) return;
     setText('[data-k="service"]', d.service);
@@ -432,19 +503,17 @@
     }
     const sys = d.system || {};
     setText('[data-k="temp_c"]', sys.temp_c != null ? sys.temp_c : '—');
-    const loads = sys.load || [];
     const loadPct = sys.load_pct || [];
     for (let i = 0; i < 3; i++) {
-      const fill = document.querySelector('[data-load-fill="'+i+'"]');
       const val = document.querySelector('[data-load-val="'+i+'"]');
-      const pct = loadPct[i] != null ? loadPct[i] : 0;
-      if (fill) {
-        fill.style.width = pct + '%';
-        fill.classList.toggle('hot', pct >= 90);
-        fill.classList.toggle('warm', pct >= 70 && pct < 90);
-      }
-      if (val) val.textContent = loads[i] != null ? loads[i] : '—';
+      if (val) val.textContent = loadPct[i] != null ? (Math.round(loadPct[i]) + '%') : '—';
     }
+    const coresNow = sys.cpu_cores || [];
+    for (let i = 0; i < coresNow.length; i++) {
+      const el = document.querySelector('[data-core-val="'+i+'"]');
+      if (el) el.textContent = (coresNow[i] != null ? Math.round(coresNow[i]) : '—') + '%';
+    }
+    drawCpuCoresChart(sys.cpu_history || {}, sys.cpu_count || coresNow.length || 0);
     setText('[data-k="mem_avail_mb"]', sys.mem_avail_mb != null ? sys.mem_avail_mb : '—');
     setText('[data-k="mem_total_mb"]', sys.mem_total_mb != null ? sys.mem_total_mb : '—');
     const memPct = sys.mem_used_pct != null ? sys.mem_used_pct : 0;
@@ -512,7 +581,13 @@
     }
     const modelBits = [tr.model || '—'];
     if (tr.language) modelBits.push(tr.language);
-    if (tr.threads) modelBits.push(String(tr.threads) + '×');
+    if (tr.dynamic) {
+      let dyn = String(tr.slots_target || tr.threads || 1) + '–' + String(tr.threads_max || tr.threads || 1) + '×';
+      if (tr.sorter) dyn += '+VAD';
+      modelBits.push(dyn);
+    } else if (tr.threads) {
+      modelBits.push(String(tr.threads) + '×' + (tr.sorter ? '+VAD' : ''));
+    }
     setText('[data-k="tr_model"]', modelBits.join(' · '));
     const runList = Array.isArray(tr.running_stems) ? tr.running_stems.filter(Boolean) : [];
     setText('[data-k="tr_running"]', runList.length ? runList.join('\n') : (tr.running_stem || '—'));
@@ -521,9 +596,11 @@
     if (trRow) {
       const pend = trc.pending || 0;
       const runN = trc.running || 0;
-      const cap = tr.threads || 0;
+      const cap = tr.slots || tr.threads || 0;
       trRow.querySelector('.tr-pending').innerHTML = pend ? ('<strong>'+pend+'</strong>') : '0';
-      trRow.querySelector('.tr-running').textContent = cap ? (runN + ' / ' + cap) : String(runN);
+      trRow.querySelector('.tr-running').textContent = cap
+        ? (runN + ' / ' + cap + (tr.sorter ? ' (+VAD)' : ''))
+        : String(runN);
       trRow.querySelector('.tr-done').textContent = trc.done || 0;
       trRow.querySelector('.tr-error').textContent = trc.error || 0;
       trRow.querySelector('.tr-skipped').textContent = trc.skipped || 0;

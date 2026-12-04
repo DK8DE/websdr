@@ -16,6 +16,7 @@ Diese Dateien müssen im Git und im Release-`tar.gz` liegen:
 | `pi/callsign_search.py` | Rufzeichen-Rekonstruktion/Query-Expansion für Transkript-Suche |
 | `pi/db_migrate.py` | Einmal-Migration, Layout-Umstellung (`relay/tag`), Neuaufbau aus Dateien |
 | `pi/db_backup.py` | DB-Snapshots (lokal + USB/NAS), Restore, Auto-Heilung |
+| `pi/backup_schedule.py` | Zeitplan für DB+Config-Sicherung (Uhrzeiten/Tage, Telegram) |
 | `pi/db_tools.py` | CLI: `status`, `check`, `backup`, `list`, `restore`, `rebuild`, `migrate` |
 | `pi/web_config/` | Config-UI |
 | `site/` | Player |
@@ -31,7 +32,9 @@ Diese Dateien müssen im Git und im Release-`tar.gz` liegen:
 | `pi/touchdisplay/` | ST7796 / FT6336U / GUI |
 | `pi/local_audio/` | ALSA Live-Wiedergabe |
 | `pi/live_publish.py` | Öffentlicher Live-Push (Pi → Webspace, nur ausgehend; Encoder `lame`) |
-| `pi/notify_telegram.py` | Telegram-Störungsmeldungen (Monitor, Setup-Hilfen) |
+| `pi/notify_telegram.py` | Telegram: Störungen, Auto-Neustarts, Tagesbericht (Mitternacht) |
+| `pi/sd_notify.py` | systemd READY/WATCHDOG für Dauer-Dienste |
+| `packaging/systemd/websdr-*.service` | Units mit `Type=notify` + `WatchdogSec` (Install + Update) |
 | `site/live-ingest.php`, `site/live-stream.php`, `site/live/.htaccess` | Webspace-Seite des Live-Push (Annahme, Dauerstream, Schutz) |
 | `site/live.js`, `site/spectrum.js`, `site/live.css` | Player: Live, Mix, Spektrum |
 | `docs/ideen-failover-zwilling.md`, `docs/ideen-transkript.md` | Ideen-Notizen (nicht implementiert) |

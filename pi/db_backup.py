@@ -304,8 +304,8 @@ def backup_now(raw: Optional[dict[str, Any]] = None, tag: str = "") -> dict[str,
     return info
 
 
-def maybe_backup(raw: Optional[dict[str, Any]] = None) -> Optional[dict[str, Any]]:
-    """Vom Upload-Dienst regelmäßig aufgerufen: täglich sichern, neue Datenträger nachziehen."""
+def maybe_backup_interval(raw: Optional[dict[str, Any]] = None) -> Optional[dict[str, Any]]:
+    """Fallback ohne Zeitplan: alle INTERVAL_S sichern, neue Datenträger nachziehen."""
     last = float(db.kv_get("db_backup_last_ts", 0) or 0)
     if time.time() - last >= INTERVAL_S:
         return backup_now(raw)
@@ -313,6 +313,17 @@ def maybe_backup(raw: Optional[dict[str, Any]] = None) -> Optional[dict[str, Any
     if mirrored:
         _log(f"DB-Sicherung auf {', '.join(mirrored)} nachgezogen")
     return None
+
+
+def maybe_backup(raw: Optional[dict[str, Any]] = None) -> Optional[dict[str, Any]]:
+    """Vom Upload-Dienst: Zeitplan (Uhrzeiten/Tage) oder 24h-Fallback."""
+    try:
+        from backup_schedule import maybe_run
+
+        return maybe_run(raw)
+    except Exception as exc:  # noqa: BLE001
+        _log(f"Zeitplan-Sicherung Fehler, Fallback: {exc}")
+        return maybe_backup_interval(raw)
 
 
 # ------------------------------------------------------------------ Wiederherstellen

@@ -121,7 +121,7 @@ if [[ -f "$STAGING/packaging/setup-display-hw.sh" ]]; then
   bash "$STAGING/packaging/setup-display-hw.sh" "$USER_NAME" || true
 fi
 
-# systemd-Unit Display + sudoers nachziehen
+# systemd-Units + sudoers nachziehen (Watchdog/Type=notify inkl. Web/Upload/Empfang)
 if [[ -d "$STAGING/packaging" ]]; then
   subst_unit() {
     # Wichtig: zuerst Home-Pfad ersetzen (noch mit __WEBSDR_USER__), danach User.
@@ -131,25 +131,30 @@ if [[ -d "$STAGING/packaging" ]]; then
         -e "s|__WEBSDR_USER__|${USER_NAME}|g" \
         "$1"
   }
-  if [[ -f "$STAGING/packaging/systemd/websdr-display.service" ]]; then
-    subst_unit "$STAGING/packaging/systemd/websdr-display.service" \
-      > "/etc/systemd/system/${PREFIX}-display.service"
-  fi
   if [[ -f "$STAGING/packaging/websdr-display-autodetect.sh" ]]; then
     install -m 755 "$STAGING/packaging/websdr-display-autodetect.sh" \
       "$APP_HOME/bin/websdr-display-autodetect.sh"
   fi
-  if [[ -f "$STAGING/packaging/systemd/websdr-display-autodetect.service" ]]; then
-    subst_unit "$STAGING/packaging/systemd/websdr-display-autodetect.service" \
-      | sed -e "s/WEBSDR_SERVICE_PREFIX=websdr/WEBSDR_SERVICE_PREFIX=${PREFIX}/g" \
-      > "/etc/systemd/system/${PREFIX}-display-autodetect.service"
-  fi
-  for _tr_src in websdr-transcript.service websdr-transcript-backfill.service websdr-transcript-backfill.timer; do
-    if [[ -f "$STAGING/packaging/systemd/${_tr_src}" ]]; then
-      _tr_dst="${_tr_src/websdr-/${PREFIX}-}"
-      subst_unit "$STAGING/packaging/systemd/${_tr_src}" \
+  for _u_src in \
+      websdr-multi-rx.service \
+      websdr-upload.service \
+      websdr-web.service \
+      websdr-display.service \
+      websdr-display-autodetect.service \
+      websdr-transcript.service \
+      websdr-transcript-backfill.service \
+      websdr-transcript-backfill.timer \
+      websdr-fallback-ap.service \
+      websdr-fallback-ap.timer \
+      websdr-net-rollback.service \
+      websdr-net-rollback.timer
+  do
+    if [[ -f "$STAGING/packaging/systemd/${_u_src}" ]]; then
+      _u_dst="${_u_src/websdr-/${PREFIX}-}"
+      subst_unit "$STAGING/packaging/systemd/${_u_src}" \
         | sed -e "s/websdr-transcript/${PREFIX}-transcript/g" \
-        > "/etc/systemd/system/${_tr_dst}"
+              -e "s/WEBSDR_SERVICE_PREFIX=websdr/WEBSDR_SERVICE_PREFIX=${PREFIX}/g" \
+        > "/etc/systemd/system/${_u_dst}"
     fi
   done
   if [[ -f "$STAGING/packaging/sudoers-websdr.in" ]]; then
@@ -221,6 +226,7 @@ changed = False
 defs = {
     "engine": "whisper_cpp", "model": "base", "language": "de",
     "min_duration_s": 2.5, "threads": 2, "nice": 15,
+    "dynamic": False, "threads_max": 3, "dynamic_pending": 8,
     "binary": str(p.parent / "bin" / "whisper-cli.sh"),
     "model_path": str(p.parent / "models" / "ggml-base.bin"),
     "publish": False,
@@ -232,6 +238,30 @@ for k, v in defs.items():
 if "enabled" not in tr:
     tr["enabled"] = False
     changed = True
+vad = tr.setdefault("vad", {})
+if not isinstance(vad, dict):
+    tr["vad"] = {
+        "enabled": True,
+        "prefilter": True,
+        "threshold": 0.55,
+        "min_speech_ms": 250,
+        "model_path": str(p.parent / "models" / "ggml-silero-v6.2.0.bin"),
+    }
+    changed = True
+else:
+    for k, v in (
+        ("enabled", True),
+        ("prefilter", True),
+        ("threshold", 0.55),
+        ("min_speech_ms", 250),
+        ("sweep_batch", 20),
+        ("sorter", True),
+        ("sorter_max_duration_s", 300.0),
+        ("model_path", str(p.parent / "models" / "ggml-silero-v6.2.0.bin")),
+    ):
+        if k not in vad:
+            vad[k] = v
+            changed = True
 bf = tr.setdefault("backfill", {})
 if not isinstance(bf, dict):
     tr["backfill"] = {"enabled": True, "batch_size": 30, "order": "newest"}
@@ -243,6 +273,52 @@ else:
             changed = True
 if "live" not in tr or not isinstance(tr.get("live"), dict):
     tr["live"] = {"enabled": False, "engine": "vosk", "model_path": ""}
+    changed = True
+# Telegram/Notify: neue Event-Keys + Tagesbericht ohne telegram_enabled zu erzwingen
+n = raw.setdefault("notify", {})
+if not isinstance(n, dict):
+    raw["notify"] = {}
+    n = raw["notify"]
+    changed = True
+if "telegram_enabled" not in n:
+    n["telegram_enabled"] = False
+    changed = True
+ev = n.setdefault("events", {})
+if not isinstance(ev, dict):
+    n["events"] = {}
+    ev = n["events"]
+    changed = True
+for k in ("rx", "services", "restarts", "daily", "storage", "db", "disk", "fill", "temp", "audio", "backup"):
+    if k not in ev:
+        ev[k] = True
+        changed = True
+for k, v in (
+    ("delay_min", 3),
+    ("reminder_h", 6),
+    ("recovery", True),
+    ("temp_c", 80),
+    ("pending_min", 20),
+    ("archive_warn_pct", 90),
+    ("archive_error_pct", 98),
+    ("daily_hour", 0),
+):
+    if k not in n:
+        n[k] = v
+        changed = True
+# Backup-Zeitplan Defaults
+b = raw.setdefault("backup", {})
+if not isinstance(b, dict):
+    raw["backup"] = {}
+    b = raw["backup"]
+    changed = True
+if "schedule_enabled" not in b:
+    b["schedule_enabled"] = True
+    changed = True
+if "interval_days" not in b:
+    b["interval_days"] = 1
+    changed = True
+if "times" not in b or not isinstance(b.get("times"), list) or not b.get("times"):
+    b["times"] = ["03:00"]
     changed = True
 if changed:
     p.write_text(json.dumps(raw, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
@@ -279,7 +355,13 @@ sys.exit(0 if (c.get('transcript') or {}).get('enabled') else 1)
   systemctl restart "${PREFIX}-transcript-backfill.timer" || systemctl start "${PREFIX}-transcript-backfill.timer" || true
   # Nice/CPU-Drop-in aus Config (Threads → CPUQuota)
   NICE=$(python3 -c "import json,sys;c=json.load(open(sys.argv[1]));print(int((c.get('transcript') or {}).get('nice') or 15))" "$APP_HOME/config.json" 2>/dev/null || echo 15)
-  THREADS=$(python3 -c "import json,sys;c=json.load(open(sys.argv[1]));print(int((c.get('transcript') or {}).get('threads') or 2))" "$APP_HOME/config.json" 2>/dev/null || echo 2)
+  # CPUQuota am Maximum (dynamic → threads_max), sonst threads
+  THREADS=$(python3 -c "
+import json,sys
+t=(json.load(open(sys.argv[1])).get('transcript') or {})
+base=int(t.get('threads') or 2)
+print(max(base, int(t.get('threads_max') or base)) if t.get('dynamic') else base)
+" "$APP_HOME/config.json" 2>/dev/null || echo 2)
   if [[ -x "$APP_HOME/bin/transcript_svc_apply.sh" ]]; then
     bash "$APP_HOME/bin/transcript_svc_apply.sh" "$NICE" "$THREADS" || true
   fi

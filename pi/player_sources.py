@@ -63,6 +63,7 @@ DEFAULT_PLAYER: dict[str, Any] = {
     "hide_header": False,
     "hide_footer": False,
     "marks_enabled": True,
+    "show_transcripts": True,
     "calendar_open": False,
     "start_zoom_min": 60,
     "default_theme": "system",
@@ -122,9 +123,11 @@ def get_player_cfg(raw: dict[str, Any]) -> dict[str, Any]:
     out["copyright"] = (copyright_ or default_copyright(raw))[:120]
     out["hide_header"] = bool(src.get("hide_header"))
     out["hide_footer"] = bool(src.get("hide_footer"))
-    # marks_enabled: fehlendes Key = an (Default); explizit False respektieren
+    # marks_enabled / show_transcripts: fehlendes Key = an; explizit False respektieren
     if "marks_enabled" in src:
         out["marks_enabled"] = bool(src["marks_enabled"])
+    if "show_transcripts" in src:
+        out["show_transcripts"] = bool(src["show_transcripts"])
     out["calendar_open"] = bool(src.get("calendar_open"))
     out["start_zoom_min"] = normalize_zoom_min(src.get("start_zoom_min", out["start_zoom_min"]))
     out["default_theme"] = normalize_theme(src.get("default_theme", out["default_theme"]))

@@ -113,6 +113,7 @@ html.hide-site-head .site-head { display: none; }
 html.hide-site-footer .site-footer { display: none; }
 html.marks-disabled .marks-link,
 html.marks-disabled .btn-mark { display: none !important; }
+html.transcripts-disabled .p-transcript { display: none !important; }
 html.search-disabled .search-link { display: none !important; }
 
 html.embed-mode {

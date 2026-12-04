@@ -105,15 +105,14 @@ function brandOpt() {
 }
 function startSpanMs() {
   const m = parseInt(brandOpt().start_zoom_min, 10);
-  if (m === 15) return 15 * MIN;
-  if (m === 1440) return 24 * HOUR;
-  return HOUR;
+  if (!Number.isFinite(m) || m <= 0) return HOUR;
+  return Math.min(MAX_SPAN, Math.max(MIN_SPAN, m * MIN));
 }
 const DEFAULT_SPAN = HOUR;        // Fallback; Start-Zoom: startSpanMs()
 const MIN_SPAN = MIN;             // stärkster Zoom: 1 Minute
 const MAX_SPAN = 24 * HOUR;       // kleinster Zoom: 24 Stunden
 // Stufen der Zoom-Tasten (Minuten)
-const ZOOM_STEPS = [1, 2, 5, 10, 15, 30, 60, 120, 180, 360, 720, 1440].map(m => m * MIN);
+const ZOOM_STEPS = [1, 2, 5, 10, 15, 30, 60, 120, 180, 240, 360, 720, 1440].map(m => m * MIN);
 // mögliche Rasterabstände der Zeitachse
 const TICK_STEPS = [1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600, 7200, 10800, 21600, 43200]
   .map(s => s * 1000);
@@ -1538,6 +1537,12 @@ class RelayPlayer {
     const box = this.el.trBox;
     const span = this.el.trText;
     if (!box || !span) return;
+    const showTr = !(window.WEBSDR_BRANDING && window.WEBSDR_BRANDING.show_transcripts === false);
+    if (!showTr) {
+      box.hidden = true;
+      this._trShown = "";
+      return;
+    }
     const r = this.current || this.selected();
     if (!r || (!r.transcript && !r.transcriptShort)) {
       box.hidden = true;
@@ -1604,8 +1609,12 @@ class RelayPlayer {
   resize() {
     const dpr = window.devicePixelRatio || 1;
     const c = this.el.canvas;
-    c.width = Math.round(this.el.tl.clientWidth * dpr);
-    c.height = Math.round(this.el.tl.clientHeight * dpr);
+    const w = Math.round(this.el.tl.clientWidth * dpr);
+    const h = Math.round(this.el.tl.clientHeight * dpr);
+    // Gleiche Größe nicht neu setzen (Canvas-Clear + Dauer-Dirty)
+    if (c.width === w && c.height === h) return;
+    c.width = w;
+    c.height = h;
     this.dirty = true;
   }
 

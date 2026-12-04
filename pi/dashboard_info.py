@@ -140,7 +140,7 @@ def system_info() -> dict[str, Any]:
             return f"{h}h {m}min"
         return f"{m} min"
 
-    return {
+    out: dict[str, Any] = {
         "temp_c": temp_c,
         "load": [load1, load5, load15],
         "load_pct": [_load_pct(load1), _load_pct(load5), _load_pct(load15)],
@@ -154,6 +154,14 @@ def system_info() -> dict[str, Any]:
         "software_version": SOFTWARE_VERSION,
         **_system_slow(),
     }
+    try:
+        from cpu_monitor import snapshot as cpu_snapshot
+
+        out.update(cpu_snapshot())
+    except Exception:
+        out.setdefault("cpu_cores", [0.0] * cpu_count)
+        out.setdefault("cpu_history", {"t": [], "cores": []})
+    return out
 
 
 @ttl_cache(30.0, stale=600.0)
@@ -420,7 +428,18 @@ def probe_local_panel(cfg=None, timeout: float = 0.6) -> dict[str, Any]:
     out["audio_enabled"] = bool(la.get("enabled", out["audio_enabled"]))
     out["display_enabled"] = bool(td.get("enabled", out["display_enabled"]))
     out["service_wanted"] = bool(data.get("wanted", out["service_wanted"]))
-    out["audio_ok"] = bool(la_rt.get("device_ok"))
+    # device_ok im Runtime war nur True während offenem aplay → Idle wirkte wie „kein USB“.
+    # Maßgeblich: Gerät konfiguriert und in ALSA auflösbar (device_resolved / nicht missing).
+    if out["audio_enabled"]:
+        if la.get("device_resolved") is not None:
+            out["audio_ok"] = True
+        elif la.get("device_missing"):
+            out["audio_ok"] = False
+        else:
+            # Fallback: Runtime-Flag oder leeres device
+            out["audio_ok"] = bool(la_rt.get("device_ok")) or not str(la.get("device") or "").strip()
+    else:
+        out["audio_ok"] = True
     out["display_ok"] = bool(td_rt.get("ok"))
     out["display_standby"] = bool(td_rt.get("standby"))
     err = data.get("error") or la_rt.get("error") or td_rt.get("error") or ""
@@ -762,6 +781,9 @@ def transcript_status(cfg) -> dict[str, Any]:
         "model": str(tcfg.get("model") or ""),
         "language": str(tcfg.get("language") or ""),
         "threads": max(1, min(4, int(tcfg.get("threads") or 2))),
+        "dynamic": bool(tcfg.get("dynamic")),
+        "threads_max": max(1, min(4, int(tcfg.get("threads_max") or tcfg.get("threads") or 2))),
+        "slots": max(1, min(4, int(tcfg.get("threads") or 2))),
         "counts": {
             "pending": 0,
             "running": 0,
@@ -792,6 +814,39 @@ def transcript_status(cfg) -> dict[str, Any]:
 
         counts = db.transcript_counts()
         out["counts"] = counts
+        running_n = int(counts.get("running") or 0)
+        pending_n = int(counts.get("pending") or 0)
+        # Aktuelles Slot-Ziel live berechnen (kv kann hinterherhinken)
+        try:
+            from transcripts import desired_transcript_slots, rx_recording_busy
+
+            busy = rx_recording_busy() if out["dynamic"] else False
+            target = desired_transcript_slots(
+                tcfg,
+                pending=pending_n + running_n,
+                recording_busy=busy,
+            )
+        except Exception:  # noqa: BLE001
+            slot_info = db.kv_get("transcript_slots") or {}
+            try:
+                target = int((slot_info or {}).get("target") or out["threads"])
+            except (TypeError, ValueError):
+                target = out["threads_max"] if out["dynamic"] else out["threads"]
+            busy = bool((slot_info or {}).get("busy")) if isinstance(slot_info, dict) else False
+        # Anzeige: Whisper-Ziel + optional 1 VAD-Sorter (4. Kern)
+        vd = tcfg.get("vad") if isinstance(tcfg.get("vad"), dict) else {}
+        sorter = 1 if (vd.get("enabled", True) and vd.get("sorter", True)) else 0
+        try:
+            slot_info = db.kv_get("transcript_slots") or {}
+            if isinstance(slot_info, dict) and "sorter" in slot_info:
+                sorter = 1 if slot_info.get("sorter") else 0
+        except Exception:
+            pass
+        cap = max(1, min(4, int(target) + int(sorter)))
+        out["slots"] = max(cap, min(4, running_n)) if running_n else cap
+        out["slots_target"] = max(1, min(4, int(target)))
+        out["sorter"] = bool(sorter)
+        out["rx_busy"] = bool(busy)
         row = db.get_conn().execute(
             "SELECT stem, status, text, error, updated_utc FROM transcripts "
             "ORDER BY updated_utc DESC LIMIT 1"

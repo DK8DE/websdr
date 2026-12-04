@@ -36,6 +36,10 @@ from config_loader import AppConfig, expand_path, load_config  # noqa: E402
 from ftp_creds import connect_ftp, load_cred  # noqa: E402
 import db  # noqa: E402
 import db_migrate  # noqa: E402
+from sd_notify import ProgressWatch  # noqa: E402
+from sd_notify import WatchdogPinger  # noqa: E402
+from sd_notify import ready as sd_ready  # noqa: E402
+from sd_notify import stopping as sd_stopping  # noqa: E402
 from json_index import (  # noqa: E402
     build_index,
     iter_recording_metas,
@@ -2209,53 +2213,98 @@ def main() -> int:
 
     backoff = 0
     last_activity = 0.0
-    while True:
-        cfg = load_config()
-        cred = load_cred()
-        maybe_cleanup(3600.0)
-        storage = get_storage(cfg.raw)
-        up = cfg.raw.get("upload", {})
-        interval = float(up.get("interval_s", 20))
-        # Legacy: upload.enabled=false schaltet nur FTP ab, wenn storage.ftp fehlt
-        if not enabled_targets(storage):
+    progress = ProgressWatch()
+    # Offene Queue ohne erfolgreichen Durchlauf → Exit, systemd startet neu
+    stall_limit_s = 1800.0
+
+    def _upload_healthy() -> bool:
+        # Kein Ziel / leere Queue: idle ok. Sonst Stall → kein Ping → systemd neu.
+        try:
+            st = get_storage(load_config().raw)
+            en = enabled_targets(st)
+            if not en or not db.any_open(en):
+                return True
+        except Exception:  # noqa: BLE001
+            return True
+        return progress.idle_s() < stall_limit_s
+
+    pinger = WatchdogPinger(healthy=_upload_healthy, name="upload-watchdog")
+    sd_ready()
+    pinger.start()
+    try:
+        while True:
+            cfg = load_config()
+            cred = load_cred()
+            maybe_cleanup(3600.0)
+            storage = get_storage(cfg.raw)
+            up = cfg.raw.get("upload", {})
+            interval = float(up.get("interval_s", 20))
+            # Legacy: upload.enabled=false schaltet nur FTP ab, wenn storage.ftp fehlt
+            if not enabled_targets(storage):
+                progress.mark()
+                if args.once:
+                    return 0
+                time.sleep(interval)
+                continue
+            if time.time() - last_activity > 600:
+                last_activity = time.time()
+                try:
+                    from json_index import write_activity_json
+                    from player_sources import local_index_dir
+
+                    write_activity_json(local_index_dir(cfg))
+                except Exception as exc:  # noqa: BLE001
+                    log(f"activity.json: {exc}")
+            try:
+                # Stall trotz offener Queue: lieber neu starten als ewig hängen
+                if (
+                    not args.once
+                    and db.any_open(enabled_targets(storage))
+                    and progress.idle_s() > stall_limit_s
+                ):
+                    idle = progress.idle_s()
+                    log(
+                        f"Upload stockt: offene Queue ohne Fortschritt seit "
+                        f"{idle:.0f}s – Neustart"
+                    )
+                    try:
+                        from notify_telegram import alert_restart
+
+                        alert_restart(
+                            "upload",
+                            f"Offene Queue ohne Fortschritt seit {idle:.0f}s.",
+                        )
+                    except Exception:
+                        pass
+                    return 1
+                fcntl.flock(lock_fh, fcntl.LOCK_EX)
+                try:
+                    run_once(cfg, cred)
+                    progress.mark()
+                finally:
+                    fcntl.flock(lock_fh, fcntl.LOCK_UN)
+                backoff = 0
+            except Exception as exc:  # noqa: BLE001
+                backoff = min(backoff * 2 or 30, 600)
+                log(f"Fehler: {exc} – nächster Versuch in {backoff} s, Dateien bleiben lokal")
+                if args.once:
+                    return 1
+                time.sleep(backoff)
+                continue
             if args.once:
                 return 0
-            time.sleep(interval)
-            continue
-        if time.time() - last_activity > 600:
-            last_activity = time.time()
+            # Bei offener Warteschlange (USB/NAS/FTP) kürzer warten – nur State, kein Disk-Scan
+            sleep_s = interval
             try:
-                from json_index import write_activity_json
-                from player_sources import local_index_dir
-
-                write_activity_json(local_index_dir(cfg))
-            except Exception as exc:  # noqa: BLE001
-                log(f"activity.json: {exc}")
-        try:
-            fcntl.flock(lock_fh, fcntl.LOCK_EX)
-            try:
-                run_once(cfg, cred)
-            finally:
-                fcntl.flock(lock_fh, fcntl.LOCK_UN)
-            backoff = 0
-        except Exception as exc:  # noqa: BLE001
-            backoff = min(backoff * 2 or 30, 600)
-            log(f"Fehler: {exc} – nächster Versuch in {backoff} s, Dateien bleiben lokal")
-            if args.once:
-                return 1
-            time.sleep(backoff)
-            continue
-        if args.once:
-            return 0
-        # Bei offener Warteschlange (USB/NAS/FTP) kürzer warten – nur State, kein Disk-Scan
-        sleep_s = interval
-        try:
-            en_quick = enabled_targets(get_storage(cfg.raw))
-            if db.any_open(en_quick):
-                sleep_s = min(interval, 5.0)
-        except Exception:  # noqa: BLE001
-            pass
-        time.sleep(sleep_s)
+                en_quick = enabled_targets(get_storage(cfg.raw))
+                if db.any_open(en_quick):
+                    sleep_s = min(interval, 5.0)
+            except Exception:  # noqa: BLE001
+                pass
+            time.sleep(sleep_s)
+    finally:
+        sd_stopping()
+        pinger.stop()
 
 
 if __name__ == "__main__":

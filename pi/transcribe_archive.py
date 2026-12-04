@@ -63,6 +63,7 @@ def build_cfg(
     threads: int,
     model: str,
     min_duration_s: float,
+    vad: bool = False,
 ) -> dict[str, Any]:
     model = (model or "base").strip().lower()
     if model not in ("tiny", "base", "small", "medium"):
@@ -79,10 +80,17 @@ def build_cfg(
         "binary": str(binary),
         "model_path": str(model_path),
         "model": model,
+        # Lokal für pending/skipped: VAD aus, sonst wieder leere Skips
+        "vad": {"enabled": bool(vad), "prefilter": bool(vad)},
     }
 
 
-def iter_jobs(root: Path, relay: str = "") -> Iterator[tuple[Path, Path, str]]:
+def iter_jobs(
+    root: Path,
+    relay: str = "",
+    *,
+    stems: Optional[set[str]] = None,
+) -> Iterator[tuple[Path, Path, str]]:
     """Yield (meta_path, mp3_path, stem) unter root/{relay}/{day}/."""
     root = Path(root)
     if not root.is_dir():
@@ -109,11 +117,82 @@ def iter_jobs(root: Path, relay: str = "") -> Iterator[tuple[Path, Path, str]]:
                 if ".waveform." in name or ".transcript." in name:
                     continue
                 stem = name[:-5]
+                if stems is not None and stem not in stems:
+                    continue
                 meta = day_dir / name
                 mp3 = day_dir / f"{stem}.mp3"
                 if not mp3.is_file():
                     continue
                 yield meta, mp3, stem
+
+
+def iter_jobs_from_map(
+    root: Path,
+    rows: list[dict[str, str]],
+) -> Iterator[tuple[Path, Path, str]]:
+    """Jobs aus DB-Export: [{stem, relay, day}, ...] → direkte Pfade."""
+    root = Path(root)
+    for row in rows:
+        stem = str(row.get("stem") or "").strip()
+        relay = str(row.get("relay") or "").strip()
+        day = str(row.get("day") or "").strip()
+        if not stem or not relay or not day:
+            continue
+        day_dir = root / relay / day
+        meta = day_dir / f"{stem}.json"
+        mp3 = day_dir / f"{stem}.mp3"
+        if not mp3.is_file():
+            log.warning("MP3 fehlt: %s", mp3)
+            continue
+        if not meta.is_file():
+            meta = mp3  # Dauer unbekannt → process_one akzeptiert
+        yield meta, mp3, stem
+
+
+def load_jobs_file(path: Path) -> tuple[Optional[set[str]], list[dict[str, str]]]:
+    """
+    stems.txt (eine Stem/Zeile) oder jobs.jsonl / jobs.json
+    (Liste/Objekte mit stem[, relay, day]).
+    """
+    path = Path(path)
+    text = path.read_text(encoding="utf-8")
+    if path.suffix.lower() in (".json", ".jsonl"):
+        rows: list[dict[str, str]] = []
+        if path.suffix.lower() == ".jsonl":
+            for line in text.splitlines():
+                line = line.strip()
+                if not line:
+                    continue
+                obj = json.loads(line)
+                if isinstance(obj, dict) and obj.get("stem"):
+                    rows.append(
+                        {
+                            "stem": str(obj["stem"]),
+                            "relay": str(obj.get("relay") or ""),
+                            "day": str(obj.get("day") or ""),
+                        }
+                    )
+        else:
+            data = json.loads(text)
+            if isinstance(data, dict) and isinstance(data.get("jobs"), list):
+                data = data["jobs"]
+            if isinstance(data, list):
+                for obj in data:
+                    if isinstance(obj, str):
+                        rows.append({"stem": obj, "relay": "", "day": ""})
+                    elif isinstance(obj, dict) and obj.get("stem"):
+                        rows.append(
+                            {
+                                "stem": str(obj["stem"]),
+                                "relay": str(obj.get("relay") or ""),
+                                "day": str(obj.get("day") or ""),
+                            }
+                        )
+        if rows and all(r.get("relay") and r.get("day") for r in rows):
+            return None, rows
+        return {r["stem"] for r in rows}, []
+    stems = {ln.strip() for ln in text.splitlines() if ln.strip() and not ln.strip().startswith("#")}
+    return stems, []
 
 
 def _meta_duration_s(meta_path: Path) -> float:
@@ -148,8 +227,11 @@ def process_one(
         # leeres Sidecar → neu versuchen
 
     dur = _meta_duration_s(meta)
-    min_d = float(cfg.get("min_duration_s") or 2.5)
-    if dur > 0 and dur < min_d:
+    try:
+        min_d = float(cfg.get("min_duration_s"))
+    except (TypeError, ValueError):
+        min_d = 2.5
+    if min_d > 0 and dur > 0 and dur < min_d:
         return "skip_short"
 
     if dry_run:
@@ -159,6 +241,11 @@ def process_one(
     if not ok:
         log.error("%s: %s", stem, err_or_model)
         return "error"
+    err_s = str(err_or_model or "")
+    if err_s.startswith("SKIP:"):
+        # Mit VAD: kein Sidecar → bleibt in der DB skipped/pending
+        log.info("%s: %s", stem, err_s)
+        return "skip_vad"
 
     write_sidecar(
         side,
@@ -168,7 +255,7 @@ def process_one(
         lang=str(cfg.get("language") or "de"),
         model=str(err_or_model or cfg.get("model") or ""),
     )
-    return "done"
+    return "done" if (text or "").strip() or segs else "done_empty"
 
 
 def main(argv: Optional[list[str]] = None) -> int:
@@ -178,17 +265,27 @@ def main(argv: Optional[list[str]] = None) -> int:
     ap.add_argument("--limit", type=int, default=0, help="Max. Dateien (0=alle)")
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--force", action="store_true", help="Vorhandene Sidecars überschreiben")
+    ap.add_argument(
+        "--jobs-file",
+        default="",
+        help="Nur diese Stems: .txt / .json / .jsonl (mit relay+day schneller)",
+    )
+    ap.add_argument(
+        "--vad",
+        action="store_true",
+        help="VAD/Prefilter an (Default aus – sonst wieder leere Skips)",
+    )
     ap.add_argument("--language", default="de")
     ap.add_argument("--model", default="base", choices=("tiny", "base", "small", "medium"))
     ap.add_argument("--threads", type=int, default=0)
     ap.add_argument("--workers", type=int, default=1, help="Parallele Jobs (1 empfohlen)")
-    ap.add_argument("--min-duration", type=float, default=2.5)
+    ap.add_argument("--min-duration", type=float, default=0.0, help="0 = keine Dauer-Untergrenze")
     ap.add_argument("--log-file", default="", help="Logdatei (Default tools/logs/...)")
     args = ap.parse_args(argv)
 
     _ensure_tools_on_path()
     _LOG_DIR.mkdir(parents=True, exist_ok=True)
-    log_path = Path(args.log_file) if args.log_file else (_LOG_DIR / "transcribe_archive.log")
+    log_path = Path(args.log_file) if args.log_file else (_LOG_DIR / "transcribe_open.log")
 
     logging.basicConfig(
         level=logging.INFO,
@@ -205,6 +302,7 @@ def main(argv: Optional[list[str]] = None) -> int:
         threads=threads,
         model=args.model,
         min_duration_s=args.min_duration,
+        vad=bool(args.vad),
     )
 
     if not Path(cfg["binary"]).is_file():
@@ -222,17 +320,27 @@ def main(argv: Optional[list[str]] = None) -> int:
             return 2
 
     root = Path(args.root)
+    stems_filter: Optional[set[str]] = None
+    mapped: list[dict[str, str]] = []
+    if args.jobs_file:
+        stems_filter, mapped = load_jobs_file(Path(args.jobs_file))
     log.info(
-        "Start root=%s relay=%s model=%s threads=%d workers=%d dry_run=%s",
+        "Start root=%s relay=%s model=%s threads=%d workers=%d vad=%s force=%s dry_run=%s jobs_file=%s",
         root,
         args.relay or "*",
         cfg["model"],
         threads,
         max(1, args.workers),
+        bool(args.vad),
+        bool(args.force),
         args.dry_run,
+        args.jobs_file or "-",
     )
 
-    jobs = list(iter_jobs(root, args.relay.strip()))
+    if mapped:
+        jobs = list(iter_jobs_from_map(root, mapped))
+    else:
+        jobs = list(iter_jobs(root, args.relay.strip(), stems=stems_filter))
     if args.limit and args.limit > 0:
         jobs = jobs[: args.limit]
     total = len(jobs)
@@ -242,8 +350,10 @@ def main(argv: Optional[list[str]] = None) -> int:
 
     stats = {
         "done": 0,
+        "done_empty": 0,
         "skip_exists": 0,
         "skip_short": 0,
+        "skip_vad": 0,
         "error": 0,
         "dry_run": 0,
     }

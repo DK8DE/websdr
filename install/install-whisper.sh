@@ -43,6 +43,9 @@ CLI="$BIN_DIR/whisper-cli"
 WRAP="$BIN_DIR/whisper-cli.sh"
 MODEL_PATH="$MODEL_DIR/ggml-${MODEL_NAME}.bin"
 MODEL_URL="https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-${MODEL_NAME}.bin"
+VAD_NAME="${WHISPER_VAD_MODEL:-silero-v6.2.0}"
+VAD_PATH="$MODEL_DIR/ggml-${VAD_NAME}.bin"
+VAD_URL="https://huggingface.co/ggml-org/whisper-vad/resolve/main/ggml-${VAD_NAME}.bin"
 
 ARCH="$(dpkg --print-architecture 2>/dev/null || uname -m)"
 case "$ARCH" in
@@ -75,10 +78,10 @@ EOF
 _patch_config() {
   local cfg="$WEBSDR_HOME/config.json"
   [[ -f "$cfg" ]] || return 0
-  python3 - "$cfg" "$WRAP" "$MODEL_PATH" <<'PY' || true
+  python3 - "$cfg" "$WRAP" "$MODEL_PATH" "$VAD_PATH" <<'PY' || true
 import json, sys
 from pathlib import Path
-p, wrap, model = Path(sys.argv[1]), sys.argv[2], sys.argv[3]
+p, wrap, model, vad = Path(sys.argv[1]), sys.argv[2], sys.argv[3], sys.argv[4]
 try:
     raw = json.loads(p.read_text(encoding="utf-8"))
 except Exception:
@@ -96,9 +99,26 @@ if tr.get("binary") != wrap:
 if tr.get("model_path") != model:
     tr["model_path"] = model
     changed = True
+vd = tr.setdefault("vad", {})
+if not isinstance(vd, dict):
+    tr["vad"] = {}
+    vd = tr["vad"]
+    changed = True
+for k, v in (
+    ("enabled", True),
+    ("prefilter", True),
+    ("threshold", 0.55),
+    ("min_speech_ms", 250),
+):
+    if k not in vd:
+        vd[k] = v
+        changed = True
+if vd.get("model_path") != vad:
+    vd["model_path"] = vad
+    changed = True
 if changed:
     p.write_text(json.dumps(raw, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-    print("Config: transcript.binary / model_path gesetzt.")
+    print("Config: transcript.binary / model_path / vad gesetzt.")
 PY
   _own "$cfg"
 }
@@ -127,6 +147,28 @@ _download_model() {
   mv -f "$tmp" "$MODEL_PATH"
   _own "$MODEL_DIR"
   log "Modell OK ($(stat -c%s "$MODEL_PATH") Bytes)"
+}
+
+_download_vad_model() {
+  mkdir -p "$MODEL_DIR"
+  if [[ -f "$VAD_PATH" && "$FORCE" != "1" ]]; then
+    local sz
+    sz="$(stat -c%s "$VAD_PATH" 2>/dev/null || echo 0)"
+    if [[ "$sz" -gt 10000 ]]; then
+      log "VAD-Modell vorhanden: $VAD_PATH"
+      return 0
+    fi
+  fi
+  log "Lade VAD-Modell ggml-${VAD_NAME}.bin …"
+  local tmp="${VAD_PATH}.part"
+  if command -v curl >/dev/null; then
+    curl -fL --retry 3 -o "$tmp" "$VAD_URL"
+  else
+    wget -O "$tmp" "$VAD_URL"
+  fi
+  mv -f "$tmp" "$VAD_PATH"
+  _own "$MODEL_DIR"
+  log "VAD-Modell OK ($(stat -c%s "$VAD_PATH") Bytes)"
 }
 
 _install_prebuilt() {
@@ -240,6 +282,7 @@ fi
 
 _write_wrapper
 _download_model
+_download_vad_model
 _patch_config
 
 if ! "$WRAP" -h >/dev/null 2>&1; then
@@ -248,4 +291,5 @@ if ! "$WRAP" -h >/dev/null 2>&1; then
 fi
 log "Fertig: $WRAP"
 log "Modell: $MODEL_PATH"
+log "VAD: $VAD_PATH"
 exit 0

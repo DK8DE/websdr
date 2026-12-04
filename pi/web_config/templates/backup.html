@@ -2,6 +2,34 @@
 {% block title %}{{ _('backup.title') }}{% endblock %}
 {% block body %}
 
+<div class="card" id="backup-schedule-card">
+  <h2>{{ _('backup.schedule_h') }}</h2>
+  <p class="muted">{{ _('backup.schedule_help') }}</p>
+  <form method="post">
+    <input type="hidden" name="section" value="backup_schedule">
+    <label class="row-check">
+      <input type="checkbox" name="backup_schedule_enabled" value="1" {% if backup_sched.cfg.schedule_enabled %}checked{% endif %}>
+      {{ _('backup.schedule_enabled') }}
+    </label>
+    <label for="backup_interval_days">{{ _('backup.schedule_interval') }}</label>
+    <input id="backup_interval_days" name="backup_interval_days" type="number" min="1" max="30" value="{{ backup_sched.cfg.interval_days }}">
+    <p class="muted">{{ _('backup.schedule_interval_help') }}</p>
+    <label for="backup_times">{{ _('backup.schedule_times') }}</label>
+    <input id="backup_times" name="backup_times" type="text" value="{{ backup_sched.times_form }}" placeholder="03:00" autocomplete="off">
+    <p class="muted">{{ _('backup.schedule_times_help') }}</p>
+    <ul class="muted">
+      <li>{{ _('backup.schedule_now', t=backup_sched.now_local) }}</li>
+      <li>{{ _('backup.schedule_next', t=backup_sched.next or '–') }}</li>
+      <li>{{ _('backup.schedule_last', t=backup_sched.last_slot or '–') }}</li>
+    </ul>
+    <p class="muted">{{ _('backup.schedule_tg_hint') }}</p>
+    <div class="actions">
+      <button class="btn" type="submit" name="action" value="save">{{ _('backup.schedule_save') }}</button>
+      <button class="btn secondary" type="submit" name="action" value="run_now">{{ _('backup.schedule_run_now') }}</button>
+    </div>
+  </form>
+</div>
+
 {% if ftp_only_reminder %}
 <div class="card">
   <h2>{{ _('backup.ftp_only_h') }}</h2>

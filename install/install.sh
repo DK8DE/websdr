@@ -133,6 +133,9 @@ tr_defs = {
     "language": "de",
     "min_duration_s": 2.5,
     "threads": 2,
+    "dynamic": False,
+    "threads_max": 3,
+    "dynamic_pending": 8,
     "nice": 15,
     "binary": str(p.parent / "bin" / "whisper-cli.sh"),
     "model_path": str(p.parent / "models" / "ggml-base.bin"),
@@ -143,6 +146,30 @@ for k, v in tr_defs.items():
     if k not in tr:
         tr[k] = v
         tr_changed = True
+vad = tr.setdefault("vad", {})
+if not isinstance(vad, dict):
+    tr["vad"] = {
+        "enabled": True,
+        "prefilter": True,
+        "threshold": 0.55,
+        "min_speech_ms": 250,
+        "model_path": str(p.parent / "models" / "ggml-silero-v6.2.0.bin"),
+    }
+    tr_changed = True
+else:
+    for k, v in (
+        ("enabled", True),
+        ("prefilter", True),
+        ("threshold", 0.55),
+        ("min_speech_ms", 250),
+        ("sweep_batch", 20),
+        ("sorter", True),
+        ("sorter_max_duration_s", 300.0),
+        ("model_path", str(p.parent / "models" / "ggml-silero-v6.2.0.bin")),
+    ):
+        if k not in vad:
+            vad[k] = v
+            tr_changed = True
 bf = tr.setdefault("backfill", {})
 if not isinstance(bf, dict):
     tr["backfill"] = {"enabled": True, "batch_size": 30, "order": "newest"}
@@ -158,6 +185,58 @@ if "live" not in tr or not isinstance(tr.get("live"), dict):
 if tr_changed:
     p.write_text(json.dumps(raw, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     print("Config: transcript Defaults ergänzt.")
+# Telegram/Notify Defaults (telegram_enabled nicht erzwingen)
+n = raw.setdefault("notify", {})
+if not isinstance(n, dict):
+    raw["notify"] = {}
+    n = raw["notify"]
+n_changed = False
+if "telegram_enabled" not in n:
+    n["telegram_enabled"] = False
+    n_changed = True
+ev = n.setdefault("events", {})
+if not isinstance(ev, dict):
+    n["events"] = {}
+    ev = n["events"]
+    n_changed = True
+for k in ("rx", "services", "restarts", "daily", "storage", "db", "disk", "fill", "temp", "audio", "backup"):
+    if k not in ev:
+        ev[k] = True
+        n_changed = True
+for k, v in (
+    ("delay_min", 3),
+    ("reminder_h", 6),
+    ("recovery", True),
+    ("temp_c", 80),
+    ("pending_min", 20),
+    ("archive_warn_pct", 90),
+    ("archive_error_pct", 98),
+    ("daily_hour", 0),
+):
+    if k not in n:
+        n[k] = v
+        n_changed = True
+if n_changed:
+    p.write_text(json.dumps(raw, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    print("Config: notify Defaults ergänzt.")
+# Backup-Zeitplan Defaults
+b = raw.setdefault("backup", {})
+if not isinstance(b, dict):
+    raw["backup"] = {}
+    b = raw["backup"]
+b_changed = False
+if "schedule_enabled" not in b:
+    b["schedule_enabled"] = True
+    b_changed = True
+if "interval_days" not in b:
+    b["interval_days"] = 1
+    b_changed = True
+if "times" not in b or not isinstance(b.get("times"), list) or not b.get("times"):
+    b["times"] = ["03:00"]
+    b_changed = True
+if b_changed:
+    p.write_text(json.dumps(raw, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    print("Config: backup-Zeitplan Defaults ergänzt.")
 PY
 fi
 if [[ ! -f "$WEBSDR_HOME/ftp.json" && -f "$ROOT/ftp.example.json" ]]; then
@@ -302,18 +381,18 @@ sys.exit(0 if ((c.get('local_audio') or {}).get('enabled') or (c.get('touchdispl
   _DISPLAY_CFG_ON=1
 fi
 if [[ "$_DISPLAY_CFG_ON" -eq 1 ]]; then
-  systemctl enable websdr-display.service 2>/dev/null || true
-  systemctl restart websdr-display.service || systemctl start websdr-display.service || true
-  systemctl disable --now websdr-display-autodetect.service 2>/dev/null || true
+  systemctl enable "${PREFIX}-display.service" 2>/dev/null || true
+  systemctl restart "${PREFIX}-display.service" || systemctl start "${PREFIX}-display.service" || true
+  systemctl disable --now "${PREFIX}-display-autodetect.service" 2>/dev/null || true
   mkdir -p /var/lib/websdr
   echo "skipped_already_enabled $(date -u +%Y-%m-%dT%H:%M:%SZ)" > /var/lib/websdr/display-autodetect.done
 else
-  systemctl disable --now websdr-display.service 2>/dev/null || true
+  systemctl disable --now "${PREFIX}-display.service" 2>/dev/null || true
   # Einmalig nach (ggf. SPI/I2C-)Neustart prüfen, ob Panel antwortet
   rm -f /var/lib/websdr/display-autodetect.done 2>/dev/null || true
-  systemctl enable websdr-display-autodetect.service 2>/dev/null || true
+  systemctl enable "${PREFIX}-display-autodetect.service" 2>/dev/null || true
   if [[ ! -f /var/run/websdr-reboot-needed ]]; then
-    systemctl start websdr-display-autodetect.service 2>/dev/null || true
+    systemctl start "${PREFIX}-display-autodetect.service" 2>/dev/null || true
   fi
 fi
 # Fallback-AP: hostapd (Pi 5) – System-Units nicht autostarten, Watchdog steuert
@@ -385,6 +464,18 @@ else
 fi
 
 echo "[8/8] Kurzcheck …"
+# Watchdog/Type=notify der Dauer-Dienste (Update/Install müssen Units mitziehen)
+for _wd in multi-rx upload web display transcript; do
+  _unit="${PREFIX}-${_wd}.service"
+  systemctl cat "$_unit" >/dev/null 2>&1 || continue
+  _type="$(systemctl show "$_unit" -p Type --value 2>/dev/null || true)"
+  _wdusec="$(systemctl show "$_unit" -p WatchdogUSec --value 2>/dev/null || true)"
+  if [[ "$_type" == "notify" && -n "$_wdusec" && "$_wdusec" != "0" && "$_wdusec" != "infinity" ]]; then
+    echo "  OK $_unit Type=notify Watchdog=$_wdusec"
+  else
+    echo "  Hinweis: $_unit Type=${_type:-?} Watchdog=${_wdusec:-?} (erwartet notify + WatchdogSec)"
+  fi
+done
 # Erste „echte“ LAN-IP (Fallback 192.168.4.x überspringen – sonst falsche Config-UI-URL)
 IP="$(
   hostname -I 2>/dev/null | tr ' ' '\n' | grep -E '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$' \

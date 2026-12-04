@@ -7,7 +7,9 @@ StartLimitIntervalSec=300
 StartLimitBurst=8
 
 [Service]
-Type=simple
+Type=notify
+NotifyAccess=main
+WatchdogSec=90
 User=__WEBSDR_USER__
 Group=__WEBSDR_USER__
 WorkingDirectory=/home/__WEBSDR_USER__/websdr/bin/web_config
@@ -17,8 +19,10 @@ Environment=WEBSDR_CONFIG=/home/__WEBSDR_USER__/websdr/config.json
 Environment=WEBSDR_WEB_HOST=0.0.0.0
 Environment=WEBSDR_WEB_PORT=8088
 ExecStart=/home/__WEBSDR_USER__/websdr/venv/bin/python -u app.py
-Restart=on-failure
+Restart=always
 RestartSec=5
+TimeoutStartSec=60
+TimeoutStopSec=20
 
 StandardOutput=journal
 StandardError=journal

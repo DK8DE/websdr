@@ -13,10 +13,13 @@ from __future__ import annotations
 import argparse
 import logging
 import os
+import signal
 import sys
+import threading
 import time
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from pathlib import Path
+from typing import Optional
 
 from runtime_home import HOME
 
@@ -25,12 +28,19 @@ sys.path.insert(0, str(BIN))
 
 import db  # noqa: E402
 from config_loader import load_config  # noqa: E402
+from sd_notify import ready as sd_ready  # noqa: E402
+from sd_notify import stopping as sd_stopping  # noqa: E402
+from sd_notify import watchdog as sd_watchdog  # noqa: E402
+from sd_notify import watchdog_interval_s  # noqa: E402
 from transcripts import (  # noqa: E402
+    desired_transcript_slots,
     load_sidecar,
     relay_wants_transcript,
+    rx_recording_busy,
     sidecar_path,
     transcript_cfg,
     transcribe_mp3,
+    vad_precheck_mp3,
     write_sidecar,
 )
 
@@ -130,7 +140,96 @@ def _upload_ftp_sidecar(
         return False
 
 
+def vad_sweep_once(cfg: dict, rec_root: Path, raw: dict | None = None) -> str:
+    """
+    Ein pending-Job nur mit schnellem VAD-Prefilter prüfen.
+    skip → skipped; speech → wieder pending; error → error.
+    Rückgabe: skip|speech|error|empty
+    """
+    stem = db.claim_next_transcript(for_vad_sweep=True)
+    if not stem:
+        return "empty"
+    row = db.get_recording(stem)
+    if row is None:
+        db.mark_transcript_error(stem, "Aufnahme nicht im Katalog")
+        return "error"
+    if raw is not None and not relay_wants_transcript(raw, str(row["relay"] or "")):
+        db.enqueue_transcript(stem, skip_reason="Relais: Transkript aus")
+        log.info("%s: VAD-Sweep übersprungen (Relais aus)", stem)
+        return "skip"
+    d = db.locate_dir(rec_root, row)
+    mp3 = d / row["mp3"]
+    # Sidecar schon fertig? → übernehmen
+    for side in _sidecar_candidates(stem, row, rec_root, raw):
+        existing = load_sidecar(side)
+        if existing and (existing.get("text") or existing.get("segments")):
+            segs = existing.get("segments") or []
+            text = str(existing.get("text") or "")
+            db.save_transcript_result(
+                stem,
+                text=text,
+                segments=segs,
+                lang=str(existing.get("lang") or cfg.get("language") or ""),
+                model=str(existing.get("model") or ""),
+            )
+            _refresh_index_and_deliver(d, stem, row, rec_root, raw)
+            log.info("%s: VAD-Sweep Sidecar übernommen", stem)
+            return "speech"
+    status, detail = vad_precheck_mp3(mp3, cfg)
+    if status == "skip":
+        db.mark_transcript_skipped(stem, detail)
+        log.info("%s: VAD-Sweep skip (%s)", stem, detail)
+        return "skip"
+    if status == "error":
+        # Datei fehlt o.ä. – nicht ewig blockieren
+        db.mark_transcript_error(stem, f"VAD: {detail}")
+        log.warning("%s: VAD-Sweep %s", stem, detail)
+        return "error"
+    db.release_transcript_vad_ok(stem)
+    return "speech"
+
+
+def run_vad_queue_sweep(
+    cfg: dict, rec_root: Path, raw: dict | None = None, *, limit: int | None = None
+) -> dict[str, int]:
+    """Pending-Warteschlange schnell von Nicht-Sprache befreien (ohne Whisper-Slots)."""
+    vd = cfg.get("vad") if isinstance(cfg.get("vad"), dict) else {}
+    if not bool(vd.get("enabled", True)) or not bool(vd.get("prefilter", True)):
+        return {"skip": 0, "speech": 0, "error": 0, "empty": 0}
+    batch = int(limit if limit is not None else (vd.get("sweep_batch") or 20))
+    if batch <= 0:
+        return {"skip": 0, "speech": 0, "error": 0, "empty": 0}
+    stats = {"skip": 0, "speech": 0, "error": 0, "empty": 0}
+    t0 = time.time()
+    for _ in range(batch):
+        # Budget: Sweep darf den Worker nicht minutenlang blockieren
+        if time.time() - t0 > 45.0:
+            break
+        st = vad_sweep_once(cfg, rec_root, raw)
+        stats[st] = stats.get(st, 0) + 1
+        if st == "empty":
+            break
+    done_n = stats["skip"] + stats["speech"] + stats["error"]
+    if done_n:
+        log.info(
+            "VAD-Sweep: skip=%d speech=%d error=%d (%.1fs)",
+            stats["skip"],
+            stats["speech"],
+            stats["error"],
+            time.time() - t0,
+        )
+    return stats
+
+
 def process_stem(stem: str, cfg: dict, rec_root: Path, raw: dict | None = None) -> bool:
+    # Status absichern (Race mit Backfill-Timer / parallelem Enqueue)
+    try:
+        db.get_conn().execute(
+            "UPDATE transcripts SET status='running', updated_utc=?, error='' WHERE stem=?",
+            (db.utc_now(), stem),
+        )
+    except Exception:  # noqa: BLE001
+        pass
     row = db.get_recording(stem)
     if row is None:
         db.mark_transcript_error(stem, "Aufnahme nicht im Katalog")
@@ -160,10 +259,26 @@ def process_stem(stem: str, cfg: dict, rec_root: Path, raw: dict | None = None) 
         log.info("%s: Sidecar übernommen (%d Segmente) von %s", stem, len(segs), side)
         return True
 
-    ok, text, segs, err_or_model = transcribe_mp3(mp3, cfg)
+    try:
+        dur_s = float(row["duration_s"] or 0)
+    except (TypeError, ValueError, KeyError):
+        dur_s = 0.0
+    job_cfg = dict(cfg)
+    job_cfg["_duration_s"] = dur_s
+    ok, text, segs, err_or_model = transcribe_mp3(mp3, job_cfg)
+    info = str(err_or_model or "")
+    if info.startswith("SKIP:"):
+        reason = info[5:].strip() or "kein Sprache"
+        db.mark_transcript_skipped(stem, reason)
+        log.info("%s: übersprungen (%s)", stem, reason)
+        return True
     if not ok:
-        db.mark_transcript_error(stem, err_or_model)
-        log.warning("%s: %s", stem, err_or_model)
+        if info.startswith("Timeout"):
+            st = db.mark_transcript_timeout(stem)
+            log.warning("%s: Timeout → %s", stem, st)
+        else:
+            db.mark_transcript_error(stem, err_or_model)
+            log.warning("%s: %s", stem, err_or_model)
         return False
     write_sidecar(
         out_sidecar,
@@ -321,10 +436,14 @@ def import_sidecars_from_archive(
     *,
     force: bool = False,
     limit: int = 0,
+    allow_empty: bool = False,
+    only_stems: Optional[set[str]] = None,
 ) -> dict[str, int]:
     """
     USB/NAS: rec/**/*.transcript.json in die DB übernehmen (PC-Archiv-Lauf).
     Aktualisiert danach Index-Snippets und Search-Export.
+    allow_empty: auch leere Texte als done (Queue leeren nach lokalem Recompute).
+    only_stems: nur diese Stems anfassen (None = alle).
     """
     from player_sources import fs_roots, local_index_dir
     from config_loader import load_config as _load
@@ -357,6 +476,8 @@ def import_sidecars_from_archive(
                 break
             stats["scanned"] += 1
             stem = side.name[: -len(".transcript.json")]
+            if only_stems is not None and stem not in only_stems:
+                continue
             if stem in already_done:
                 stats["skipped"] += 1
                 continue
@@ -369,11 +490,14 @@ def import_sidecars_from_archive(
                 stats["errors"] += 1
                 log.warning("%s: lesen fehlgeschlagen: %s", side, exc)
                 continue
-            if not existing or not (existing.get("text") or existing.get("segments")):
+            if not existing:
                 stats["skipped"] += 1
                 continue
             segs = existing.get("segments") or []
             text = str(existing.get("text") or "")
+            if not allow_empty and not (text.strip() or segs):
+                stats["skipped"] += 1
+                continue
             try:
                 db.save_transcript_result(
                     stem,
@@ -453,6 +577,16 @@ def main() -> int:
         default=0,
         help="max. Importe (0=alle)",
     )
+    ap.add_argument(
+        "--import-allow-empty",
+        action="store_true",
+        help="auch leere Sidecars als done speichern (lokaler Recompute)",
+    )
+    ap.add_argument(
+        "--import-stems-file",
+        default="",
+        help="nur Stems aus Datei (eine Stem/Zeile) importieren",
+    )
     ap.add_argument("--loop-sleep", type=float, default=15.0)
     ap.add_argument(
         "--catchup-ftp-sidecars",
@@ -479,8 +613,20 @@ def main() -> int:
 
     if args.import_sidecars:
         # Import auch bei disabled erlaubt (Archiv vom PC)
+        only: Optional[set[str]] = None
+        if args.import_stems_file:
+            p = Path(args.import_stems_file)
+            only = {
+                ln.strip()
+                for ln in p.read_text(encoding="utf-8").splitlines()
+                if ln.strip() and not ln.strip().startswith("#")
+            }
         stats = import_sidecars_from_archive(
-            raw, force=bool(args.import_force), limit=int(args.import_limit or 0)
+            raw,
+            force=bool(args.import_force),
+            limit=int(args.import_limit or 0),
+            allow_empty=bool(args.import_allow_empty),
+            only_stems=only,
         )
         log.info("Import fertig: %s", stats)
         return 0 if stats.get("errors", 0) == 0 or stats.get("imported", 0) else 1
@@ -495,9 +641,13 @@ def main() -> int:
     except (OSError, PermissionError, AttributeError, ValueError):
         pass
 
-    n_stale = db.reset_stale_running_transcripts()
-    if n_stale:
-        log.info("hängende running-Jobs zurückgesetzt: %d", n_stale)
+    # Wichtig: --backfill --once (Timer) darf running-Jobs des Dauer-Workers
+    # NICHT auf pending setzen – sonst zeigt das Dashboard 0/1 statt 2 und
+    # derselbe Stem kann doppelt geclaimt werden.
+    if not (args.backfill and args.once):
+        n_stale = db.reset_stale_running_transcripts()
+        if n_stale:
+            log.info("hängende running-Jobs zurückgesetzt: %d", n_stale)
 
     if args.backfill:
         stats = run_backfill(cfg, raw)
@@ -510,49 +660,303 @@ def main() -> int:
             )
             return 0
 
-    # threads = parallele Whisper-Jobs; je Job 1 CPU-Thread (Deckel = Nice/CPUQuota)
-    n_workers = max(1, min(4, int(cfg.get("threads") or 2)))
+    # Pool-Größe = Maximum; tatsächliche Slots steuert desired_transcript_slots()
+    base_workers = max(1, min(4, int(cfg.get("threads") or 2)))
+    max_workers = (
+        max(base_workers, min(4, int(cfg.get("threads_max") or base_workers)))
+        if cfg.get("dynamic")
+        else base_workers
+    )
     if args.once:
-        n_workers = 1
+        max_workers = 1
     job_cfg = dict(cfg)
     job_cfg["threads"] = 1
-    log.info("parallele Jobs=%d (whisper -t 1 je Job)", n_workers)
+    vd_cfg = cfg.get("vad") if isinstance(cfg.get("vad"), dict) else {}
+    sorter_on = (
+        not args.once
+        and bool(vd_cfg.get("enabled", True))
+        and bool(vd_cfg.get("sorter", True))
+    )
+    sorter_max_dur = float(vd_cfg.get("sorter_max_duration_s") or 120)
+    log.info(
+        "parallele Jobs Basis=%d Max=%d dynamic=%s sorter=%s (whisper -t 1 je Job)",
+        base_workers,
+        max_workers,
+        bool(cfg.get("dynamic")),
+        sorter_on,
+    )
+
+    sd_ready()
+    wd_every = watchdog_interval_s() or 0.0
+    next_wd = time.time() + max(5.0, wd_every or 30.0)
+    last_progress = time.time()
+    last_stale_check = 0.0
+    last_slot_log = 0.0
+    active_target = base_workers
+    sorter_stop = threading.Event()
+    sorter_busy = threading.Event()
+    # Kein fertiger Job trotz pending → Exit, systemd startet neu
+    stall_limit_s = 1200.0
+
+    def _sorter_loop() -> None:
+        """4. Kern: kurze ungeprüfte Clips parallel aussortieren (Whisper-VAD-Skip)."""
+        nonlocal last_progress
+        log.info(
+            "VAD-Sorter aktiv (≤%.0fs, parallel zu max %d Whisper)",
+            sorter_max_dur,
+            max_workers,
+        )
+        idle_sleep = 1.5
+        while not sorter_stop.is_set():
+            try:
+                pending_n = db.peek_pending_transcript_count()
+                if pending_n <= 0:
+                    sorter_busy.clear()
+                    sorter_stop.wait(3.0)
+                    continue
+                stem = db.claim_next_transcript(
+                    for_vad_sweep=True, max_duration_s=sorter_max_dur
+                )
+                if not stem:
+                    sorter_busy.clear()
+                    sorter_stop.wait(idle_sleep)
+                    continue
+                sorter_busy.set()
+                log.info("VAD-Sorter claim %s (≤%.0fs)", stem, sorter_max_dur)
+                try:
+                    process_stem(stem, job_cfg, rec_root, raw)
+                    last_progress = time.time()
+                except Exception as exc:  # noqa: BLE001
+                    log.exception("VAD-Sorter %s: %s", stem, exc)
+                    try:
+                        db.mark_transcript_error(stem, str(exc)[:400])
+                    except Exception:
+                        pass
+            except Exception as exc:  # noqa: BLE001
+                log.warning("VAD-Sorter Loop: %s", exc)
+                sorter_stop.wait(2.0)
+            finally:
+                sorter_busy.clear()
+        log.info("VAD-Sorter beendet")
+
+    def _ping() -> None:
+        nonlocal next_wd
+        if wd_every and time.time() >= next_wd:
+            sd_watchdog()
+            next_wd = time.time() + wd_every
+
+    def _kill_orphan_whispers(*, min_age_s: int = 700) -> int:
+        """Zu lange laufende whisper-cli-Kinder hart beenden."""
+        my_pid = os.getpid()
+        killed = 0
+        try:
+            import subprocess as sp
+
+            out = sp.check_output(
+                ["ps", "-eo", "pid=,ppid=,etime=,cmd="],
+                text=True,
+                timeout=5,
+            )
+        except Exception:
+            return 0
+        for line in out.splitlines():
+            parts = line.strip().split(None, 3)
+            if len(parts) < 4:
+                continue
+            try:
+                pid = int(parts[0])
+                ppid = int(parts[1])
+            except ValueError:
+                continue
+            if ppid != my_pid:
+                continue
+            cmd = parts[3]
+            if "whisper-cli" not in cmd:
+                continue
+            et = parts[2]
+            secs = 0
+            try:
+                if "-" in et:
+                    d, rest = et.split("-", 1)
+                    secs = int(d) * 86400
+                    et = rest
+                bits = [int(x) for x in et.split(":")]
+                if len(bits) == 3:
+                    secs += bits[0] * 3600 + bits[1] * 60 + bits[2]
+                elif len(bits) == 2:
+                    secs += bits[0] * 60 + bits[1]
+            except ValueError:
+                secs = 0
+            if secs < min_age_s:
+                continue
+            try:
+                os.kill(pid, signal.SIGKILL)
+                killed += 1
+                log.warning("hängendes whisper-cli pid=%s etime=%s gekillt", pid, parts[2])
+            except OSError:
+                pass
+        return killed
+
+    def _cleanup_tmp() -> None:
+        import shutil
+
+        for p in Path("/tmp").glob("websdr-tr-*"):
+            try:
+                if not p.is_dir():
+                    continue
+                age = time.time() - p.stat().st_mtime
+                if age > 3600:
+                    shutil.rmtree(p, ignore_errors=True)
+            except OSError:
+                pass
 
     did = 0
     inflight: dict = {}
-    with ThreadPoolExecutor(max_workers=n_workers) as pool:
-        while True:
-            slots = n_workers - len(inflight)
-            if args.once:
-                slots = max(0, 1 - did - len(inflight))
-            for _ in range(slots):
-                stem = db.claim_next_transcript()
-                if not stem:
-                    break
-                fut = pool.submit(process_stem, stem, job_cfg, rec_root, raw)
-                inflight[fut] = stem
+    sorter_thread: threading.Thread | None = None
+    if sorter_on:
+        sorter_thread = threading.Thread(
+            target=_sorter_loop, name="vad-sorter", daemon=True
+        )
+        sorter_thread.start()
+    try:
+        with ThreadPoolExecutor(max_workers=max_workers) as pool:
+            while True:
+                _ping()
+                now = time.time()
+                if now - last_stale_check > 60:
+                    last_stale_check = now
+                    # Muss über Whisper-Timeout liegen, sonst Abbruch mitten im Job
+                    n_old = db.reset_stale_running_transcripts(max_age_s=2000)
+                    if n_old:
+                        log.warning("stale running → pending: %d", n_old)
+                    # Über Timeout (≤30 Min) → hart beenden
+                    _kill_orphan_whispers(min_age_s=1900)
+                    _cleanup_tmp()
 
-            if not inflight:
+                counts = db.transcript_counts()
+                pending = int(counts.get("pending") or 0)
+                if pending == 0 and not inflight and not sorter_busy.is_set():
+                    last_progress = now
+
+                # Kein abgeschlossener Job seit stall_limit trotz Warteschlange
+                if (
+                    not args.once
+                    and pending > 0
+                    and (now - last_progress) > stall_limit_s
+                ):
+                    log.error(
+                        "Worker stockt: pending=%d kein Fortschritt seit %.0fs – Neustart",
+                        pending,
+                        now - last_progress,
+                    )
+                    try:
+                        from notify_telegram import alert_restart
+
+                        alert_restart(
+                            "transcript",
+                            f"Pending={pending}, kein Fortschritt seit {now - last_progress:.0f}s.",
+                        )
+                    except Exception:
+                        pass
+                    sorter_stop.set()
+                    _kill_orphan_whispers(min_age_s=0)
+                    db.reset_stale_running_transcripts(max_age_s=0)
+                    sd_stopping()
+                    return 1
+
+                busy = rx_recording_busy() if cfg.get("dynamic") else False
+                target = desired_transcript_slots(
+                    cfg, pending=pending + len(inflight), recording_busy=busy
+                )
                 if args.once:
-                    break
-                if cfg.get("backfill", {}).get("enabled", True):
-                    run_backfill(cfg, raw)
-                time.sleep(max(5.0, float(args.loop_sleep)))
-                continue
+                    target = 1
+                if target != active_target or (now - last_slot_log) > 120:
+                    why = (
+                        "Aufnahme/Squelch"
+                        if busy
+                        else ("Warteschlange" if target > base_workers else "Basis")
+                    )
+                    log.info(
+                        "Slots Ziel=%d+sorter=%s (inflight=%d pending≈%d dynamic=%s %s)",
+                        target,
+                        "1" if sorter_on else "0",
+                        len(inflight),
+                        pending,
+                        bool(cfg.get("dynamic")),
+                        why,
+                    )
+                    active_target = target
+                    last_slot_log = now
+                    try:
+                        db.kv_set(
+                            "transcript_slots",
+                            {
+                                "target": target,
+                                "max": max_workers,
+                                "base": base_workers,
+                                "busy": busy,
+                                "sorter": bool(sorter_on),
+                                "sorter_busy": sorter_busy.is_set(),
+                                "ts": db.utc_now(),
+                            },
+                        )
+                    except Exception:
+                        pass
 
-            done, _ = wait(inflight.keys(), timeout=1.0, return_when=FIRST_COMPLETED)
-            for fut in done:
-                stem = inflight.pop(fut)
-                try:
-                    fut.result()
-                    did += 1
-                except Exception as exc:  # noqa: BLE001
-                    log.exception("%s", stem)
-                    db.mark_transcript_error(stem, str(exc)[:400])
-            if args.once and (did >= 1 or not inflight):
-                break
-            if not args.once and not inflight:
-                time.sleep(1.0)
+                # Whisper-Claims (Sortierer parallel). Nur kurze Clips dem Sorter
+                # vorbehalten – sonst verhungert der Whisper-Pool bei 5‑Min-Stau.
+                reserve_s = min(90.0, float(sorter_max_dur)) if sorter_on else None
+                slots = max(0, target - len(inflight))
+                if args.once:
+                    slots = max(0, 1 - did - len(inflight))
+                for _ in range(slots):
+                    stem = db.claim_next_transcript(
+                        leave_short_to_sorter=bool(sorter_on and reserve_s),
+                        max_duration_s=reserve_s,
+                    )
+                    # Fallback: nie den Pool leer laufen lassen bei Pending
+                    if not stem and pending > 0:
+                        stem = db.claim_next_transcript()
+                    if not stem:
+                        break
+                    log.info(
+                        "claim %s (pending≈%d slots=%d)",
+                        stem,
+                        max(0, pending - 1),
+                        target,
+                    )
+                    fut = pool.submit(process_stem, stem, job_cfg, rec_root, raw)
+                    inflight[fut] = stem
+
+                if not inflight:
+                    if args.once:
+                        break
+                    if cfg.get("backfill", {}).get("enabled", True):
+                        run_backfill(cfg, raw)
+                    # Bei Stau schneller erneut claimen (nicht 5s schlafen)
+                    sleep_s = 1.0 if pending > 0 else max(5.0, float(args.loop_sleep))
+                    time.sleep(sleep_s)
+                    continue
+
+                done, _ = wait(inflight.keys(), timeout=1.0, return_when=FIRST_COMPLETED)
+                for fut in done:
+                    stem = inflight.pop(fut)
+                    try:
+                        fut.result()
+                        did += 1
+                    except Exception as exc:  # noqa: BLE001
+                        log.exception("%s", stem)
+                        db.mark_transcript_error(stem, str(exc)[:400])
+                    last_progress = time.time()
+                if args.once and (did >= 1 or not inflight):
+                    break
+                if not args.once and not inflight:
+                    time.sleep(1.0)
+    finally:
+        sorter_stop.set()
+        if sorter_thread is not None:
+            sorter_thread.join(timeout=5.0)
+        sd_stopping()
     log.info("fertig (%d Jobs), Status=%s", did, db.transcript_counts())
     return 0
 

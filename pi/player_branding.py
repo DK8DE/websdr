@@ -17,7 +17,7 @@ ALLOWED_LOGO_EXT = {".jpg", ".jpeg", ".png"}
 MAX_LOGO_BYTES = 2_500_000
 HTACCESS_BEGIN = "# BEGIN websdr-frame-ancestors"
 HTACCESS_END = "# END websdr-frame-ancestors"
-ZOOM_ALLOWED = {15, 60, 1440}
+ZOOM_ALLOWED = {15, 30, 60, 120, 240, 1440}
 
 # Anpassbare CSS-Variablen (Defaults = player.css)
 COLOR_KEYS: tuple[str, ...] = (
@@ -229,6 +229,7 @@ def branding_from_player(player: dict[str, Any], raw: Optional[dict[str, Any]] =
         "hide_header": bool(player.get("hide_header")),
         "hide_footer": bool(player.get("hide_footer")),
         "marks_enabled": bool(player.get("marks_enabled", True)),
+        "show_transcripts": bool(player.get("show_transcripts", True)),
         "search_enabled": False,
         "calendar_open": bool(player.get("calendar_open")),
         "start_zoom_min": normalize_zoom_min(player.get("start_zoom_min")),

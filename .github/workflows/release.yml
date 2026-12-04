@@ -49,12 +49,17 @@ jobs:
             pi/websdr_update.py pi/websdr_update_apply.sh \
             pi/web_config/app.py site/index.html packaging/sudoers-websdr.in \
             packaging/systemd/websdr-web.service \
+            packaging/systemd/websdr-upload.service \
+            packaging/systemd/websdr-multi-rx.service \
             packaging/systemd/websdr-display.service \
+            packaging/systemd/websdr-transcript.service \
             packaging/setup-display-hw.sh packaging/99-websdr-display.rules \
             packaging/websdr-display-autodetect.sh \
             packaging/systemd/websdr-display-autodetect.service \
             pi/touchdisplay/probe_display.py \
             pi/local_panel.py \
+            pi/notify_telegram.py \
+            pi/sd_notify.py \
             pi/db.py pi/db_migrate.py pi/db_backup.py pi/db_tools.py \
             docs/manual-de.md docs/manual-en.md docs/build-pdf.sh; do
             if [[ ! -e "$req" ]]; then

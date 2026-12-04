@@ -64,7 +64,10 @@
         <label for="player_start_zoom">{{ _('storage.player_start_zoom') }}</label>
         <select id="player_start_zoom" name="player_start_zoom">
           <option value="15" {% if player.start_zoom_min == 15 %}selected{% endif %}>15 {{ _('storage.player_zoom_min') }}</option>
+          <option value="30" {% if player.start_zoom_min == 30 %}selected{% endif %}>30 {{ _('storage.player_zoom_min') }}</option>
           <option value="60" {% if (player.start_zoom_min or 60) == 60 %}selected{% endif %}>60 {{ _('storage.player_zoom_min') }}</option>
+          <option value="120" {% if player.start_zoom_min == 120 %}selected{% endif %}>120 {{ _('storage.player_zoom_min') }}</option>
+          <option value="240" {% if player.start_zoom_min == 240 %}selected{% endif %}>240 {{ _('storage.player_zoom_min') }}</option>
           <option value="1440" {% if player.start_zoom_min == 1440 %}selected{% endif %}>24 {{ _('storage.player_zoom_h') }}</option>
         </select>
       </div>
@@ -101,6 +104,11 @@
       <input type="checkbox" name="player_marks_enabled" value="1" {% if player.marks_enabled %}checked{% endif %}>
       {{ _('storage.player_marks_enabled') }}
     </label>
+    <label class="row-check">
+      <input type="checkbox" name="player_show_transcripts" value="1" {% if player.show_transcripts %}checked{% endif %}>
+      {{ _('storage.player_show_transcripts') }}
+    </label>
+    <p class="muted">{{ _('storage.player_show_transcripts_help') }}</p>
     <label class="row-check">
       <input type="checkbox" name="player_hide_header" value="1" {% if player.hide_header %}checked{% endif %}>
       {{ _('storage.player_hide_header') }}

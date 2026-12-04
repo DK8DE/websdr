@@ -1,0 +1,29 @@
+---
+description: Jede Änderung muss Install und Update vollständig mitziehen
+alwaysApply: true
+---
+
+# Install & Update müssen mitwandern
+
+**Geltung (Cursor):** Dateien unter `.cursor/rules/*.mdc` mit `alwaysApply: true` gelten für **jeden Agenten in diesem Projekt**. Du hast diese Regel im Kontext – befolge sie verbindlich, ohne dass der User danach fragen muss. Das ist Cursor-spezifisch (nicht für KI außerhalb Cursor).
+
+Bei **jeder** relevanten Änderung prüfen und ggf. anpassen, dass **Neuinstallation** und **Online-Update** dasselbe Ergebnis liefern – nichts darf nur auf dem Live-Pi „von Hand“ existieren.
+
+## Checkliste (nach der Änderung durchgehen)
+
+1. **Laufzeitcode** unter `pi/` / `site/` → landet per Release-Tar und `websdr_update_apply.sh` (rsync) bzw. `install/install.sh`.
+2. **systemd-Units** unter `packaging/systemd/` → müssen in **beiden** Pfaden installiert werden:
+   - `install/install.sh` (Unit-Schleife)
+   - `pi/websdr_update_apply.sh` (Unit-Schleife inkl. Prefix `websdr`/`aufzeichnen`)
+3. **Neue Unit / Watchdog / Type=notify** → in beiden Schleifen + ggf. `.github/workflows/release.yml` Sanitize-Pflichtpfade.
+4. **Config-Defaults** (`config.json`-Keys, z. B. `notify.*`, `transcript.*`) → Merge in Install **und** Update (fehlende Keys ergänzen, bestehende nicht überschreiben).
+5. **i18n** (`pi/i18n/*.json`) und Web-Templates → mit deployen; bei neuen UI-Keys beide Sprachen.
+6. **Beispiel/Docs** bei neuen Config-Blöcken: `config.example.json`, ggf. `install/FILES.md`.
+7. **Kurz verifizieren**: „Würde ein frischer Pi nach `install.sh` bzw. ein Update über die UI diese Änderung haben?“ – wenn nein, Lücke schließen.
+
+## Typische Lücken (vermeiden)
+
+- Unit nur lokal per `scp` nach `/etc/systemd/system/` gelegt, nicht in `packaging/systemd/` + Update-Apply.
+- Python-Fix nur auf dem Pi, nicht im Repo unter `pi/`.
+- Neues `notify`-Event nur im Code, Defaults fehlen in Install/Update-Merge.
+- Drop-in/`transcript_svc_apply.sh` überschreibt Watchdog-Einstellungen der Unit nicht – Units bleiben Quelle der Wahrheit für `Type`/`WatchdogSec`.

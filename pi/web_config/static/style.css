@@ -1028,6 +1028,88 @@ tr.q-backlog td.q-pending strong {
   gap: 0.35rem;
   margin-top: 0.35rem;
 }
+.cpu-chart-wrap {
+  margin-top: 0.4rem;
+}
+#cpu-cores-chart {
+  width: 100%;
+  height: 140px;
+  display: block;
+  background: var(--status-bg);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+.cpu-core-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem 0.9rem;
+  margin-top: 0.45rem;
+  font-size: 0.8rem;
+  color: var(--muted);
+}
+.cpu-leg {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  font-variant-numeric: tabular-nums;
+}
+.cpu-leg b {
+  color: var(--ink);
+  font-weight: 650;
+}
+.cpu-swatch {
+  width: 0.65rem;
+  height: 0.65rem;
+  border-radius: 2px;
+  background: var(--cpu-c0, var(--accent));
+  flex-shrink: 0;
+}
+.cpu-swatch[data-i="0"] { background: var(--cpu-c0); }
+.cpu-swatch[data-i="1"] { background: var(--cpu-c1); }
+.cpu-swatch[data-i="2"] { background: var(--cpu-c2); }
+.cpu-swatch[data-i="3"] { background: var(--cpu-c3); }
+.cpu-swatch[data-i="4"] { background: var(--cpu-c4); }
+.cpu-swatch[data-i="5"] { background: var(--cpu-c5); }
+.cpu-swatch[data-i="6"] { background: var(--cpu-c6); }
+.cpu-swatch[data-i="7"] { background: var(--cpu-c7); }
+:root, html[data-theme="light"] {
+  --cpu-c0: #00963f;
+  --cpu-c1: #1f7a9a;
+  --cpu-c2: #b86a12;
+  --cpu-c3: #6b7c3a;
+  --cpu-c4: #8a5a3a;
+  --cpu-c5: #3a6a8a;
+  --cpu-c6: #9a6a2a;
+  --cpu-c7: #4a7a5a;
+}
+html[data-theme="dark"] {
+  --cpu-c0: #3fc46f;
+  --cpu-c1: #4aa8c8;
+  --cpu-c2: #e0a24a;
+  --cpu-c3: #9bb06a;
+  --cpu-c4: #c48a6a;
+  --cpu-c5: #6aa0c0;
+  --cpu-c6: #d0a05a;
+  --cpu-c7: #7aba8a;
+}
+.cpu-loadavg {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem 1rem;
+  margin-top: 0.5rem;
+  padding-top: 0.4rem;
+  border-top: 1px solid var(--line);
+  font-size: 0.8rem;
+}
+.cpu-load-pill {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 0.35rem;
+}
+.cpu-load-pill .meter-val {
+  font-weight: 650;
+  color: var(--ink);
+}
 .meter-row {
   display: grid;
   grid-template-columns: 3.5rem 1fr 3.2rem;

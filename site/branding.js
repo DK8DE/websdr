@@ -13,6 +13,7 @@
     var hideHead = !!b.hide_header;
     var hideFoot = !!b.hide_footer;
     var marksOn = b.marks_enabled !== false;
+    var showTranscripts = b.show_transcripts !== false;
     var searchOn = !!b.search_enabled;
     var logoV = parseInt(b.logo_v, 10) || 0;
     var theme = String(b.default_theme || "system").toLowerCase();
@@ -23,6 +24,7 @@
       hide_header: hideHead,
       hide_footer: hideFoot,
       marks_enabled: marksOn,
+      show_transcripts: showTranscripts,
       search_enabled: searchOn,
       calendar_open: !!b.calendar_open,
       start_zoom_min: parseInt(b.start_zoom_min, 10) || 60,
@@ -70,6 +72,7 @@
     root.classList.toggle("hide-site-head", hideHead);
     root.classList.toggle("hide-site-footer", hideFoot);
     root.classList.toggle("marks-disabled", !marksOn);
+    root.classList.toggle("transcripts-disabled", !showTranscripts);
     root.classList.toggle("search-disabled", !searchOn);
     root.classList.toggle("bg-transparent", !!b.bg_transparent);
 
@@ -108,6 +111,7 @@
       hide_header: d.hide_header,
       hide_footer: d.hide_footer,
       marks_enabled: d.marks_enabled,
+      show_transcripts: d.show_transcripts,
       calendar_open: d.calendar_open,
       start_zoom_min: d.start_zoom_min,
       default_theme: d.default_theme,

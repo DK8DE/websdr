@@ -21,7 +21,7 @@
   // Trägeranzeige + Wasserfall: Versatz aus Webplayer-Config (live_av_delay_s, Default 4)
   const STATUS_HIST_MS = 32000;
   const SPEC_DELAY_HIST_MS = 32000;
-  const SPEC_HIST_MAX = 48;       // ~14 s bei 300 ms Poll – Ringpuffer hart begrenzen
+      const SPEC_HIST_MAX = 36;       // Ringpuffer hart begrenzen (Bins sind groß)
   const MAX_AHEAD_S = 2.8;
 
   const brand = () => window.WEBSDR_BRANDING || {};
@@ -204,13 +204,25 @@
       if (when < now + 0.03) {
         when = now + (this.next === 0 ? (this.warmStart ? 0.3 : 2.0) : 0.08);
       }
+      // Abgelaufene Sources entsorgen (onended fehlt manchmal im Hintergrund-Tab)
+      const nowPrune = ctx.currentTime;
+      for (const s of [...this.sources]) {
+        if (s._endAt != null && s._endAt < nowPrune - 0.25) {
+          try { s.disconnect(); } catch (_) { /* ignore */ }
+          this.sources.delete(s);
+        }
+      }
       const src = ctx.createBufferSource();
       src.buffer = buf;
       src.connect(this.gain);
       src.start(when, offset, dur);
+      src._endAt = when + dur;
       this.next = when + dur;
       this.sources.add(src);
-      src.onended = () => this.sources.delete(src);
+      src.onended = () => {
+        try { src.disconnect(); } catch (_) { /* ignore */ }
+        this.sources.delete(src);
+      };
       this.setState("live");
       return true;
     }
@@ -541,6 +553,7 @@
         host.appendChild(wrap);
         const canvas = wrap.querySelector("canvas");
         const rxId = id;
+        let rfCache = { key: "", g: null };
         const spectrum = WebsdrSpectrum.create(
           canvas,
           () => (this.chans.size ? this.analyser : null),
@@ -549,9 +562,16 @@
             getRf: () => {
               const d = this.displaySpec();
               if (!d) return null;
+              const stamp = d._recv || d.updated || 0;
+              const key = `${stamp}|${(d.rx && d.rx.length) || 0}`;
+              if (key === rfCache.key) return rfCache.g;
               const g = (d.rx || []).find(x => (x.id || "rx") === rxId);
-              if (!g) return null;
-              return this.filterRfGroup(Object.assign({}, g, { stamp: d._recv || d.updated || 0 }));
+              if (!g) { rfCache = { key, g: null }; return null; }
+              rfCache = {
+                key,
+                g: this.filterRfGroup(Object.assign({}, g, { stamp })),
+              };
+              return rfCache.g;
             },
           }
         );

@@ -98,10 +98,23 @@
     "language": "de",
     "min_duration_s": 2.5,
     "threads": 2,
+    "dynamic": false,
+    "threads_max": 3,
+    "dynamic_pending": 8,
     "nice": 15,
     "binary": "~/websdr/bin/whisper-cli.sh",
     "model_path": "~/websdr/models/ggml-base.bin",
     "publish": false,
+    "vad": {
+      "enabled": true,
+      "prefilter": true,
+      "threshold": 0.55,
+      "min_speech_ms": 250,
+      "sweep_batch": 20,
+      "sorter": true,
+      "sorter_max_duration_s": 300,
+      "model_path": "~/websdr/models/ggml-silero-v6.2.0.bin"
+    },
     "backfill": {
       "enabled": true,
       "batch_size": 30,
@@ -121,7 +134,9 @@
     "default_lang": "de",
     "access_password_enabled": false,
     "access_password_hash": "",
-    "live_av_delay_s": 4
+    "live_av_delay_s": 4,
+    "marks_enabled": true,
+    "show_transcripts": true
   },
 
   "local_audio": {
@@ -178,6 +193,37 @@
     },
     "record": true,
     "volume": 8.0
+  },
+
+  "backup": {
+    "schedule_enabled": true,
+    "interval_days": 1,
+    "times": ["03:00"]
+  },
+
+  "notify": {
+    "telegram_enabled": false,
+    "events": {
+      "rx": true,
+      "services": true,
+      "restarts": true,
+      "daily": true,
+      "storage": true,
+      "db": true,
+      "disk": true,
+      "fill": true,
+      "temp": true,
+      "audio": true,
+      "backup": true
+    },
+    "delay_min": 3,
+    "reminder_h": 6,
+    "recovery": true,
+    "temp_c": 80,
+    "pending_min": 20,
+    "archive_warn_pct": 90,
+    "archive_error_pct": 98,
+    "daily_hour": 0
   },
 
   "relays": []

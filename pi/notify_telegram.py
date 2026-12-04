@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-Telegram-Meldungen bei Störungen (Empfang, Speicherziele, Datenbank, Speicherplatz, Temperatur).
+Telegram-Meldungen bei Störungen (Empfang, Speicherziele, Datenbank, Speicherplatz,
+Temperatur), automatischen Dienst-Neustarts und optionalem Tagesbericht (Mitternacht).
 
 Der Pi sendet nur ausgehend per HTTPS an api.telegram.org – keine eingehende Verbindung nötig.
 Ein Wächter-Thread im Upload-Dienst prüft jede Minute; erst wenn eine Störung länger als
-`delay_min` besteht, geht eine Meldung raus (keine Fehlalarme bei Neustarts), dazu eine
-Entwarnung und optional eine Erinnerung.
+`delay_min` besteht, geht eine Meldung raus (keine Fehlalarme bei Kurzausfällen), dazu eine
+Entwarnung und optional eine Erinnerung. Auto-Neustarts werden sofort gemeldet.
+Der Tagesbericht geht standardmäßig um 0:00 Lokalzeit für den Vortag raus.
 """
 
 from __future__ import annotations
@@ -19,7 +21,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Optional
 
@@ -28,10 +30,27 @@ from runtime_home import HOME
 
 CRED_PATH = HOME / "telegram.json"
 STATE_PATH = HOME / "run" / "notify_state.json"
+RESTART_MARK_PATH = HOME / "run" / "notify_restart_marks.json"
 API = "https://api.telegram.org"
 CHECK_EVERY_S = 60.0
+# Nach Stall-Selbstmeldung kein zweiter NRestarts-Alarm
+RESTART_DEDUP_S = 180.0
+# Tagesbericht: kurz nach Mitternacht (Lokalzeit), Nachholen bis Abend ok
+DAILY_SEND_UNTIL_HOUR = 23
 
-EVENT_KEYS = ("rx", "services", "storage", "db", "disk", "fill", "temp")
+EVENT_KEYS = (
+    "rx",
+    "services",
+    "restarts",
+    "daily",
+    "storage",
+    "db",
+    "disk",
+    "fill",
+    "temp",
+    "audio",
+    "backup",
+)
 DEFAULT_NOTIFY: dict[str, Any] = {
     "telegram_enabled": False,
     "events": {k: True for k in EVENT_KEYS},
@@ -43,6 +62,16 @@ DEFAULT_NOTIFY: dict[str, Any] = {
     # NAS/USB-Füllstand (gemeinsame Grenzen, wenn Ziel aktiv)
     "archive_warn_pct": 90,
     "archive_error_pct": 98,
+    # Lokalzeit-Stunde für Tagesbericht (0 = Mitternacht)
+    "daily_hour": 0,
+}
+
+SERVICE_NOTIFY_LABELS = {
+    "multi-rx": "Empfang (multi-rx)",
+    "upload": "Upload",
+    "web": "Config-Web",
+    "display": "Display & Audio",
+    "transcript": "Transkript (Whisper)",
 }
 
 
@@ -63,6 +92,7 @@ def get_notify_cfg(raw: dict[str, Any]) -> dict[str, Any]:
         ("pending_min", 5, 720, int),
         ("archive_warn_pct", 50, 99, int),
         ("archive_error_pct", 51, 100, int),
+        ("daily_hour", 0, 23, int),
     ):
         try:
             out[key] = min(hi, max(lo, cast(src.get(key, out[key]))))
@@ -136,6 +166,69 @@ def send(text: str, *, token: str = "", chat_id: str = "") -> tuple[bool, str]:
     if r.get("ok"):
         return True, "gesendet"
     return False, str(r.get("description") or "Fehler")
+
+
+def _notify_enabled_for(event: str) -> tuple[bool, dict[str, Any], Any]:
+    """(aktiv?, ncfg, cfg) – cfg kann None sein bei Ladefehler."""
+    try:
+        from config_loader import load_config
+
+        cfg = load_config()
+        ncfg = get_notify_cfg(cfg.raw)
+    except Exception:  # noqa: BLE001
+        return False, {}, None
+    if not ncfg.get("telegram_enabled") or not configured():
+        return False, ncfg, cfg
+    if not (ncfg.get("events") or {}).get(event, True):
+        return False, ncfg, cfg
+    return True, ncfg, cfg
+
+
+def _mark_restart_alert(service_key: str) -> None:
+    try:
+        RESTART_MARK_PATH.parent.mkdir(parents=True, exist_ok=True)
+        data: dict[str, Any] = {}
+        try:
+            data = json.loads(RESTART_MARK_PATH.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            data = {}
+        if not isinstance(data, dict):
+            data = {}
+        data[service_key] = time.time()
+        tmp = RESTART_MARK_PATH.with_suffix(".tmp")
+        tmp.write_text(json.dumps(data), encoding="utf-8")
+        tmp.replace(RESTART_MARK_PATH)
+    except OSError:
+        pass
+
+
+def _recent_restart_alert(service_key: str, *, within_s: float = RESTART_DEDUP_S) -> bool:
+    try:
+        data = json.loads(RESTART_MARK_PATH.read_text(encoding="utf-8"))
+        ts = float((data or {}).get(service_key) or 0)
+        return bool(ts) and (time.time() - ts) < within_s
+    except (OSError, ValueError, TypeError):
+        return False
+
+
+def alert_restart(service_key: str, reason: str) -> None:
+    """
+    Sofort-Meldung vor geplantem Auto-Neustart (Stall/Watchdog-Selbstausstieg).
+    Fehler beim Senden dürfen den Neustart nicht blockieren.
+    """
+    try:
+        ok, _ncfg, cfg = _notify_enabled_for("restarts")
+        if not ok:
+            return
+        raw = cfg.raw if cfg is not None else {}
+        label = _station_label(raw)
+        svc = SERVICE_NOTIFY_LABELS.get(service_key, service_key)
+        text = f"♻️ {label}\n{svc} wird neu gestartet.\n{reason}".strip()
+        _mark_restart_alert(service_key)
+        good, msg = send(text)
+        _log(f"Neustart-Alarm {service_key}: {'ok' if good else msg}")
+    except Exception as exc:  # noqa: BLE001
+        get_logger("NOTIFY").warning("Neustart-Alarm fehlgeschlagen: %s", exc)
 
 
 def bot_info(token: str) -> tuple[bool, str]:
@@ -245,6 +338,246 @@ def _parse_utc(s: str) -> Optional[float]:
         return None
 
 
+def _fmt_bytes(n: float) -> str:
+    n = float(n or 0)
+    if n >= 1024**3:
+        return f"{n / 1024**3:.1f} GB"
+    if n >= 1024**2:
+        return f"{n / 1024**2:.0f} MB"
+    if n >= 1024:
+        return f"{n / 1024:.0f} kB"
+    return f"{int(n)} B"
+
+
+def _fmt_dur(seconds: float) -> str:
+    s = max(0, int(seconds or 0))
+    h, rem = divmod(s, 3600)
+    m, sec = divmod(rem, 60)
+    if h:
+        return f"{h}h {m:02d}m"
+    if m:
+        return f"{m}m {sec:02d}s"
+    return f"{sec}s"
+
+
+def _fmt_fill(free: Any, total: Any) -> str:
+    try:
+        f = float(free)
+        t = float(total)
+    except (TypeError, ValueError):
+        return "—"
+    if t <= 0:
+        return "—"
+    used_pct = max(0.0, min(100.0, (1.0 - f / t) * 100.0))
+    return f"{used_pct:.0f}% belegt ({f:.1f}/{t:.1f} GB frei)"
+
+
+def _relay_names(cfg) -> dict[str, str]:
+    out: dict[str, str] = {}
+    for r in getattr(cfg, "relays", None) or []:
+        rid = str(getattr(r, "id", "") or "").strip()
+        if not rid:
+            continue
+        name = str(getattr(r, "name", "") or "").strip()
+        out[rid] = name or rid
+    raw = getattr(cfg, "raw", None) or {}
+    for entry in raw.get("relays") or []:
+        if not isinstance(entry, dict):
+            continue
+        rid = str(entry.get("id") or "").strip()
+        if rid and rid not in out:
+            out[rid] = str(entry.get("name") or rid).strip() or rid
+    return out
+
+
+def _local_day_bounds(day: date) -> tuple[str, str]:
+    """Lokaler Kalendertag → UTC-ISO-Grenzen [start, end)."""
+    local_tz = datetime.now().astimezone().tzinfo or timezone.utc
+    start_local = datetime(day.year, day.month, day.day, 0, 0, 0, tzinfo=local_tz)
+    end_local = start_local + timedelta(days=1)
+    start = start_local.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    end = end_local.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return start, end
+
+
+def build_daily_summary(cfg, *, for_day: Optional[date] = None) -> str:
+    """
+    Tagesbericht für den abgeschlossenen lokalen Kalendertag (Standard: gestern).
+    """
+    now_local = datetime.now().astimezone()
+    day = for_day or (now_local.date() - timedelta(days=1))
+    start_utc, end_utc = _local_day_bounds(day)
+    label = _station_label(cfg.raw)
+    names = _relay_names(cfg)
+    lines: list[str] = [
+        f"📋 Tagesbericht {day.isoformat()}",
+        f"{label}",
+        "",
+    ]
+
+    # --- Aufnahmen je Relais ---
+    rows: list[tuple[str, int, float, int]] = []
+    total_n = total_dur = total_size = 0
+    try:
+        import db
+
+        cur = db.get_conn().execute(
+            """SELECT relay,
+                      COUNT(*) AS n,
+                      COALESCE(SUM(duration_s), 0) AS dur,
+                      COALESCE(SUM(size), 0) AS sz
+               FROM recordings
+               WHERE start_utc >= ? AND start_utc < ?
+               GROUP BY relay
+               ORDER BY n DESC, relay ASC""",
+            (start_utc, end_utc),
+        )
+        for r in cur.fetchall():
+            rid = str(r["relay"] or "?")
+            n = int(r["n"] or 0)
+            dur = float(r["dur"] or 0)
+            sz = int(r["sz"] or 0)
+            rows.append((rid, n, dur, sz))
+            total_n += n
+            total_dur += dur
+            total_size += sz
+    except Exception as exc:  # noqa: BLE001
+        lines.append(f"Aufnahmen: Fehler ({exc})")
+        rows = []
+
+    lines.append(f"🎙 Aufnahmen: {total_n} · {_fmt_dur(total_dur)} · {_fmt_bytes(total_size)}")
+    if rows:
+        for rid, n, dur, sz in rows:
+            nm = names.get(rid, rid)
+            if nm != rid:
+                lines.append(f"• {nm} ({rid}): {n} · {_fmt_dur(dur)}")
+            else:
+                lines.append(f"• {rid}: {n} · {_fmt_dur(dur)}")
+    else:
+        lines.append("• keine Aufnahmen an diesem Tag")
+
+    # --- Speicherziele ---
+    lines.append("")
+    lines.append("💾 Speicher")
+    try:
+        from dashboard_info import storage_snapshot
+        import db as _db
+
+        snap = storage_snapshot(cfg) or {}
+        sd = snap.get("sd") or {}
+        sd_extra = ""
+        if sd.get("state") and str(sd.get("state")) not in ("normal", "ok", ""):
+            sd_extra = f" [{sd.get('state')}]"
+        lines.append(f"• SD: {_fmt_fill(sd.get('free_gb'), sd.get('total_gb'))}{sd_extra}")
+        for key, title in (("usb", "USB"), ("nas", "NAS"), ("ftp", "FTP")):
+            info = snap.get(key) or {}
+            if not info.get("enabled"):
+                continue
+            try:
+                pending = int(_db.pending_count(key))
+            except Exception:  # noqa: BLE001
+                pending = 0
+            if key == "ftp":
+                lines.append(f"• FTP: aktiv, Warteschlange {pending}")
+            else:
+                usable = "ok" if info.get("usable") else "nicht erreichbar"
+                fill = _fmt_fill(info.get("free_gb"), info.get("total_gb"))
+                lines.append(f"• {title}: {usable}, {fill}, Warteschlange {pending}")
+        if not any((snap.get(k) or {}).get("enabled") for k in ("usb", "nas", "ftp")):
+            lines.append("• keine externen Speicherziele aktiv")
+    except Exception as exc:  # noqa: BLE001
+        lines.append(f"• Speicher-Info fehlgeschlagen ({exc})")
+
+    # --- Datenbank / Transkripte ---
+    lines.append("")
+    lines.append("🗄 Datenbank / Transkripte")
+    try:
+        from dashboard_info import db_health
+        import db as _db
+
+        h = db_health("de")
+        size_kb = int(h.get("size_kb") or 0)
+        size_s = f"{size_kb / 1024:.1f} MB" if size_kb >= 1024 else f"{size_kb} kB"
+        lines.append(f"• DB: {size_s}, {int(h.get('recordings') or 0)} Aufnahmen gesamt")
+        if not h.get("ok"):
+            lines.append(f"• DB-Hinweis: {str(h.get('detail') or '')[:120]}")
+        counts = _db.transcript_counts()
+        lines.append(
+            "• Transkripte: "
+            f"pending {int(counts.get('pending') or 0)}, "
+            f"running {int(counts.get('running') or 0)}, "
+            f"done {int(counts.get('done') or 0)}, "
+            f"skip {int(counts.get('skipped') or 0)}"
+        )
+        # Fertiggestellte Transkripte am Berichtstag
+        done_day = _db.get_conn().execute(
+            """SELECT COUNT(*) FROM transcripts
+               WHERE status='done' AND updated_utc >= ? AND updated_utc < ?""",
+            (start_utc, end_utc),
+        ).fetchone()
+        lines.append(f"• Transkripte fertig am Tag: {int((done_day or [0])[0] or 0)}")
+    except Exception as exc:  # noqa: BLE001
+        lines.append(f"• DB/Transkript-Info fehlgeschlagen ({exc})")
+
+    # --- System ---
+    lines.append("")
+    lines.append("🖥 System")
+    try:
+        from dashboard_info import system_info
+        from services_ctl import all_statuses
+
+        sysi = system_info()
+        load = sysi.get("load") or [None, None, None]
+        lp = sysi.get("load_pct") or [None, None, None]
+        temp = sysi.get("temp_c")
+        mem = sysi.get("mem_used_pct")
+        lines.append(
+            f"• CPU-Last: {load[0]}/{load[1]}/{load[2]}"
+            + (f" ({lp[0]:.0f}% 1m)" if lp[0] is not None else "")
+        )
+        lines.append(
+            f"• Temperatur: {temp:.0f} °C" if temp is not None else "• Temperatur: —"
+        )
+        if mem is not None:
+            lines.append(
+                f"• RAM: {mem:.0f}% belegt"
+                + (
+                    f" ({sysi.get('mem_avail_mb')} MB frei / {sysi.get('mem_total_mb')} MB)"
+                    if sysi.get("mem_avail_mb") is not None
+                    else ""
+                )
+            )
+        lines.append(f"• Uptime: {sysi.get('uptime_human') or '—'}")
+        if sysi.get("software_version"):
+            lines.append(f"• Version: {sysi.get('software_version')}")
+        bad = []
+        for st in all_statuses():
+            if st.get("active") != "active":
+                if st.get("key") == "display" and not st.get("enabled_bool", True):
+                    continue
+                bad.append(str(st.get("label") or st.get("key")))
+        if bad:
+            lines.append("• Dienste nicht aktiv: " + ", ".join(bad))
+        else:
+            lines.append("• Dienste: alle aktiv")
+        # Auto-Neustarts (systemd NRestarts, kumuliert seit Unit-Start – Info)
+        restarts = []
+        for st in all_statuses():
+            try:
+                n = int(st.get("restarts") or 0)
+            except (TypeError, ValueError):
+                n = 0
+            if n > 0:
+                restarts.append(f"{st.get('key')}×{n}")
+        if restarts:
+            lines.append("• Auto-Neustarts (seit Unit-Start): " + ", ".join(restarts))
+    except Exception as exc:  # noqa: BLE001
+        lines.append(f"• System-Info fehlgeschlagen ({exc})")
+
+    text = "\n".join(lines).strip()
+    return text[:3900]
+
+
 def evaluate(cfg, ncfg: dict[str, Any]) -> dict[str, tuple[bool, str]]:
     """Schlüssel → (ok, Text). Nur aktivierte Ereignisse."""
     ev = ncfg["events"]
@@ -282,9 +615,17 @@ def evaluate(cfg, ncfg: dict[str, Any]) -> dict[str, tuple[bool, str]]:
                 pass
 
     if ev.get("services"):
-        for key, label in (("upload", "Upload-Dienst"), ("web", "Config-Web")):
+        for key, label in (
+            ("upload", "Upload-Dienst"),
+            ("web", "Config-Web"),
+            ("display", "Display & Audio"),
+            ("transcript", "Transkript"),
+        ):
             st = svc_status.get(key)
             if st is None:
+                continue
+            # Display darf absichtlich aus sein (disabled)
+            if key == "display" and not st.get("enabled_bool", True) and st.get("active") != "active":
                 continue
             ok = st.get("active") == "active"
             res[f"svc_{key}"] = (ok, f"{label} läuft nicht." if not ok else f"{label} läuft wieder.")
@@ -401,6 +742,33 @@ def evaluate(cfg, ncfg: dict[str, Any]) -> dict[str, tuple[bool, str]]:
             )
         except (OSError, ValueError):
             pass
+
+    if ev.get("audio"):
+        try:
+            from touchdisplay.display_config import get_local_audio_cfg
+
+            la_cfg = get_local_audio_cfg(cfg.raw)
+            if not la_cfg.get("enabled"):
+                pass
+            else:
+                with urllib.request.urlopen("http://127.0.0.1:8091/status", timeout=3) as r:  # noqa: S310
+                    panel = json.loads(r.read().decode("utf-8", errors="replace"))
+                la = panel.get("local_audio") if isinstance(panel, dict) else {}
+                if not isinstance(la, dict):
+                    la = {}
+                missing = bool(la.get("device_missing"))
+                resolved = la.get("device_resolved") is not None
+                rt = la.get("runtime") if isinstance(la.get("runtime"), dict) else {}
+                ok = (not missing) and (resolved or bool(rt.get("device_ok")))
+                detail = str(rt.get("error") or "").strip()
+                if not ok:
+                    msg = detail or "Lokal-Audio: kein USB-Audio-Gerät (fehlt oder falsch konfiguriert)."
+                else:
+                    msg = "Lokal-Audio / USB-Audio wieder bereit."
+                res["local_audio"] = (ok, msg)
+        except Exception:  # noqa: BLE001
+            # Panel unerreichbar – Display-Dienst deckt das über services ab
+            pass
     return res
 
 
@@ -434,6 +802,88 @@ class Monitor:
                 get_logger("NOTIFY").warning("Wächter-Fehler: %s", exc)
             self._stop.wait(CHECK_EVERY_S)
 
+    def _check_auto_restarts(self, *, label: str, ncfg: dict[str, Any]) -> bool:
+        """NRestarts gestiegen → Sofortmeldung (Watchdog/Crash), mit Dedup gegen Stall-Alarm."""
+        if not (ncfg.get("events") or {}).get("restarts", True):
+            return False
+        changed = False
+        try:
+            from services_ctl import SERVICE_LABELS, all_statuses
+
+            statuses = all_statuses()
+        except Exception:  # noqa: BLE001
+            return False
+        for st in statuses:
+            key = str(st.get("key") or "")
+            if not key:
+                continue
+            try:
+                n = int(st.get("restarts") or 0)
+            except (TypeError, ValueError):
+                n = 0
+            sk = f"nrestart_{key}"
+            prev = self.state.setdefault(sk, {})
+            if "count" not in prev:
+                prev_n = -1
+            else:
+                try:
+                    prev_n = int(prev.get("count"))
+                except (TypeError, ValueError):
+                    prev_n = -1
+            if prev_n < 0:
+                # Baseline beim ersten Lauf – kein Alarm für Historie
+                prev["count"] = n
+                changed = True
+                continue
+            if n <= prev_n:
+                if prev.get("count") != n:
+                    prev["count"] = n
+                    changed = True
+                continue
+            prev["count"] = n
+            changed = True
+            if _recent_restart_alert(key):
+                continue
+            svc = SERVICE_NOTIFY_LABELS.get(key) or SERVICE_LABELS.get(key) or key
+            result = str(st.get("result") or "") or "?"
+            delta = n - prev_n
+            reason = (
+                f"systemd hat den Dienst automatisch neu gestartet "
+                f"(×{delta}, NRestarts={n}, Result={result})."
+            )
+            _mark_restart_alert(key)
+            good, msg = send(f"♻️ {label}\n{svc}: {reason}")
+            _log(f"NRestarts-Alarm {key}: {'ok' if good else msg}")
+        return changed
+
+    def _maybe_send_daily(self, *, cfg, ncfg: dict[str, Any], label: str) -> bool:
+        """Einmal pro lokalem Kalendertag nach daily_hour den Bericht für gestern senden."""
+        if not (ncfg.get("events") or {}).get("daily", True):
+            return False
+        now_local = datetime.now().astimezone()
+        hour = int(ncfg.get("daily_hour") or 0)
+        # Noch vor der gewünschten Stunde → warten
+        if now_local.hour < hour:
+            return False
+        # Nachholfenster nicht endlos (bis DAILY_SEND_UNTIL_HOUR)
+        if now_local.hour > DAILY_SEND_UNTIL_HOUR:
+            return False
+        yday = (now_local.date() - timedelta(days=1)).isoformat()
+        st = self.state.setdefault("daily", {})
+        if st.get("sent_for") == yday:
+            return False
+        try:
+            text = build_daily_summary(cfg, for_day=now_local.date() - timedelta(days=1))
+            good, msg = send(text)
+            _log(f"Tagesbericht {yday}: {'ok' if good else msg}")
+            if good:
+                st["sent_for"] = yday
+                st["sent_at"] = time.time()
+                return True
+        except Exception as exc:  # noqa: BLE001
+            get_logger("NOTIFY").warning("Tagesbericht fehlgeschlagen: %s", exc)
+        return False
+
     def tick(self) -> None:
         from config_loader import load_config
 
@@ -443,8 +893,18 @@ class Monitor:
             return
         label = _station_label(cfg.raw)
         now = time.time()
-        res = evaluate(cfg, ncfg)
         changed = False
+        try:
+            if self._check_auto_restarts(label=label, ncfg=ncfg):
+                changed = True
+        except Exception as exc:  # noqa: BLE001
+            get_logger("NOTIFY").warning("NRestarts-Check: %s", exc)
+        try:
+            if self._maybe_send_daily(cfg=cfg, ncfg=ncfg, label=label):
+                changed = True
+        except Exception as exc:  # noqa: BLE001
+            get_logger("NOTIFY").warning("Tagesbericht-Check: %s", exc)
+        res = evaluate(cfg, ncfg)
         for key, item in res.items():
             if len(item) >= 3:
                 ok, text, level = item[0], item[1], item[2]

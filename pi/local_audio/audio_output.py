@@ -62,20 +62,34 @@ class AlsaOutputSink:
 
     def status(self) -> dict:
         with self._lock:
-            return {
-                "playing": self._playing and not self._file_hold,
-                "muted": self._muted,
-                "volume": self._volume,
-                "device": self._device,
-                "relay_id": "" if self._file_hold else self._relay_id,
-                "monitored_relays": list(self._monitored),
-                "monitoring": bool(self._monitored) and not self._file_hold,
-                "error": self._error,
-                "device_ok": self._last_device_ok,
-                "latency_ms": self._latency_ms,
-                "stream_connected": bool(self._stream and self._stream.connected),
-                "file_hold": self._file_hold,
-            }
+            dev = self._device
+            last_ok = self._last_device_ok
+            err = self._error
+            playing = self._playing and not self._file_hold
+            muted = self._muted
+            volume = self._volume
+            relay_id = "" if self._file_hold else self._relay_id
+            monitored = list(self._monitored)
+            monitoring = bool(self._monitored) and not self._file_hold
+            latency_ms = self._latency_ms
+            stream_connected = bool(self._stream and self._stream.connected)
+            file_hold = self._file_hold
+        # Präsenz unabhängig von offenem aplay (Idle ≠ fehlendes Gerät)
+        present = bool(resolve_device(dev)) if str(dev or "").strip() else False
+        return {
+            "playing": playing,
+            "muted": muted,
+            "volume": volume,
+            "device": dev,
+            "relay_id": relay_id,
+            "monitored_relays": monitored,
+            "monitoring": monitoring,
+            "error": err,
+            "device_ok": present or last_ok,
+            "latency_ms": latency_ms,
+            "stream_connected": stream_connected,
+            "file_hold": file_hold,
+        }
 
     def suspend_for_file(self) -> None:
         """Live-Ausgabe freigeben (ALSA), Beobachtungsliste behalten."""

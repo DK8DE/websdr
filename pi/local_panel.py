@@ -31,6 +31,10 @@ from local_audio.audio_devices import list_output_devices, resolve_device  # noq
 from local_audio.audio_output import AlsaOutputSink  # noqa: E402
 from local_audio.file_player import FilePlayer  # noqa: E402
 from local_audio.live_stream import fetch_live_spectrum, fetch_live_status  # noqa: E402
+from sd_notify import ready as sd_ready  # noqa: E402
+from sd_notify import stopping as sd_stopping  # noqa: E402
+from sd_notify import watchdog as sd_watchdog  # noqa: E402
+from sd_notify import watchdog_interval_s  # noqa: E402
 from touchdisplay.display_app import DisplayApp  # noqa: E402
 from touchdisplay.display_config import (  # noqa: E402
     get_local_audio_cfg,
@@ -456,20 +460,46 @@ def main() -> int:
 
     if not panel_wanted(raw):
         log.info("local_audio und touchdisplay deaktiviert – beende.")
+        # Type=notify: READY senden, sonst hängt systemd bis TimeoutStart
+        sd_ready()
         return 0
 
     panel.start()
+    sd_ready()
+    wd_every = watchdog_interval_s() or 30.0
+    exit_code = 0
 
     def _shutdown(signum: int, _frame: Any) -> None:
         log.info("Signal %s – beende Local-Panel", signum)
+        sd_stopping()
         panel.stop()
         sys.exit(0)
 
     signal.signal(signal.SIGTERM, _shutdown)
     signal.signal(signal.SIGINT, _shutdown)
 
-    while True:
-        time.sleep(1.0)
+    try:
+        while not panel._stop.is_set():
+            # Touchdisplay-Thread tot trotz enabled → hart neu
+            disp = panel.display
+            if disp is not None:
+                thr = getattr(disp, "_thread", None)
+                if disp.ok and thr is not None and not thr.is_alive():
+                    log.error("Touchdisplay-Thread gestorben – Neustart")
+                    try:
+                        from notify_telegram import alert_restart
+
+                        alert_restart("display", "Touchdisplay-Thread ist gestorben.")
+                    except Exception:
+                        pass
+                    exit_code = 1
+                    break
+            sd_watchdog()
+            time.sleep(wd_every)
+    finally:
+        sd_stopping()
+        panel.stop()
+    return exit_code
 
 
 if __name__ == "__main__":

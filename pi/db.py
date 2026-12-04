@@ -527,21 +527,22 @@ def enqueue_transcript(
             (stem, "pending", "", now, now),
         )
         return "pending"
-    # running/done nie per Race überschreiben (multi_rx vs. Worker)
+    # running/done/skipped nie per Race überschreiben (multi_rx / Backfill vs. Worker)
+    # skipped = bewusst kein Retry (VAD/kein Sprache); error darf erneut pending werden
     get_conn().execute(
         """INSERT INTO transcripts(stem,status,error,created_utc,updated_utc)
            VALUES(?,?,?,?,?)
            ON CONFLICT(stem) DO UPDATE SET
              status=CASE
-               WHEN transcripts.status IN ('done','running') THEN transcripts.status
+               WHEN transcripts.status IN ('done','running','skipped') THEN transcripts.status
                ELSE 'pending'
              END,
              error=CASE
-               WHEN transcripts.status IN ('done','running') THEN transcripts.error
+               WHEN transcripts.status IN ('done','running','skipped') THEN transcripts.error
                ELSE ''
              END,
              updated_utc=CASE
-               WHEN transcripts.status IN ('done','running') THEN transcripts.updated_utc
+               WHEN transcripts.status IN ('done','running','skipped') THEN transcripts.updated_utc
                ELSE excluded.updated_utc
              END""",
         (stem, "pending", "", now, now),
@@ -549,30 +550,81 @@ def enqueue_transcript(
     return "pending"
 
 
-def reset_stale_running_transcripts() -> int:
-    """Nach Worker-Neustart hängende 'running'-Jobs wieder auf pending."""
+def reset_stale_running_transcripts(max_age_s: float = 0) -> int:
+    """
+    Hängende 'running'-Jobs → pending.
+    max_age_s=0: alle (Worker-Start). Sonst nur älter als max_age_s.
+    """
     with tx() as c:
-        c.execute(
-            "UPDATE transcripts SET status='pending', error='', updated_utc=? WHERE status='running'",
-            (utc_now(),),
-        )
+        if float(max_age_s or 0) <= 0:
+            c.execute(
+                "UPDATE transcripts SET status='pending', error='', updated_utc=? WHERE status='running'",
+                (utc_now(),),
+            )
+        else:
+            cutoff = _utc_ago(float(max_age_s))
+            c.execute(
+                "UPDATE transcripts SET status='pending', error='', updated_utc=? "
+                "WHERE status='running' AND updated_utc < ?",
+                (utc_now(), cutoff),
+            )
         return int(c.execute("SELECT changes()").fetchone()[0])
 
 
-def claim_next_transcript() -> Optional[str]:
+def claim_next_transcript(
+    *,
+    for_vad_sweep: bool = False,
+    max_duration_s: Optional[float] = None,
+    leave_short_to_sorter: bool = False,
+) -> Optional[str]:
     """Nächstes pending-Stem atomar auf running setzen (kurze Dateien zuerst)."""
     with tx() as c:
-        row = c.execute(
-            """SELECT t.stem
-               FROM transcripts t
-               LEFT JOIN recordings r ON r.stem = t.stem
-               WHERE t.status='pending'
-               ORDER BY
-                 CASE WHEN COALESCE(r.duration_s, 1e9) <= 60 THEN 0 ELSE 1 END,
-                 COALESCE(r.duration_s, 1e9) ASC,
-                 t.updated_utc ASC
-               LIMIT 1"""
-        ).fetchone()
+        args: list[Any] = []
+        if for_vad_sweep:
+            # Sortierer: nur kurze, noch nicht VAD-geprüfte Clips
+            dur_sql = ""
+            if max_duration_s is not None and float(max_duration_s) > 0:
+                dur_sql = " AND COALESCE(r.duration_s, 0) > 0 AND r.duration_s <= ?"
+                args.append(float(max_duration_s))
+            row = c.execute(
+                f"""SELECT t.stem
+                   FROM transcripts t
+                   LEFT JOIN recordings r ON r.stem = t.stem
+                   WHERE t.status='pending'
+                     AND IFNULL(t.error,'') NOT LIKE 'vad:ok%'
+                     {dur_sql}
+                   ORDER BY
+                     COALESCE(r.duration_s, 1e9) ASC,
+                     t.updated_utc ASC
+                   LIMIT 1""",
+                tuple(args),
+            ).fetchone()
+        else:
+            # Whisper: VAD-ok zuerst; kurze ungeprüfte dem Sorter lassen
+            leave_sql = ""
+            if leave_short_to_sorter and max_duration_s is not None and float(max_duration_s) > 0:
+                leave_sql = (
+                    " AND ("
+                    "IFNULL(t.error,'') LIKE 'vad:ok%' "
+                    "OR COALESCE(r.duration_s, 1e9) > ? "
+                    "OR COALESCE(r.duration_s, 0) <= 0"
+                    ")"
+                )
+                args.append(float(max_duration_s))
+            row = c.execute(
+                f"""SELECT t.stem
+                   FROM transcripts t
+                   LEFT JOIN recordings r ON r.stem = t.stem
+                   WHERE t.status='pending'
+                     {leave_sql}
+                   ORDER BY
+                     CASE WHEN IFNULL(t.error,'') LIKE 'vad:ok%' THEN 0 ELSE 1 END,
+                     CASE WHEN COALESCE(r.duration_s, 1e9) <= 60 THEN 0 ELSE 1 END,
+                     COALESCE(r.duration_s, 1e9) ASC,
+                     t.updated_utc ASC
+                   LIMIT 1""",
+                tuple(args),
+            ).fetchone()
         if not row:
             return None
         stem = row["stem"]
@@ -583,6 +635,25 @@ def claim_next_transcript() -> Optional[str]:
         if c.execute("SELECT changes()").fetchone()[0] != 1:
             return None
         return stem
+
+
+def release_transcript_vad_ok(stem: str) -> None:
+    """Nach VAD-Precheck mit Sprache: pending + Markierung, kein erneuter Sweep."""
+    stem = str(stem or "").strip()
+    if not stem:
+        return
+    get_conn().execute(
+        "UPDATE transcripts SET status='pending', error='vad:ok', updated_utc=? "
+        "WHERE stem=? AND status='running'",
+        (utc_now(), stem),
+    )
+
+
+def peek_pending_transcript_count() -> int:
+    row = get_conn().execute(
+        "SELECT COUNT(*) AS n FROM transcripts WHERE status='pending'"
+    ).fetchone()
+    return int(row["n"] if row else 0)
 
 
 def rebuild_transcripts_fts(conn: Optional[sqlite3.Connection] = None) -> int:
@@ -715,6 +786,45 @@ def mark_transcript_error(stem: str, error: str) -> None:
     )
 
 
+def mark_transcript_skipped(stem: str, reason: str) -> None:
+    """Als übersprungen markieren (kein Retry/Backfill-Zwang)."""
+    get_conn().execute(
+        "UPDATE transcripts SET status='skipped', error=?, text='', updated_utc=? WHERE stem=?",
+        ((reason or "übersprungen")[:500], utc_now(), stem),
+    )
+
+
+def mark_transcript_timeout(stem: str) -> str:
+    """
+    Timeout zählen. Nach 3 Timeouts → skipped (nicht erneut Backfill).
+    Rückgabe: 'error' | 'skipped'
+    """
+    stem = str(stem or "").strip()
+    if not stem:
+        return "error"
+    row = get_conn().execute(
+        "SELECT error FROM transcripts WHERE stem=?", (stem,)
+    ).fetchone()
+    prev = str((row["error"] if row else "") or "")
+    n = 1
+    if "Timeout" in prev:
+        import re
+
+        m = re.search(r"Timeout\s*\((\d+)\)", prev)
+        n = int(m.group(1)) + 1 if m else 2
+    if n >= 3:
+        get_conn().execute(
+            "UPDATE transcripts SET status='skipped', error=?, updated_utc=? WHERE stem=?",
+            (f"Timeout ({n}×) – dauerhaft übersprungen", utc_now(), stem),
+        )
+        return "skipped"
+    get_conn().execute(
+        "UPDATE transcripts SET status='error', error=?, updated_utc=? WHERE stem=?",
+        (f"Timeout ({n})", utc_now(), stem),
+    )
+    return "error"
+
+
 def get_transcript(stem: str) -> Optional[sqlite3.Row]:
     return get_conn().execute("SELECT * FROM transcripts WHERE stem=?", (stem,)).fetchone()
 
@@ -762,7 +872,11 @@ def backfill_transcripts(
         "WHERE r.local_present=1 "
     )
     if not force:
-        sql += "AND (t.stem IS NULL OR t.status IN ('error','skipped','')) "
+        # Nur echte Fehler erneut versuchen – VAD-/bewusst skipped nicht recyclen
+        sql += (
+            "AND (t.stem IS NULL OR t.status IN ('error','')) "
+            "AND IFNULL(t.error,'') NOT LIKE '%dauerhaft übersprungen%' "
+        )
     sql += f"ORDER BY r.start_utc {order_sql} LIMIT ?"
     rows = get_conn().execute(sql, (fetch_n,)).fetchall()
     queued = skipped = already = 0

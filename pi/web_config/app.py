@@ -95,6 +95,9 @@ from sd_guard import (  # noqa: E402
     get_sd_guard_cfg,
     read_status as read_sd_status,
 )
+from sd_notify import WatchdogPinger  # noqa: E402
+from sd_notify import ready as sd_ready  # noqa: E402
+from sd_notify import stopping as sd_stopping  # noqa: E402
 from config_bundle import (  # noqa: E402
     MAX_IMPORT_BYTES,
     apply_import,
@@ -254,7 +257,7 @@ def i18n_catalogs_js():
 
 @app.before_request
 def _i18n_before_request():
-    if request.endpoint in ("static", "i18n_catalogs_js", "live_status"):
+    if request.endpoint in ("static", "i18n_catalogs_js", "live_status", "api_health"):
         g.locale = "de"
         return
     default = _cached_ui_default_lang()
@@ -1633,6 +1636,36 @@ def backup_page():
             _flash("backup.ftp_only_acked_ok", "ok")
             return redirect(url_for("backup_page"))
 
+        if section == "backup_schedule":
+            from backup_schedule import get_backup_cfg, parse_times, run_scheduled_backup
+            from config_loader import save_config
+
+            loc = getattr(g, "locale", "de")
+            if action == "run_now":
+                info = run_scheduled_backup(raw, tag="manual", notify=True)
+                if info.get("ok"):
+                    extra = ""
+                    disks = list(info.get("disks") or []) + list(info.get("config_disks") or [])
+                    if disks:
+                        extra = " → " + ", ".join(disks)
+                    flash(i18n_t("backup.schedule_run_ok", loc, name=info.get("name", "")) + extra, "ok")
+                else:
+                    flash(i18n_t("backup.schedule_run_err", loc, err=info.get("error", "?")), "err")
+                return redirect(url_for("backup_page") + "#backup-schedule-card")
+
+            cfg = _cfg()
+            b = get_backup_cfg(cfg.raw)
+            b["schedule_enabled"] = "backup_schedule_enabled" in request.form
+            try:
+                b["interval_days"] = min(30, max(1, int(request.form.get("backup_interval_days") or 1)))
+            except ValueError:
+                b["interval_days"] = 1
+            b["times"] = parse_times(request.form.get("backup_times") or "")
+            cfg.raw["backup"] = b
+            save_config(cfg, cfg.path)
+            flash(i18n_t("backup.schedule_saved", loc), "ok")
+            return redirect(url_for("backup_page") + "#backup-schedule-card")
+
         if section == "disk_secrets":
             from storage_backup import set_backup_include_secrets, mirror_all
 
@@ -1737,11 +1770,14 @@ def backup_page():
 
             loc = getattr(g, "locale", "de")
             if action == "backup":
-                info = db_backup.backup_now(raw, tag="manual")
+                from backup_schedule import run_scheduled_backup
+
+                info = run_scheduled_backup(raw, tag="manual", notify=True)
                 if info.get("ok"):
+                    disks = list(info.get("disks") or []) + list(info.get("config_disks") or [])
                     flash(
                         i18n_t("db.backup_ok", loc, name=info.get("name", ""))
-                        + (f" → {', '.join(info.get('disks') or [])}" if info.get("disks") else ""),
+                        + (f" → {', '.join(disks)}" if disks else ""),
                         "ok",
                     )
                 else:
@@ -1864,10 +1900,12 @@ def backup_page():
 
     db_info: dict = {}
     db_snaps: list = []
+    backup_sched: dict = {"cfg": {"schedule_enabled": True, "interval_days": 1, "times": ["03:00"]}, "times_form": "03:00", "now_local": "", "next": "", "last_slot": ""}
     try:
         import db as _db
         import db_backup
         import db_migrate
+        from backup_schedule import schedule_status
 
         ms = db_migrate.migration_status()
         ok_i, msg_i = _db.integrity_ok(quick=True)
@@ -1888,6 +1926,7 @@ def backup_page():
         }
         db_snaps = db_backup.list_snapshots(cfg.raw)
         db_cfg_hist = _db.config_history_list(15)
+        backup_sched = schedule_status(cfg.raw)
     except Exception as exc:  # noqa: BLE001
         db_info = {"error": str(exc)}
         db_cfg_hist = []
@@ -1897,6 +1936,7 @@ def backup_page():
         db_info=db_info,
         db_snaps=db_snaps,
         db_cfg_hist=db_cfg_hist,
+        backup_sched=backup_sched,
         max_kb=MAX_IMPORT_BYTES // 1000,
         last_backups=last,
         ftp_only_reminder=needs_manual_export_reminder(cfg.raw),
@@ -2050,6 +2090,9 @@ def services_page():
     tr_view = {
         **tr,
         "model_present": _Path(tr.get("model_path") or "").expanduser().is_file(),
+        "vad_model_present": _Path((tr.get("vad") or {}).get("model_path") or "")
+        .expanduser()
+        .is_file(),
     }
     return render_template(
         "services.html",
@@ -2113,10 +2156,42 @@ def transcript_settings_save():
         block["threads"] = max(1, min(4, int(request.form.get("tr_threads") or 2)))
     except ValueError:
         block["threads"] = 2
+    block["dynamic"] = "tr_dynamic" in request.form
+    try:
+        block["threads_max"] = max(
+            int(block["threads"]),
+            min(4, int(request.form.get("tr_threads_max") or block["threads"])),
+        )
+    except ValueError:
+        block["threads_max"] = int(block["threads"])
+    try:
+        block["dynamic_pending"] = max(2, min(200, int(request.form.get("tr_dyn_pending") or 8)))
+    except ValueError:
+        block["dynamic_pending"] = 8
     try:
         block["min_duration_s"] = max(0.0, float(request.form.get("tr_min_dur") or 2.5))
     except ValueError:
         block["min_duration_s"] = 2.5
+    from transcripts import DEFAULT_VAD as _DEFAULT_VAD
+    from runtime_home import HOME as _HOME_VAD
+
+    vd = dict(_DEFAULT_VAD)
+    if isinstance(block.get("vad"), dict):
+        vd.update(block["vad"])
+    vd["enabled"] = "tr_vad" in request.form
+    vd["prefilter"] = "tr_vad_pre" in request.form
+    try:
+        vd["threshold"] = max(0.15, min(0.95, float(request.form.get("tr_vad_thr") or 0.55)))
+    except ValueError:
+        vd["threshold"] = 0.55
+    try:
+        vd["min_speech_ms"] = max(
+            80.0, min(5000.0, float(request.form.get("tr_vad_ms") or 250))
+        )
+    except ValueError:
+        vd["min_speech_ms"] = 250.0
+    vd["model_path"] = str(_HOME_VAD / "models" / "ggml-silero-v6.2.0.bin")
+    block["vad"] = vd
     bf = dict(block.get("backfill") or {})
     bf["enabled"] = "tr_backfill" in request.form
     try:
@@ -2156,12 +2231,24 @@ def transcript_settings_save():
         except Exception:
             pass
 
-    # Nice/CPU-Drop-in (systemd) wenn Nice/Threads geändert oder Neustart
+    # Nice/CPU-Drop-in: Quota am Maximum (dynamic → threads_max), damit Hochskalieren geht
     new_nice = int(block["nice"])
     new_threads = int(block["threads"])
+    quota_threads = (
+        int(block.get("threads_max") or new_threads)
+        if block.get("dynamic")
+        else new_threads
+    )
+    prev_quota = (
+        int(prev.get("threads_max") or prev.get("threads") or 2)
+        if prev.get("dynamic")
+        else int(prev.get("threads") or 2)
+    )
     if (
         new_nice != int(prev.get("nice") or 15)
         or new_threads != int(prev.get("threads") or 2)
+        or bool(block.get("dynamic")) != bool(prev.get("dynamic"))
+        or quota_threads != prev_quota
         or action == "save_restart"
     ):
         try:
@@ -2170,7 +2257,7 @@ def transcript_settings_save():
             script = _H / "bin" / "transcript_svc_apply.sh"
             if script.is_file():
                 subprocess.run(
-                    ["sudo", "-n", "bash", str(script), str(new_nice), str(new_threads)],
+                    ["sudo", "-n", "bash", str(script), str(new_nice), str(quota_threads)],
                     capture_output=True,
                     text=True,
                     timeout=60,
@@ -2246,6 +2333,7 @@ def notifications_save():
         ("reminder_h", "tg_reminder"),
         ("temp_c", "tg_temp"),
         ("pending_min", "tg_pending"),
+        ("daily_hour", "tg_daily_hour"),
         ("archive_warn_pct", "tg_archive_warn"),
         ("archive_error_pct", "tg_archive_error"),
     ):
@@ -2307,6 +2395,17 @@ def notifications_save():
         banner_cat = "ok" if ok else "err"
         banner_msg = i18n_t("notify.test_ok", loc) if ok else i18n_t("notify.test_err", loc, err=msg)
         log_detail = "test_ok" if ok else f"test_fail: {str(msg).replace(chr(10), ' ')[:120]}"
+    elif action == "daily":
+        try:
+            # Manuell: laufender Lokal-Tag; automatisch um Mitternacht: abgeschlossener Vortag
+            today = datetime.now().astimezone().date()
+            text = nt.build_daily_summary(_cfg(), for_day=today)
+            ok, msg = nt.send(text)
+        except Exception as exc:  # noqa: BLE001
+            ok, msg = False, str(exc)
+        banner_cat = "ok" if ok else "err"
+        banner_msg = i18n_t("notify.daily_ok", loc) if ok else i18n_t("notify.daily_err", loc, err=msg)
+        log_detail = "daily_ok" if ok else f"daily_fail: {str(msg).replace(chr(10), ' ')[:120]}"
     else:
         if cred["bot_token"]:
             ok, who = nt.bot_info(cred["bot_token"])
@@ -2622,6 +2721,7 @@ def _apply_player_form(raw: dict, cfg, note, log) -> dict:
     pl["hide_header"] = "player_hide_header" in request.form
     pl["hide_footer"] = "player_hide_footer" in request.form
     pl["marks_enabled"] = "player_marks_enabled" in request.form
+    pl["show_transcripts"] = "player_show_transcripts" in request.form
     pl["calendar_open"] = "player_calendar_open" in request.form
     pl["start_zoom_min"] = normalize_zoom_min(request.form.get("player_start_zoom"))
     pl["default_theme"] = normalize_theme(request.form.get("player_default_theme"))
@@ -4007,7 +4107,7 @@ def api_update_dismiss():
 
 @app.route("/api/health")
 def api_health():
-    """Leichtgewichtiger Ping für Reconnect-Polling nach Update/Neustart (ohne Login)."""
+    """Alive-Check: Reconnect nach Update + systemd-Watchdog (ohne Login)."""
     return jsonify({"ok": True}), 200, {"Cache-Control": "no-store"}
 
 
@@ -4147,25 +4247,74 @@ def main():
     port = int(env_str("WEBSDR_WEB_PORT", "AUFZEICHNEN_WEB_PORT", default="8088"))
     log = get_logger("WEB")
     log.info("Lokale Config-UI startet auf Port %s (%s)", port, CONFIG_PATH)
-    # Waitress: mehrere Threads, unter Last robuster als Werkzeug-Devserver
-    try:
-        from waitress import serve
 
-        threads = int(env_str("WEBSDR_WEB_THREADS", "AUFZEICHNEN_WEB_THREADS", default="12"))
-        log.info("Waitress threads=%s", threads)
-        serve(
-            app,
-            host=host,
-            port=port,
-            threads=max(4, threads),
-            channel_timeout=60,
-            cleanup_interval=15,
-            connection_limit=40,
-            ident="aufzeichnen-web",
-        )
-    except ImportError:
-        log.warning("waitress fehlt – Fallback auf Flask-Devserver (threaded)")
-        app.run(host=host, port=port, debug=False, threaded=True)
+    health_url = f"http://127.0.0.1:{port}/api/health"
+    fail_streak = {"n": 0}
+
+    def _web_healthy() -> bool:
+        try:
+            with urllib.request.urlopen(health_url, timeout=3) as resp:
+                if int(getattr(resp, "status", 200) or 200) >= 500:
+                    fail_streak["n"] += 1
+                else:
+                    fail_streak["n"] = 0
+        except Exception:
+            fail_streak["n"] += 1
+        # ein paar Fehlschläge tolerieren (Start/kurze Last)
+        if fail_streak["n"] >= 3:
+            log.error("Web-Health fehlgeschlagen (%s×) – Watchdog-Ping gestoppt", fail_streak["n"])
+            if fail_streak["n"] == 3:
+                try:
+                    from notify_telegram import alert_restart
+
+                    alert_restart(
+                        "web",
+                        "Health-Check /api/health mehrfach fehlgeschlagen – Watchdog greift.",
+                    )
+                except Exception:
+                    pass
+            return False
+        return True
+
+    try:
+        from cpu_monitor import ensure_started as _cpu_mon_start
+
+        _cpu_mon_start()
+    except Exception:
+        pass
+
+    pinger = WatchdogPinger(healthy=_web_healthy, name="web-watchdog")
+    sd_ready()
+    # erst nach Listen pingen: kurz verzögern, bis Port offen ist
+    def _start_pinger() -> None:
+        time.sleep(2.0)
+        pinger.start()
+
+    threading.Thread(target=_start_pinger, name="web-wd-start", daemon=True).start()
+
+    try:
+        # Waitress: mehrere Threads, unter Last robuster als Werkzeug-Devserver
+        try:
+            from waitress import serve
+
+            threads = int(env_str("WEBSDR_WEB_THREADS", "AUFZEICHNEN_WEB_THREADS", default="12"))
+            log.info("Waitress threads=%s", threads)
+            serve(
+                app,
+                host=host,
+                port=port,
+                threads=max(4, threads),
+                channel_timeout=60,
+                cleanup_interval=15,
+                connection_limit=40,
+                ident="aufzeichnen-web",
+            )
+        except ImportError:
+            log.warning("waitress fehlt – Fallback auf Flask-Devserver (threaded)")
+            app.run(host=host, port=port, debug=False, threaded=True)
+    finally:
+        sd_stopping()
+        pinger.stop()
 
 
 if __name__ == "__main__":

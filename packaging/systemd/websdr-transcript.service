@@ -6,7 +6,10 @@ StartLimitIntervalSec=600
 StartLimitBurst=10
 
 [Service]
-Type=simple
+Type=notify
+NotifyAccess=main
+# Kein Watchdog-Ping trotz pending → systemd startet neu
+WatchdogSec=180
 User=__WEBSDR_USER__
 Group=__WEBSDR_USER__
 WorkingDirectory=/home/__WEBSDR_USER__/websdr
@@ -14,14 +17,17 @@ Environment=PYTHONUNBUFFERED=1
 Environment=LD_LIBRARY_PATH=/home/__WEBSDR_USER__/websdr/lib
 ExecStart=/home/__WEBSDR_USER__/websdr/venv/bin/python -u /home/__WEBSDR_USER__/websdr/bin/transcript_worker.py
 Restart=always
-RestartSec=45
+RestartSec=20
 # Empfang/Streams/Aufnahme haben Vorrang (niedrigeres Nice, höheres CPUWeight)
 Nice=15
 CPUWeight=20
-# Max. ~2 Kerne (passt zu whisper -t 2); Rest bleibt für RX/Audio/Web
+# Max. ~2 Kerne; Rest bleibt für RX/Audio/Web
 CPUQuota=200%
 IOSchedulingClass=best-effort
 IOSchedulingPriority=7
+# Hängende Whisper-Kinder mitnehmen
+KillMode=control-group
+TimeoutStopSec=30
 
 StandardOutput=journal
 StandardError=journal

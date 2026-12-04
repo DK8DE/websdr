@@ -41,6 +41,7 @@ from iq_channel import (  # noqa: E402
 from live_hub import LiveHub  # noqa: E402
 from mp3_recorder import Mp3Recorder, wait_for_pending  # noqa: E402
 from runtime_home import HOME  # noqa: E402
+from sd_notify import ProgressWatch  # noqa: E402
 from sd_notify import ready as sd_ready  # noqa: E402
 from sd_notify import stopping as sd_stopping  # noqa: E402
 from sd_notify import watchdog as sd_watchdog  # noqa: E402
@@ -342,6 +343,7 @@ def run_receiver_pipeline(
     stop: threading.Event,
     seconds: float,
     recording_enabled: bool = True,
+    iq_progress: Optional[ProgressWatch] = None,
 ) -> None:
     """Ein Empfänger: IQ → Channelizer → Demod/Squelch/Rekorder."""
     log = get_logger("RECORDER")
@@ -528,6 +530,8 @@ def run_receiver_pipeline(
                 continue
 
             samples_total += len(iq)
+            if iq_progress is not None:
+                iq_progress.mark()
             now = time.time()
 
             # HF-Spektrum für alle Kanäle dieses Empfängers, sobald jemand Spektrum will
@@ -770,6 +774,11 @@ def main() -> int:
 
     pipelines: list[threading.Thread] = []
     errors: list[BaseException] = []
+    iq_progress = ProgressWatch()
+    # Kein IQ trotz laufender Pipeline → USB/Soapy hängt; Exit → systemd neu
+    iq_stall_s = float((cfg.raw.get("sdr") or {}).get("iq_stall_s") or 120.0)
+    iq_stall_s = max(30.0, iq_stall_s)
+    stalled = False
 
     def _run_one(rx: dict) -> None:
         rid = str(rx.get("id") or "")
@@ -784,6 +793,7 @@ def main() -> int:
                 stop=stop,
                 seconds=float(args.seconds or 0),
                 recording_enabled=recording_enabled,
+                iq_progress=iq_progress,
             )
         except BaseException as exc:  # noqa: BLE001
             errors.append(exc)
@@ -813,6 +823,25 @@ def main() -> int:
     try:
         while any(t.is_alive() for t in pipelines) and not stop.is_set():
             time.sleep(0.5)
+            idle = iq_progress.idle_s()
+            if idle > iq_stall_s:
+                log.error(
+                    "Empfang stockt: kein IQ seit %.0fs (Limit %.0fs) – Neustart",
+                    idle,
+                    iq_stall_s,
+                )
+                try:
+                    from notify_telegram import alert_restart
+
+                    alert_restart(
+                        "multi-rx",
+                        f"Kein IQ seit {idle:.0f}s (Limit {iq_stall_s:.0f}s).",
+                    )
+                except Exception:
+                    pass
+                stalled = True
+                stop.set()
+                break
             if wd_every and time.time() >= next_watchdog:
                 sd_watchdog()
                 next_watchdog = time.time() + wd_every
@@ -829,6 +858,8 @@ def main() -> int:
             pass
         log.info("Empfang beendet")
 
+    if stalled:
+        return 1
     if errors:
         for exc in errors:
             log.error("Pipeline-Fehler: %s", exc)
