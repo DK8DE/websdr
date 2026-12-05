@@ -154,12 +154,23 @@ def draw_header(
     draw.line([0, HEADER_H - 1, w, HEADER_H - 1], fill=theme.rgb("line"))
     hb = HEADER_H - 1  # nutzbare Höhe über der Trennlinie
     draw_antenna_icon(draw, 3, 7, theme.rgb("accent"))
-    clock_area = 78
+    # Rechts: Uhren nebeneinander (font_md), dann SDR-Badge ganz rechts
+    font_c = theme.font_md
+    pad_r = 4
+    gap = 8
     bw = 78
-    gap = 6
-    bx = w - clock_area - gap - bw
-    title_text = fit_text(draw, title or "WebSDR", theme.font_lg, max(80, bx - 40))
+    line_l = f"{_t(locale, 'lcd.clock_local')} {clock_local}"
+    line_u = f"UTC {clock_utc}"
+    tw_l = _text_w(draw, line_l, font_c)
+    tw_u = _text_w(draw, line_u, font_c)
+    clock_gap = 10
+    clocks_w = tw_l + clock_gap + tw_u
+    bx = w - pad_r - bw
+    clock_x0 = bx - gap - clocks_w
+    title_text = fit_text(draw, title or "WebSDR", theme.font_lg, max(80, clock_x0 - 40))
     draw_text_vcenter(draw, 35, 0, hb, title_text, theme.font_lg, text)
+    draw_text_vcenter(draw, clock_x0, 0, hb, line_l, font_c, text)
+    draw_text_vcenter(draw, clock_x0 + tw_l + clock_gap, 0, hb, line_u, font_c, muted)
     badge = _t(locale, "lcd.sdr_ok" if sdr_ok else "lcd.sdr_none")
     box = (bx, 5, bx + bw, hb - 5)
     draw.rounded_rectangle(
@@ -167,15 +178,6 @@ def draw_header(
         fill=theme.rgb("status_ok") if sdr_ok else theme.rgb("status_error"),
     )
     draw_text_centered(draw, box, badge, theme.font_badge, theme.rgb("status_text"))
-    # Zwei Uhren rechts: Lokal oben, UTC unten
-    font_c = theme.font_xs
-    pad_r = 4
-    line_l = f"{_t(locale, 'lcd.clock_local')} {clock_local}"
-    line_u = f"UTC {clock_utc}"
-    tw_l = _text_w(draw, line_l, font_c)
-    tw_u = _text_w(draw, line_u, font_c)
-    _text(draw, (w - pad_r - tw_l, 3), line_l, font_c, text)
-    _text(draw, (w - pad_r - tw_u, 18), line_u, font_c, muted)
 
 
 ROW_H = 56
