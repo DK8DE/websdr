@@ -37,16 +37,23 @@ CUDA: pip-Pakete `nvidia-cublas-cu12` / `nvidia-cuda-runtime-cu12` (siehe `requi
 
 ### Fertigpaket (ohne Python-Install)
 
-**Windows:**
+**GitHub Release (automatisch):** Bei jedem Tag `v*` baut CI parallel
+
+- Pi-Paket `websdr-….tar.gz`
+- Windows-GUI `Aufzeichnen-Transcript-<ver>-windows-x64.zip`
+- Linux-GUI `Aufzeichnen-Transcript-<ver>-linux-x64.tar.gz`
+
+Workflow: [`.github/workflows/release.yml`](../.github/workflows/release.yml) (auch manuell per *workflow_dispatch*, dann nur Artefakte ohne Release, sofern kein Tag).
+
+**Lokal Windows:**
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File tools\transcript_gui\build_windows.ps1
 ```
 
-Ergebnis: `dist/Aufzeichnen-Transcript/` mit EXE, ffmpeg, whisper-cli, Modellen,
-Paramiko/cryptography, CUDA-Runtime-DLLs und `README.md`.
+Ergebnis: `dist/Aufzeichnen-Transcript/` + Zip; fehlende ffmpeg/whisper-cli werden bei Bedarf geholt/gebaut (`ci_fetch_bins.ps1`).
 
-**Linux** (auf einem Linux-Host, Binaries unter `tools/bin/linux/` – siehe README dort):
+**Lokal Linux:**
 
 ```bash
 chmod +x tools/transcript_gui/build_linux.sh

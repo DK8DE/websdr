@@ -135,7 +135,8 @@ Optional Konsole:
 ```
 
 Update-Repo: `WEBSDR_GITHUB_REPO` in `/etc/websdr.env` (Default `DK8DE/websdr`).  
-Release erzeugen: Tag `vX.Y.Z` pushen → GitHub Actions baut das Paket.
+Release erzeugen: Tag `vX.Y.Z` pushen → GitHub Actions baut parallel das Pi-`tar.gz`,
+die Windows-PC-Transkript-GUI (Zip/EXE) und die Linux-GUI (`tar.gz`).
 
 ---
 

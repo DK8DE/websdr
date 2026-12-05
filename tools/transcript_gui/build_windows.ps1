@@ -33,6 +33,10 @@ foreach ($m in @("tiny", "base", "small")) {
   }
 }
 
+if (-not (Test-Path (Join-Path $Bin "ffmpeg.exe")) -or -not (Test-Path (Join-Path $Bin "whisper-cli.exe"))) {
+  Write-Host "Runtime-Binaries fehlen – ci_fetch_bins.ps1 ..."
+  & (Join-Path $Gui "ci_fetch_bins.ps1")
+}
 if (-not (Test-Path (Join-Path $Bin "ffmpeg.exe"))) {
   throw "tools/bin/ffmpeg.exe fehlt"
 }
@@ -80,5 +84,10 @@ if (Test-Path $HfSrc) {
 }
 Copy-Item -Force (Join-Path $Gui "dist_readme.md") (Join-Path $Out "README.md")
 
+# Zip für GitHub Release
+$Zip = Join-Path $DistRoot "$OutName-windows-x64.zip"
+if (Test-Path $Zip) { Remove-Item -Force $Zip }
+Compress-Archive -Path (Join-Path $Out "*") -DestinationPath $Zip -CompressionLevel Optimal
 Write-Host "Fertig: $Out"
+Write-Host "Zip: $Zip"
 Write-Host "Start: $($Out)\$OutName.exe"

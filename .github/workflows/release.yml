@@ -4,6 +4,12 @@ on:
   push:
     tags:
       - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Versionsnummer ohne v (nur bei manuellem Lauf ohne Tag)"
+        required: false
+        default: ""
 
 permissions:
   contents: write
@@ -11,13 +17,21 @@ permissions:
 jobs:
   package:
     runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.ver.outputs.version }}
     steps:
       - uses: actions/checkout@v5
 
-      - name: Version aus Tag
+      - name: Version aus Tag / Input
         id: ver
         run: |
-          V="${GITHUB_REF_NAME#v}"
+          if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
+            V="${GITHUB_REF_NAME#v}"
+          elif [[ -n "${{ inputs.version }}" ]]; then
+            V="${{ inputs.version }}"
+          else
+            V="$(date -u +%Y%m%d%H%M)-dev"
+          fi
           echo "version=$V" >> "$GITHUB_OUTPUT"
           echo "$V" > VERSION
 
@@ -84,26 +98,150 @@ jobs:
             --exclude 'EINRICHTUNG.md' --exclude 'pi/config.json' \
             --exclude 'pi/sdr_config.env' --exclude '_migrate_websdr.py' \
             --exclude '*.pyc' --exclude '.cursor' --exclude 'pi/_*' \
+            --exclude 'tools/transcript_gui/hf_cache' \
+            --exclude 'tools/transcript_gui/build_pyi' \
             ./ "dist/${STAGE}/"
-          # Examples als Vorlage im Paket
           cp -n config.example.json "dist/${STAGE}/" || true
-          # PDFs zusätzlich ins Paket legen
           cp -f "dist/websdr-handbuch-${V}-de.pdf" "dist/${STAGE}/docs/" 2>/dev/null || true
           cp -f "dist/websdr-manual-${V}-en.pdf" "dist/${STAGE}/docs/" 2>/dev/null || true
           cd dist
           tar czf "websdr-${V}.tar.gz" "${STAGE}"
           sha256sum "websdr-${V}.tar.gz" > "websdr-${V}.tar.gz.sha256"
-          # Bootstrap separat als Release-Datei (wget …/install-websdr.sh)
           cp -f "../install/install-websdr.sh" "install-websdr.sh"
           chmod +x "install-websdr.sh"
 
-      - name: Release veröffentlichen
-        uses: softprops/action-gh-release@v3
+      - uses: actions/upload-artifact@v4
         with:
-          files: |
+          name: websdr-pi-package
+          path: |
             dist/websdr-${{ steps.ver.outputs.version }}.tar.gz
             dist/websdr-${{ steps.ver.outputs.version }}.tar.gz.sha256
             dist/install-websdr.sh
             dist/websdr-handbuch-${{ steps.ver.outputs.version }}-de.pdf
             dist/websdr-manual-${{ steps.ver.outputs.version }}-en.pdf
+          if-no-files-found: error
+
+  transcript-windows:
+    runs-on: windows-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Cache HF / models
+        uses: actions/cache@v4
+        with:
+          path: |
+            tools/transcript_gui/hf_cache
+            tools/models
+          key: transcript-gui-win-${{ hashFiles('tools/transcript_gui/requirements.txt') }}
+
+      - name: Build Windows GUI
+        shell: pwsh
+        run: |
+          powershell -ExecutionPolicy Bypass -File tools/transcript_gui/build_windows.ps1
+
+      - name: Rename artifact with version
+        shell: pwsh
+        run: |
+          if ($env:GITHUB_REF_TYPE -eq "tag") {
+            $V = $env:GITHUB_REF_NAME.TrimStart("v")
+          } elseif ("${{ inputs.version }}" -ne "") {
+            $V = "${{ inputs.version }}"
+          } else {
+            $V = Get-Date -Format "yyyyMMddHHmm"
+          }
+          $src = "dist/Aufzeichnen-Transcript-windows-x64.zip"
+          $dst = "dist/Aufzeichnen-Transcript-${V}-windows-x64.zip"
+          Move-Item -Force $src $dst
+          Get-Item $dst | Format-List Name, Length
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: transcript-gui-windows
+          path: dist/Aufzeichnen-Transcript-*-windows-x64.zip
+          if-no-files-found: error
+
+  transcript-linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Build deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential cmake git curl xz-utils
+
+      - name: Cache HF / models
+        uses: actions/cache@v4
+        with:
+          path: |
+            tools/transcript_gui/hf_cache
+            tools/models
+          key: transcript-gui-linux-${{ hashFiles('tools/transcript_gui/requirements.txt') }}
+
+      - name: Build Linux GUI
+        run: |
+          chmod +x tools/transcript_gui/build_linux.sh tools/transcript_gui/ci_fetch_bins.sh
+          ./tools/transcript_gui/build_linux.sh
+
+      - name: Rename artifact with version
+        id: tar
+        run: |
+          if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
+            V="${GITHUB_REF_NAME#v}"
+          elif [[ -n "${{ inputs.version }}" ]]; then
+            V="${{ inputs.version }}"
+          else
+            V="$(date -u +%Y%m%d%H%M)"
+          fi
+          src="dist/Aufzeichnen-Transcript-linux-x64.tar.gz"
+          dst="dist/Aufzeichnen-Transcript-${V}-linux-x64.tar.gz"
+          mv -f "$src" "$dst"
+          echo "asset=$dst" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: transcript-gui-linux
+          path: dist/Aufzeichnen-Transcript-*-linux-x64.tar.gz
+          if-no-files-found: error
+
+  publish:
+    needs: [package, transcript-windows, transcript-linux]
+    runs-on: ubuntu-latest
+    if: github.ref_type == 'tag'
+    steps:
+      - name: Download Pi package
+        uses: actions/download-artifact@v4
+        with:
+          name: websdr-pi-package
+          path: release/
+
+      - name: Download Windows GUI
+        uses: actions/download-artifact@v4
+        with:
+          name: transcript-gui-windows
+          path: release/
+
+      - name: Download Linux GUI
+        uses: actions/download-artifact@v4
+        with:
+          name: transcript-gui-linux
+          path: release/
+
+      - name: List release files
+        run: find release -type f | sort
+
+      - name: Release veröffentlichen
+        uses: softprops/action-gh-release@v3
+        with:
+          files: release/*
           generate_release_notes: true

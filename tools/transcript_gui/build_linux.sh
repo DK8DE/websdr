@@ -24,6 +24,11 @@ for m in tiny base small; do
   fi
 done
 
+if [[ ! -x "$BIN_LINUX/ffmpeg" || ( ! -x "$BIN_LINUX/whisper-cli" && ! -x "$BIN_LINUX/whisper-cli.bin" ) ]]; then
+  echo "Runtime-Binaries fehlen – ci_fetch_bins.sh ..."
+  chmod +x "$GUI/ci_fetch_bins.sh"
+  "$GUI/ci_fetch_bins.sh"
+fi
 if [[ ! -x "$BIN_LINUX/ffmpeg" ]]; then
   echo "ERROR: $BIN_LINUX/ffmpeg fehlt – siehe tools/bin/linux/README.md" >&2
   exit 1
@@ -82,5 +87,10 @@ exec "$HERE/Aufzeichnen-Transcript" "$@"
 EOF
 chmod +x "$OUT/Aufzeichnen-Transcript.sh" "$OUT/$OUT_NAME" || true
 
+# tar.gz für GitHub Release
+TAR="$DIST/${OUT_NAME}-linux-x64.tar.gz"
+rm -f "$TAR"
+tar -C "$DIST" -czf "$TAR" "$OUT_NAME"
 echo "Fertig: $OUT"
+echo "Tar: $TAR"
 echo "Start: $OUT/Aufzeichnen-Transcript.sh"
