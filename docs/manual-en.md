@@ -215,7 +215,7 @@ Yellow “restart needed” banner: reception still uses old settings – the bu
 5. **Storage** – target(s) or live-only on purpose  
 6. **Services** – start reception, check autostart  
 7. **Status** – test live listen  
-8. optional Display, Web player, Network, Backup  
+8. optional **Web player** (HTTPS URL, live, password, domain allow-list, embeds), Display, Network, Backup  
 
 ---
 
@@ -264,7 +264,11 @@ Live works **without** USB/NAS/FTP.
 
 ### Storage & queue
 
-SD thresholds, free space USB/NAS, last recording, open upload jobs.
+SD thresholds, free space USB/NAS, last recording, open upload jobs. Delivery order is typically USB → NAS → FTP (depending on enabled targets).
+
+### Transcripts (if service active)
+
+Counters, running jobs with progress, waitlist, errors/skipped; actions retry / discard / junk. Controls under **Services**.
 
 ### Connections
 
@@ -341,6 +345,7 @@ List of channels; **New** opens the editor.
 | **Comment** | Free text |
 | **Enabled** | Channel is received |
 | **Record** | On squelch open, write an MP3 (needs a storage target) |
+| **Create transcript** | After recording, text via whisper.cpp (scrolling caption in the player). Default: on; global service under Services |
 
 ### Input (optional)
 
@@ -439,43 +444,107 @@ See [Backup](#14-backup) (especially “Backup and restore at a glance” and �
 
 ## 9. Web player
 
+Everything under **Web player** controls the **local** player (`/player/` on the Pi) and the **public** mirror on web space (FTP). Save with **Save player**; branding/embeds appear online after the next site sync (upload service).
+
+### Basic settings
+
 | Element | Effect |
 |---|---|
-| Enable player | Local player at `/player/` |
-| Publish embeds | Generate embed code |
-| Default language / theme | For new visitors without a cookie |
-| Public HTTPS base URL | Absolute links/embeds (needed behind HTTPS) |
-| Title / copyright | Header and footer |
-| Start zoom | Initial timeline span |
-| Colours | Appearance |
-| Save | Apply |
+| **Enable local player** | Player at `/player/` on the Pi |
+| **Upload full player site via FTP** | `index.html`, search, marks, etc. to web space |
+| **Upload single players (iframe) via FTP** | Create and upload archive embeds `RELAY.html` |
+| Default language / theme | DE/EN and Auto/Dark/Light for new visitors without a cookie |
+| Public HTTPS base URL | Absolute address without trailing slash, e.g. `https://example.org/websdr` – required for embeds, live and password protection |
+| Title / copyright | Header and footer (empty copyright → year + callsign from Account) |
+| Start zoom | Initial timeline span (15 min … 24 h) |
+| Logo dark / light | Upload or delete PNG/JPG |
+| **Offer marks publicly** | “Marked” page and mark button on the **full** website |
+| **Allow download on the player page** | MP3 download on the **full** website (`index`) only. Embed download is per **domain** (below) |
+| **Show transcripts in the player** | Scrolling text on playback (needs transcript service, chapter 11) |
+| Hide header / footer | Logo, title, marks, language, theme or copyright off |
+| Calendar open at start | Timeline calendar expanded |
+| **Day restore in the calendar** | Reload red archive days (PHP `restore.php`, HTTPS recommended; limits: 24 h online, max. 7 days/IP) |
+| Transparent background | Good for iframes on other sites |
+| Colours (dark/light) | Brand colours; checkbox resets to defaults |
+| Save | Config + branding; FTP mirrors the site on the next sync |
+
+### Online password and allowed embed domains (important)
+
+Two separate mechanisms – do not confuse them:
+
+| What | Protects / controls | Login required? |
+|---|---|---|
+| **Online player password** | Only the **full** player site: `index`, search, marks, calendar archive on web space. Files then go through `media.php` | Yes, once in the browser (cookie/token) |
+| **Allowed embed domains** | Which third-party sites may use **archive iframe**, **live iframe** and optionally **download in embed** (`frame-ancestors` / Origin checks) | **No** – embeds never ask for the password |
+
+**Password block**
+
+| Element | Effect |
+|---|---|
+| Protect player page with password | Enable protection |
+| New password / repeat | Set or change (leave empty to keep) |
+| Clear password … | Turn protection off |
+| Max. failed attempts / lockout window | Brute-force protection per IP |
+| Apache note | Needs Apache with allowed `.htaccess` (typical shared hosting). Plain nginx without an Apache layer does not support this path |
+
+The **local** player at `/player/` on the Pi does not use this online password (config UI login is separate, chapter 17).
+
+**Domain allow-list**
+
+| Element | Effect |
+|---|---|
+| **Allow all domains** | Any site may embed the published players |
+| **Allow download in embeds (all domains)** | Only when “Allow all” is on – download button in embeds |
+| Domain list (if not “all”) | **Base URL only** per entry (`https://example.org` – paths like `/websdr` are stripped) |
+| **Archive player** | Relay `iframe` (`DB0XX.html`) allowed from that origin |
+| **Live** | `live.html` embed allowed from that origin |
+| **Download** | Download button in embeds from that origin |
+| Add / remove | Manage the list |
+
+**Practice:** Set a password for the full public site. Add your homepage (e.g. `https://example.org`) with the hooks you need. Other sites without an entry cannot frame the embeds. Marks are intentionally **not** available in embeds.
+
+After changes: save and wait for site sync (or check the upload service) so `branding.json`, CSP and PHP on web space are current.
 
 ### Live listening in the public player
 
-Visitors of your website can **listen live** to selected channels – **without opening any port on the Raspberry Pi's router**. The Pi only connects **outbound** (HTTPS) and pushes short MP3 snippets to your web space; the player on the website fetches them there and plays them gaplessly. While nobody listens, no encoder runs on the Pi.
+Visitors can **listen live** without opening a router port: the Pi only connects **outbound** (HTTPS) and pushes short MP3 snippets to web space; the browser fetches them there. With no listeners, no encoder runs.
 
-Requirements: a public **HTTPS base URL**, FTP/web space with **PHP** (as for the password protection) and at least one channel selected.
+Requirements: **HTTPS base URL**, FTP/web space with **PHP**, live enabled, at least one live channel, site sync (`live-ingest.php`).
 
 | Element | Effect |
 |---|---|
-| Offer live in the public player | Turns the feature on (**Live** card in the player) |
-| Channels | Only these channels may be heard publicly |
-| MP3 bitrate | 16–64 kbit/s; 32 kbit/s is enough for speech |
-| Segment length | Smaller = less delay but more requests (typically 1 s) |
-| Max. simultaneous live channels | Limits load on the Pi (each channel being heard needs an encoder) |
-| Generate new secret | Renews the Pi ↔ web space signature (wait for the site sync afterwards) |
-| Status line | Shows whether the Pi is currently sending data to the web space |
-| MP3 stream (link per channel) | Continuous (Icecast-like) stream for VLC, radio apps or `<audio>` – depends on the host (long PHP run time needed) |
+| Offer live in the public player | Live card on the website |
+| Channels (checkboxes) | Which relays may go public live |
+| Offer RF spectrum | Waterfall/spectrum in the live area |
+| A/V delay | Align carrier/level UI with audio (0–15 s) |
+| MP3 bitrate | 16–64 kbit/s (32 is enough for speech) |
+| Segment length | 0.5–2 s; smaller = less delay, more load |
+| Max. simultaneous live channels | Encoder limit on the Pi |
+| Generate new secret | Renew Pi ↔ web space signature (then sync) |
+| Status line | Whether the Pi serves fresh `live/status.json` |
+| MP3 stream link per channel | Continuous stream for VLC/apps – host must allow long PHP runtimes |
 
-**In the player (visitors):**
+**Visitors (full site):** Active now · Listen · Mix · Spectrum/waterfall. Typical delay 2–4 s. With a password: live on the full site only after login. Calendar = heat map (more recordings → stronger colour).
 
-- **Active now** shows which channels currently have a carrier.
-- **Listen** starts a channel; several channels at once form a **mix** (adjustable volume).
-- The **RF spectrum** shows the published channels as slices at their frequencies (bars or a **waterfall** scrolling top→bottom). Active channels light up, with a blue fog between them. Each receiver (SDR) gets its own panel – useful when frequencies are in different bands. Without RF data the player falls back to the audio-mix spectrum. Archive recordings still have a spectrum button next to “Mark” (audio there).
-- With an online password set, live is only audible after login. The local player at `/player/` cannot use live while a password is set.
-- Typical delay: about 2–4 seconds.
+### Embed live (iframe)
 
-The player's **calendar** is a **heat map**: the more recordings on a day, the stronger the colour (tooltip: count and minutes).
+Dedicated live panel without archive timeline, file `live.html`.
+
+| Element | Effect |
+|---|---|
+| Channels in the live panel | Which **outputs** and **inputs** appear in the embed (and on the site live panel) – selectable separately |
+| Embed code / preview | Appears when live is on, channels selected and HTTPS URL set |
+| Parent page | The embedding origin needs the **Live** checkbox (or “Allow all domains”) |
+
+The iframe reports its height to the parent via `postMessage` (no scrollbar needed). Audio analysis in the embed needs enough height – the frame grows with the content. The consent banner is not shown in embeds.
+
+### Embed archive player (iframe)
+
+Below the form: **Embed (iframe)** – one snippet per active relay (`RELAY.html`) plus preview link. Requires **Upload single players (iframe) via FTP** and a domain with **Archive player** (or all domains). Input and output of a relay can appear together when input is enabled.
+
+### Transcripts (optional)
+
+Worker under **Services** (chapter 11); per relay under **Relays → Edit** checkbox **Create transcript**. Text as scrolling caption in the player; online search via FTP SQLite (magnifier). Windows pre-pass: [archiv-transkript-windows.md](archiv-transkript-windows.md).
 
 ---
 
@@ -565,7 +634,27 @@ Table per service (reception, upload, web, display):
 | Autostart on/off | After boot? |
 | Start / Stop / Restart | Immediate control |
 
-Reception ends recordings cleanly (SIGTERM). Stopping web disconnects your config page.
+Reception ends recordings cleanly (SIGTERM). Stopping web disconnects your config page. The transcript worker runs at low priority and does not disturb reception.
+
+### Transcript (whisper.cpp)
+
+Card below the services table (needs Whisper installed – installer or `sudo ~/websdr/bin/install_whisper.sh`).
+
+| Element | Effect |
+|---|---|
+| Transcript service active | Worker on/off |
+| Language | Recognition language |
+| Model | **tiny** (fast), **base** (default), **small** (more accurate/slower). Install/update place `ggml-tiny/base/small.bin` under `models/` |
+| Nice / parallel jobs / maximum / dynamic | CPU sparing and scale-up on backlog (while recording, prefer base) |
+| Minimum duration (s) | Skip shorter clips |
+| Speech detection first (VAD) | Silero VAD: skip noise/IDs without speech |
+| Fast prefilter | Light PCM analysis before Whisper |
+| VAD threshold / min. speech (ms) | Sensitivity |
+| Backfill archive + batch/order | Process older recordings |
+| Publish online search | Search SQLite via FTP for the player magnifier |
+| Save & restart service / Backfill now | Apply or start backfill |
+
+On **Status** you see the queue, running jobs (VAD/Whisper %), errors and actions (retry / discard / junk).
 
 ### Fault alerts via Telegram
 
@@ -622,6 +711,18 @@ Without NTP, recording timestamps can be wrong.
 ---
 
 ## 14. Backup
+
+### Schedule (automatic backup)
+
+At the top of the page: scheduled bundles/DB backups (optional Telegram hint).
+
+| Element | Effect |
+|---|---|
+| Schedule enabled | Automation on |
+| Interval (days) | Every N days |
+| Times | Comma-separated, local time |
+| Save / Run now | Store the plan or run immediately |
+| Now / next / last slot | Orientation |
 
 ### What is in a bundle?
 
@@ -820,7 +921,16 @@ View/export service journals – useful for reception, upload or display faults.
 
 ## 18. Public player
 
-Timeline, marks, calendar heat map, spectrum, **Live card** (Active now, listen, mix – see chapter 9), language/theme. Locally often `/player/`, publicly via the HTTPS base URL from Web player settings.
+Locally often `/player/`, publicly the HTTPS base URL from Web player settings.
+
+| Area | Content |
+|---|---|
+| Timeline / calendar | Heat map, zoom, day restore (if enabled) |
+| Live card | Active now, listen, mix, spectrum – chapter 9 |
+| Marks / search | Full site only; marks and download per checkboxes; search if transcript index published |
+| Embeds | Archive and live iframes without login – domain allow-list chapter 9 |
+| Language / theme | As preset in Web player; visitors can switch (cookie consent) |
+| Audio analysis | Button on the player or per live channel (meters/scope) |
 
 ---
 
@@ -854,9 +964,15 @@ Listen selection, volume and mute are saved and restored automatically after eve
 | After stick change nothing stored | Re-pick USB UUID, mount, sync |
 | USB/NAS/FTP unreachable, queue growing | Chapter 14 → “When storage targets are unreachable”; watch the SD guard and free SD space |
 | Database “damaged” message / recordings missing in catalog | Chapter 14 → “Restore – how it proceeds” |
-| Live card shows "offline" | Chapter 9 → status line; upload service running? HTTPS base URL, PHP and site sync (live-ingest.php) present? |
-| Live stutters or drops | Raise segment length to 1.5–2 s; lower bitrate; check the Pi's upstream |
+| Live card shows "offline" | Chapter 9 → status line; upload service running? HTTPS base URL, PHP and site sync (`live-ingest.php`) present? |
+| Live stutters or drops | Raise segment length to 1.5–2 s; lower bitrate; check the Pi's upstream |
+| Embed black / no live in iframe | Domain in “Allowed embed domains” with **Live**? HTTPS base URL? Site sync after save? |
+| Embed: archive missing, live works (or vice versa) | Check per-domain **Archive player** / **Live** checkboxes |
+| Embed asks for password / login | It should not – password is full site only. Check domain allow-list and site sync |
+| Download missing in embed | Global download checkbox is not enough: domain **Download** (or “download for all domains”) |
 | No Telegram message | Chapter 11 → test message; did you press "Start" in the bot chat? Chat ID correct? |
+| Display black, touch does not wake | Restart display service; on hang the watchdog restarts itself (SPI recover) |
+| Local audio stutters, network stream OK | Display service / USB sound; after updates check Status → local audio |
 | No network after change | 120 s confirm / rollback |
 
 Deeper technical notes: `DOKU.md`. Short install also in `README.md`.

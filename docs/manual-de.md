@@ -215,7 +215,7 @@ Gelber Banner „Neustart nötig“: Empfang noch mit alten Werten – Button st
 5. **Speicher** – Ziel(e) oder bewusst nur Live  
 6. **Dienste** – Empfang starten, Autostart prüfen  
 7. **Status** – Live-Mithören testen  
-8. optional Display, Webplayer, Netzwerk, Sicherung  
+8. optional **Webplayer** (HTTPS-URL, Live, Kennwort, Domain-Freigaben, Embeds), Display, Netzwerk, Sicherung  
 
 ---
 
@@ -264,7 +264,11 @@ Live funktioniert auch **ohne** USB/NAS/FTP.
 
 ### Speicher & Warteschlange
 
-Schwellen der SD-Wache, freier Platz USB/NAS, letzte Aufnahme, Tabelle offener Upload-Jobs (USB/NAS/FTP).
+Schwellen der SD-Wache, freier Platz USB/NAS, letzte Aufnahme, Tabelle offener Upload-Jobs (USB/NAS/FTP). Reihenfolge der Zustellung: typisch USB → NAS → FTP (je nach aktivierten Zielen).
+
+### Transkripte (wenn Dienst aktiv)
+
+Zähler, laufende Jobs mit Fortschritt, Warteliste, Fehler/Übersprungen; Aktionen erneut / verwerfen / als Müll. Steuerung unter **Dienste**.
 
 ### Verbindungen
 
@@ -341,6 +345,7 @@ Liste aller Kanäle; **Neu** öffnet die Bearbeitung.
 | **Kommentar** | Freitext |
 | Haken **Aktiv** | Kanal wird empfangen |
 | Haken **Aufzeichnen** | Bei Squelch-Open wird eine MP3 geschrieben (braucht Speicherziel) |
+| Haken **Transkript erstellen** | Nach der Aufnahme Text per whisper.cpp (Laufschrift im Player). Standard: an; globaler Dienst unter Dienste |
 
 ### Eingabe (optional)
 
@@ -439,49 +444,107 @@ Siehe ausführlich [Sicherung](#14-sicherung) (insbesondere „Backup und Wieder
 
 ## 9. Webplayer
 
+Alles unter **Webplayer** steuert den **lokalen** Player (`/player/` am Pi) und den **öffentlichen** Spiegel auf dem Webspace (FTP). Die Seite speichert du mit **Player speichern**; Branding/Embeds erscheinen online nach dem nächsten Site-Sync (Upload-Dienst).
+
+### Grundeinstellungen
+
 | Element | Wirkung |
 |---|---|
-| Haken Player aktiv | Lokaler Player unter `/player/` |
-| Haken Embeds veröffentlichen | Einbettungs-Code erzeugen |
-| Standardsprache / Theme | Für neue Besucher ohne Cookie |
-| Öffentliche HTTPS-Basis-URL | Absolute Links/Embeds (wichtig hinter HTTPS) |
-| Titel / Copyright | Kopfzeile und Fuß |
-| Start-Zoom | Anfangsausschnitt der Zeitleiste |
-| Farben | Darstellung |
-| Speichern | Übernehmen |
+| **Lokalen Player aktivieren** | Player unter `/player/` am Pi |
+| **Gesamte Player-Seite per FTP hochladen** | `index.html`, Suche, Markiert usw. auf den Webspace |
+| **Einzelne Player (iframe) per FTP hochladen** | Archiv-Embeds `RELAIS.html` erzeugen und hochladen |
+| Standardsprache / Theme | DE/EN und Auto/Dunkel/Hell für neue Besucher ohne Cookie |
+| Öffentliche HTTPS-Basis-URL | Absolute Adresse ohne Slash am Ende, z. B. `https://example.org/websdr` – Pflicht für Embeds, Live und Kennwortschutz |
+| Titel / Copyright | Kopfzeile und Fuß (Copyright leer → Jahr + Rufzeichen aus Konto) |
+| Start-Zoom | Anfangsausschnitt der Zeitleiste (15 min … 24 h) |
+| Logo Dunkel / Hell | PNG/JPG hochladen oder löschen |
+| **Markierungen öffentlich anbieten** | Seite „Markiert“ und Markieren-Button auf der **vollen** Website |
+| **Download auf der Player-Seite erlauben** | MP3-Download nur auf der **vollen** Website (`index`). Embed-Download steuerst du **pro Domain** (unten) |
+| **Transkripte im Player anzeigen** | Laufschrift/Text bei Wiedergabe (braucht Transkript-Dienst, Kapitel 11) |
+| Kopfzeile / Fußzeile ausblenden | Logo, Titel, Markiert, Sprache, Theme bzw. Copyright weg |
+| Kalender beim Start geöffnet | Timeline-Kalender aufgeklappt |
+| **Tages-Wiederherstellung im Kalender** | Rote Archiv-Tage nachladen (PHP `restore.php`, HTTPS empfohlen, Limits: 24 h online, max. 7 Tage/IP) |
+| Hintergrund transparent | Gut für iframes auf fremden Seiten |
+| Farben (Dunkel/Hell) | Markenfarben; Haken setzt auf Standard zurück |
+| Speichern | Config + Branding; FTP spiegelt die Site beim nächsten Sync |
+
+### Online-Kennwort und Domain-Freigaben (wichtig)
+
+Zwei getrennte Mechanismen – nicht verwechseln:
+
+| Was | Schützt / steuert | Login nötig? |
+|---|---|---|
+| **Online-Player-Kennwort** | Nur die **volle** Player-Seite: `index`, Suche, Markiert, Kalender-Archiv auf dem Webspace. Dateien laufen dann über `media.php` | Ja, einmalig im Browser (Cookie/Token) |
+| **Erlaubte Embed-Domains** | Welche fremden Webseiten **Archiv-iframe**, **Live-iframe** und ggf. **Download im Embed** nutzen dürfen (`frame-ancestors` / Origin-Prüfung) | **Nein** – Embeds fragen kein Kennwort |
+
+**Kennwort-Block**
+
+| Element | Wirkung |
+|---|---|
+| Player-Seite mit Kennwort schützen | Schutz ein |
+| Neues Kennwort / Wiederholen | Setzen oder ändern (leer lassen = behalten) |
+| Kennwort löschen … | Schutz aus |
+| Max. Fehlversuche / Sperrzeit | Brute-Force-Schutz pro IP |
+| Hinweis Apache | Braucht Apache mit erlaubten `.htaccess` (typisches Shared Hosting). Reines nginx ohne Apache-Schicht unterstützt das so nicht |
+
+Der **lokale** Player unter `/player/` auf dem Pi bleibt ohne dieses Online-Kennwort (Config-UI-Login ist getrennt, Kapitel 17).
+
+**Domain-Freigaben**
+
+| Element | Wirkung |
+|---|---|
+| **Alle Domains erlauben** | Jede Seite darf freigegebene Embeds einbinden |
+| **Download in Embeds erlauben (bei allen Domains)** | Nur sichtbar, wenn „Alle Domains“ an – Download-Button in Embeds |
+| Domain-Liste (wenn nicht „alle“) | Pro Eintrag nur **Basis-URL** (`https://example.org` – Pfade wie `/websdr` werden entfernt) |
+| Haken **Archiv-Player** | Relais-`iframe` (`DB0XX.html`) von dieser Origin erlaubt |
+| Haken **Live** | `live.html`-Embed von dieser Origin erlaubt |
+| Haken **Download** | Download-Button in Embeds von dieser Origin |
+| Hinzufügen / Entfernen | Domain in die Liste |
+
+**Praxis:** Kennwort für die öffentliche Gesamtseite setzen. Deine Homepage (z. B. `https://example.org`) als Domain mit den gewünschten Haken eintragen. Fremde Seiten ohne Eintrag können die Embeds nicht einrahmen. Markierungen gibt es in Embeds bewusst **nicht**.
+
+Nach Änderungen: speichern und Site-Sync abwarten (oder Upload-Dienst prüfen), damit `branding.json`, CSP und PHP auf dem Webspace aktuell sind.
 
 ### Live hören im öffentlichen Player
 
-Besucher deiner Webseite können ausgewählte Kanäle **live mithören** – ohne dass am Raspberry Pi ein Port am Router freigegeben werden muss. Das funktioniert so: Der Pi sendet **nur ausgehend** (HTTPS) kurze MP3‑Häppchen an deinen Webspace; der Player auf der Webseite holt sie von dort ab und spielt sie lückenlos ab. Solange niemand zuhört, läuft am Pi kein Encoder.
+Besucher können ausgewählte Kanäle **live mithören**, ohne Port-Freigabe am Router: Der Pi sendet **nur ausgehend** (HTTPS) kurze MP3-Häppchen auf den Webspace; der Browser holt sie von dort. Ohne Zuhörer läuft kein Encoder.
 
-Voraussetzungen: öffentliche **HTTPS‑Basis‑URL** eingetragen, FTP/Webspace mit **PHP** (wie beim Kennwortschutz), mindestens ein Kanal ausgewählt.
+Voraussetzungen: **HTTPS-Basis-URL**, FTP/Webspace mit **PHP**, Live eingeschaltet, mindestens ein Live-Kanal, Site-Sync (`live-ingest.php`).
 
 | Element | Wirkung |
 |---|---|
-| Live im öffentlichen Player anbieten | Schaltet die Funktion ein (Karte **Live** im Player) |
-| Kanäle | Nur diese Kanäle dürfen öffentlich gehört werden |
-| MP3‑Bitrate | 16–64 kbit/s; 32 kbit/s reicht für Sprache |
-| Segmentlänge | Kleiner = weniger Verzögerung, aber mehr Anfragen (typisch 1 s) |
-| Max. gleichzeitige Live‑Kanäle | Begrenzt die Last am Pi (jeder gehörte Kanal braucht einen Encoder) |
-| Neues Geheimnis erzeugen | Erneuert die Signatur zwischen Pi und Webspace (danach Site‑Sync abwarten) |
-| Statuszeile | Zeigt, ob der Pi gerade Daten zum Webspace schickt |
-| MP3‑Stream (Link je Kanal) | Dauerstream (Icecast‑ähnlich) für VLC, Radio‑Apps oder `<audio>` – hängt vom Hoster ab (lange PHP‑Laufzeit nötig) |
+| Live im öffentlichen Player anbieten | Live-Karte auf der Website |
+| Kanäle (Haken) | Welche Relais öffentlich live gehen dürfen |
+| HF-Spektrum anbieten | Wasserfall/Spektrum im Live-Bereich |
+| AV-Verzögerung | Träger-/Pegelanzeige zeitlich ans Audio anpassen (0–15 s) |
+| MP3-Bitrate | 16–64 kbit/s (32 reicht für Sprache) |
+| Segmentlänge | 0,5–2 s; kleiner = weniger Verzug, mehr Last |
+| Max. gleichzeitige Live-Kanäle | Encoder-Limit am Pi |
+| Neues Geheimnis erzeugen | Signatur Pi ↔ Webspace erneuern (danach Sync) |
+| Statuszeile | Ob der Pi frische `live/status.json` liefert |
+| MP3-Stream-Link je Kanal | Dauerstream für VLC/Apps – Hoster muss lange PHP-Laufzeiten erlauben |
 
-**Im Player (Besucher):**
+**Besucher (volle Seite):** Gerade aktiv · Mithören · Mix · Spektrum/Wasserfall. Typische Verzögerung 2–4 s. Mit Kennwort: Live auf der vollen Seite erst nach Login. Kalender = Heatmap (mehr Aufnahmen → kräftigere Farbe).
 
-- **Gerade aktiv** zeigt, auf welchen Kanälen im Moment ein Träger anliegt.
-- **Mithören** startet einen Kanal; mehrere Kanäle gleichzeitig ergeben einen **Mix** (Lautstärke regelbar).
-- Das **HF‑Spektrum** zeigt die freigegebenen Kanäle als Ausschnitte an ihrer QRG (Balken oder **Wasserfall** von oben nach unten). Aktive Kanäle leuchten hell, dazwischen liegt ein blauer Nebel. Jeder Empfänger (SDR) bekommt ein eigenes Panel – sinnvoll, wenn QRGs in verschiedenen Bändern liegen. Ohne Spektrumdaten fällt der Player auf das Audio‑Mix‑Spektrum zurück. Auch bei Archiv‑Aufnahmen gibt es einen Spektrum‑Knopf neben „Markieren“ (dort Audio).
-- Ist ein Online‑Kennwort gesetzt, ist auch Live nur nach der Anmeldung hörbar. Der lokale Player unter `/player/` kann Live bei gesetztem Kennwort nicht nutzen.
-- Typische Verzögerung: etwa 2–4 Sekunden.
+### Live einbinden (iframe)
 
-Der **Kalender** im Player ist als **Heatmap** eingefärbt: Je mehr Aufnahmen an einem Tag, desto kräftiger die Farbe (Tooltip: Anzahl und Minuten).
+Eigenes Panel nur für Live (ohne Archiv-Timeline), Datei `live.html`.
+
+| Element | Wirkung |
+|---|---|
+| Kanäle im Live-Panel | Welche **Ausgaben** und **Eingaben** im Embed (und im Live-Panel der Website) erscheinen – getrennt wählbar |
+| Embed-Code / Vorschau | Erscheint, wenn Live an, Kanäle gewählt und HTTPS-URL gesetzt |
+| Parent-Seite | Die einbettende Domain braucht den Haken **Live** (oder „Alle Domains“) |
+
+Der iframe meldet seine Höhe per `postMessage` an die Elternseite (kein Scrollbalken nötig). Audioanalyse und Touch im Embed brauchen ausreichend Höhe – der Code wächst mit. Consent-Banner erscheint im Embed nicht.
+
+### Archiv-Player einbinden (iframe)
+
+Unter dem Formular: **Einbinden (iframe)** – je aktivem Relais ein Snippet (`RELAIS.html`) plus Vorschau-Link. Voraussetzung: Haken **Einzelne Player (iframe) per FTP hochladen** und Domain mit Haken **Archiv-Player** (oder alle Domains). Eingabe und Ausgabe eines Relais können gemeinsam im Embed erscheinen, wenn die Eingabe aktiv ist.
 
 ### Transkripte (optional)
 
-Unter **Dienste** konfigurierst du den Transkript-Worker (an/aus, Sprache, Modell, CPU-Priorität/Nice, Threads, Mindestdauer, Backfill). Pro Relais unter **Relais → Bearbeiten** entscheidest du, ob für diesen Kanal Transkripte laufen sollen (Standard: an).
-
-Wenn aktiv, wandelt der Hintergrunddienst fertige Aufnahmen mit **whisper.cpp** in Text um. Pro Datei entsteht eine Sidecar-Datei `<stem>.transcript.json`; im Player erscheint der Text während der Wiedergabe als **Laufschrift**. Altbestand wird schonend nachgezogen. Der Installer legt Binary und Wrapper unter `bin/whisper-cli` / `bin/whisper-cli.sh` sowie das Modell unter `models/ggml-base.bin` an (armhf: Build auf dem Pi, arm64/amd64: Prebuild). Fehlt etwas: `sudo ~/websdr/bin/install_whisper.sh`. Mit **Online-Suche veröffentlichen** wird eine schlanke Such-SQLite per FTP bereitgestellt; die Player-Seite hat dann eine Lupe (Suche). Lokal unter `/player/` sucht die API direkt in der Pi-Datenbank. Die Suche rekonstruiert zerrissene/buchstabierte **Rufzeichen** und indexiert zusätzlich die **Relais-Kennung** aus den Metadaten (Morse-IDs erkennt Whisper oft als Musik). Altbestand kann auf dem Windows-PC gegen ein SMB-Archiv vortranskribiert werden ([archiv-transkript-windows.md](archiv-transkript-windows.md)); Sidecars später auf den Pi/USB spiegeln und per Backfill in die DB übernehmen. Live-Spracherkennung folgt später.
+Worker unter **Dienste** (Kapitel 11); pro Relais unter **Relais → Bearbeiten** Haken **Transkript erstellen**. Text als Laufschrift im Player; Online-Suche über FTP-SQLite (Lupe). Windows-Vorab: [archiv-transkript-windows.md](archiv-transkript-windows.md).
 
 ---
 
@@ -573,6 +636,26 @@ Tabelle je Dienst (Empfang, Upload, Web, Display; bei aktivierten Transkripten z
 
 Empfang stoppt Aufnahmen sauber (SIGTERM). Web-Stopp trennt deine Config-Seite. Der Transkript-Worker läuft mit niedriger Priorität und stört den Empfang nicht.
 
+### Transkript (whisper.cpp)
+
+Karte unter der Dienstetabelle (nur sinnvoll mit installiertem Whisper – Installer bzw. `sudo ~/websdr/bin/install_whisper.sh`).
+
+| Element | Wirkung |
+|---|---|
+| Transkript-Dienst aktiv | Worker ein/aus |
+| Sprache | Erkennungssprache |
+| Modell | **tiny** (schnell), **base** (Standard), **small** (genauer/langsamer). Install/Update legen `ggml-tiny/base/small.bin` unter `models/` an |
+| Nice / parallele Jobs / Maximum / dynamisch | CPU-Schonung und Skalierung bei Rückstau (während Aufnahme eher Basis) |
+| Mindestdauer (s) | Kürzere Clips überspringen |
+| Spracherkennung vorab (VAD) | Silero-VAD: Rauschen/Kennung ohne Sprache überspringen |
+| Schneller Prefilter | Leichte PCM-Analyse vor Whisper |
+| VAD-Schwelle / Min. Sprache (ms) | Empfindlichkeit |
+| Altbestand nachziehen + Batch/Reihenfolge | Backfill alter Aufnahmen |
+| Online-Suche veröffentlichen | Such-SQLite per FTP für die Player-Lupe |
+| Speichern & Dienst neu starten / Jetzt nachziehen | Übernehmen bzw. Backfill anstoßen |
+
+Auf der **Status**-Seite siehst du Warteschlange, laufende Jobs (VAD/Whisper-%), Fehler und Aktionen (erneut / verwerfen / Müll).
+
 ### Störungsmeldungen per Telegram
 
 Unter der Dienste‑Tabelle gibt es die Karte **Störungsmeldungen per Telegram**: Der Pi schreibt dir aufs Handy, wenn etwas ausfällt. Er sendet nur ausgehend an Telegram – am Router wird nichts freigegeben.
@@ -628,6 +711,18 @@ Ohne NTP können Aufnahme-Zeitstempel falsch sein.
 ---
 
 ## 14. Sicherung
+
+### Zeitplan (automatische Sicherung)
+
+Oben auf der Seite: geplante Bundles/DB-Sicherungen (optional mit Telegram-Hinweis).
+
+| Element | Wirkung |
+|---|---|
+| Zeitplan aktiv | Automatik ein |
+| Intervall (Tage) | Alle N Tage |
+| Uhrzeiten | Kommagetrennt, lokale Zeit |
+| Speichern / Jetzt ausführen | Plan speichern bzw. sofort einen Lauf starten |
+| Anzeige jetzt / nächster / letzter Slot | Orientierung |
 
 ### Was steckt in einem Bundle?
 
@@ -826,7 +921,16 @@ Journal der Dienste anzeigen/exportieren – bei Fehlern an Empfang, Upload oder
 
 ## 18. Öffentlicher Player
 
-Zeitleiste, Markierungen, Kalender‑Heatmap, Spektrum, **Live‑Karte** (Gerade aktiv, Mithören, Mix – siehe Kapitel 9), Sprache/Theme. Lokal oft `/player/`, öffentlich über die HTTPS-Basis-URL aus den Webplayer-Einstellungen.
+Lokal oft `/player/`, öffentlich die HTTPS-Basis-URL aus den Webplayer-Einstellungen.
+
+| Bereich | Inhalt |
+|---|---|
+| Zeitleiste / Kalender | Heatmap, Zoom, Tages-Wiederherstellung (wenn aktiv) |
+| Live-Karte | Gerade aktiv, Mithören, Mix, Spektrum – Kapitel 9 |
+| Markiert / Suche | Nur auf der **vollen** Seite; Markiert und Download je nach Haken; Suche bei veröffentlichtem Transkript-Index |
+| Embeds | Archiv- und Live-iframes ohne Login – Domain-Freigaben Kapitel 9 |
+| Sprache / Theme | Wie im Webplayer voreingestellt, Besucher können umschalten (Consent für Cookies) |
+| Audioanalyse | Button am Player bzw. je Live-Kanal (Messwerte/Scope) |
 
 ---
 
@@ -861,8 +965,14 @@ Mithör-Auswahl, Lautstärke und Mute werden gespeichert und nach jedem Neustart
 | USB/NAS/FTP nicht erreichbar, Warteschlange wächst | Kapitel 14 → „Wenn Speicherziele nicht erreichbar sind“; SD-Wache und freien SD-Platz im Blick behalten |
 | Datenbank-Meldung „defekt“ / Aufnahmen fehlen im Katalog | Kapitel 14 → „Wiederherstellung – so läuft sie ab“ |
 | Kein Netz nach Änderung | 120‑s-Bestätigung / Rollback |
-| Live‑Karte zeigt „offline“ | Kapitel 9 → Statuszeile; Upload‑Dienst läuft? HTTPS‑Basis‑URL, PHP und Site‑Sync (live-ingest.php) vorhanden? |
-| Live ruckelt oder bricht ab | Segmentlänge auf 1,5–2 s erhöhen; Bitrate senken; Upstream des Pi prüfen |
+| Live‑Karte zeigt „offline“ | Kapitel 9 → Statuszeile; Upload‑Dienst läuft? HTTPS‑Basis‑URL, PHP und Site‑Sync (`live-ingest.php`) vorhanden? |
+| Live ruckelt oder bricht ab | Segmentlänge auf 1,5–2 s erhöhen; Bitrate senken; Upstream des Pi prüfen |
+| Embed schwarz / kein Live im iframe | Domain in „Erlaubte Embed-Domains“ mit Haken **Live**? HTTPS-Basis-URL? Site-Sync nach Speichern? |
+| Embed: Archiv fehlt, Live geht (oder umgekehrt) | Pro Domain die Haken **Archiv-Player** / **Live** prüfen |
+| Embed verlangt Kennwort / Login | Soll nicht – Kennwort gilt nur für die volle Seite. Domain-Freigabe und Site-Sync prüfen |
+| Download fehlt im Embed | Globaler Download-Haken reicht nicht: Domain-Haken **Download** (oder „Download bei allen Domains“) |
 | Keine Telegram‑Nachricht | Kapitel 11 → Testnachricht; bei dem Bot „Start“ gedrückt? Chat‑ID richtig? |
+| Display schwarz, Touch weckt nicht | Display-Dienst neu starten; bei Hang startet der Watchdog von selbst neu (SPI-Recover) |
+| Lokaler Ton stockt, Netz-Stream ok | Display-Dienst / USB-Sound; nach Updates kurz Status → Lokal-Audio prüfen |
 
 Technische Vertiefung: `DOKU.md`. Kurzinstallation auch in `README.md`.
