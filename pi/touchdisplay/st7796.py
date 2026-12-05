@@ -14,8 +14,10 @@ from .gpio_pins import LgpioPins
 log = logging.getLogger("websdr.st7796")
 
 # SPI-Schreibvorgänge können am Kernel hängen – Timeout + Recover statt Dauerfreeze
-_SPI_CMD_TIMEOUT_S = 1.5
-_SPI_FRAME_TIMEOUT_S = 4.0
+_SPI_CMD_TIMEOUT_S = 1.2
+_SPI_FRAME_TIMEOUT_S = 3.0
+_SPI_INIT_TIMEOUT_S = 8.0
+_SPI_CHUNK = 2048
 
 _SWRESET = 0x01
 _SLPOUT = 0x11
@@ -75,16 +77,28 @@ class ST7796:
         self._lock = threading.RLock()
         self._last_ok_mono = time.monotonic()
         self._recovering = False
+        self._spi_gen = 0
+        self._fail_streak = 0
+        self._worker_busy = threading.Event()
 
     @property
     def ok(self) -> bool:
         return self._ok
+
+    @property
+    def fail_streak(self) -> int:
+        return int(self._fail_streak)
 
     def seconds_since_ok(self) -> float:
         return max(0.0, time.monotonic() - self._last_ok_mono)
 
     def mark_ok(self) -> None:
         self._last_ok_mono = time.monotonic()
+        self._fail_streak = 0
+
+    def _note_fail(self) -> None:
+        self._fail_streak += 1
+        self._ok = False
 
     def open(self) -> bool:
         try:
@@ -107,7 +121,7 @@ class ST7796:
                 if not self._open_spi(spidev):
                     return False
                 self._hard_reset()
-                self._init_panel()
+                self._run_spi(self._init_panel, timeout=_SPI_INIT_TIMEOUT_S)
                 self._ok = True
                 self.mark_ok()
                 # Backlight bleibt absichtlich aus. Der Aufrufer schreibt zuerst
@@ -140,6 +154,7 @@ class ST7796:
         return True
 
     def _close_spi(self) -> None:
+        self._spi_gen += 1
         if self._spi is not None:
             try:
                 self._spi.close()
@@ -148,9 +163,11 @@ class ST7796:
             self._spi = None
 
     def close(self) -> None:
-        with self._lock:
+        # Lock nicht ewig blockieren (Display-Thread kann im SPI hängen)
+        got = self._lock.acquire(timeout=2.0)
+        try:
             try:
-                if self._ok:
+                if self._ok and got:
                     try:
                         self.sleep()
                     except Exception:
@@ -166,19 +183,30 @@ class ST7796:
                     pass
                 self._gpio = None
             self._ok = False
+        finally:
+            if got:
+                self._lock.release()
 
     def _run_spi(self, fn: Callable[[], None], *, timeout: float) -> None:
         """SPI-Arbeit mit Timeout; bei Hang FD schließen, damit write() abbricht."""
+        if self._worker_busy.is_set():
+            # Vorheriger Worker noch nicht tot – kurz warten
+            self._worker_busy.wait(0.8)
         err: list[BaseException] = []
         done = threading.Event()
+        gen = self._spi_gen
+        self._worker_busy.set()
 
         def _worker() -> None:
             try:
+                if gen != self._spi_gen:
+                    raise RuntimeError("SPI-Generation veraltet")
                 fn()
             except BaseException as e:  # noqa: BLE001
                 err.append(e)
             finally:
                 done.set()
+                self._worker_busy.clear()
 
         t = threading.Thread(target=_worker, name="st7796-spi", daemon=True)
         t.start()
@@ -193,7 +221,7 @@ class ST7796:
             pass
         self._ok = False
         # kurz warten, bis write() den geschlossenen FD merkt
-        done.wait(0.5)
+        done.wait(1.0)
         raise TimeoutError(f"SPI-Timeout nach {timeout:.1f}s")
 
     def recover(self) -> bool:
@@ -202,8 +230,15 @@ class ST7796:
             return False
         self._recovering = True
         try:
-            with self._lock:
-                log.warning("ST7796 Recover – Hard-Reset + Neuinit")
+            # Alten Worker nicht ewig blockieren
+            self._worker_busy.wait(1.0)
+            got = self._lock.acquire(timeout=3.0)
+            if not got:
+                log.warning("ST7796 Recover – Lock belegt, Abbruch")
+                self._note_fail()
+                return False
+            try:
+                log.warning("ST7796 Recover – Hard-Reset + Neuinit (spi=%dHz)", self._speed)
                 self._led_write(False)
                 self._close_spi()
                 self._ok = False
@@ -212,24 +247,49 @@ class ST7796:
                     if self._gpio is None:
                         gpio = LgpioPins()
                         if not gpio.open_for_pins([self._dc_pin, self._rst_pin, self._led_pin]):
+                            self._note_fail()
                             return False
                         self._gpio = gpio
                     if not self._open_spi(spidev):
+                        self._note_fail()
                         return False
                     self._hard_reset()
-                    self._init_panel()
+                    self._run_spi(self._init_panel, timeout=_SPI_INIT_TIMEOUT_S)
                     self._ok = True
                     self.mark_ok()
                     if not self._asleep:
                         self._led_brightness(self._brightness)
-                    log.info("ST7796 Recover ok")
+                    log.info("ST7796 Recover ok (spi=%dHz)", self._speed)
                     return True
                 except Exception as e:
                     log.warning("ST7796 Recover fehlgeschlagen: %s", e)
-                    self._ok = False
+                    self._note_fail()
                     return False
+            finally:
+                self._lock.release()
         finally:
             self._recovering = False
+
+    def keepalive(self) -> bool:
+        """DISPON + Backlight + MADCTL – Panel gegen Soft-Freeze absichern."""
+        if self._asleep:
+            return True
+        if not self._ok:
+            return self.recover()
+        try:
+            with self._lock:
+                def _do() -> None:
+                    self._cmd_unlocked(_SLPOUT)
+                    self._cmd_unlocked(_DISPON)
+                    self._cmd_unlocked(_MADCTL, [self._madctl_for_rotation()])
+
+                self._run_spi(_do, timeout=_SPI_CMD_TIMEOUT_S)
+            self._led_brightness(self._brightness)
+            self.mark_ok()
+            return True
+        except Exception as e:
+            log.warning("keepalive: %s – Recover", e)
+            return self.recover()
 
     def _led_write(self, on: bool) -> None:
         """LED-Pin nur an/aus – Soft-PWM flackert an diesen Modulen unter SPI-Last."""
@@ -274,8 +334,7 @@ class ST7796:
             self._gpio.on(self._dc_pin)
             buf = bytes(data) if not isinstance(data, (bytes, bytearray)) else bytes(data)
             write2 = getattr(self._spi, "writebytes2", None)
-            # kleinere Chunks: weniger lange Kernel-Writes, schnellerer Timeout-Abbruch
-            chunk = 4096
+            chunk = _SPI_CHUNK
             if write2 is not None:
                 for i in range(0, len(buf), chunk):
                     write2(buf[i : i + chunk])
@@ -306,7 +365,7 @@ class ST7796:
         return 0x28
 
     def _init_panel(self) -> None:
-        """Init an TFT_eSPI / Waveshare ST7796S angelehnt. Aufruf unter Lock, ohne Timeout-Thread."""
+        """Init an TFT_eSPI / Waveshare ST7796S angelehnt. Läuft im SPI-Worker-Thread."""
         c = self._cmd_unlocked
         c(_SWRESET)
         time.sleep(0.12)
@@ -410,11 +469,11 @@ class ST7796:
         row = pixel * w
         self.update_rect(0, 0, w, h, row * h)
 
-    def update_rect(self, x: int, y: int, w: int, h: int, rgb565_bytes: bytes | bytearray) -> None:
+    def update_rect(self, x: int, y: int, w: int, h: int, rgb565_bytes: bytes | bytearray) -> bool:
         if self._asleep or w <= 0 or h <= 0:
-            return
+            return False
         if not self._ok:
-            return
+            return False
         x = max(0, min(self.width - 1, int(x)))
         y = max(0, min(self.height - 1, int(y)))
         w = min(w, self.width - x)
@@ -433,7 +492,7 @@ class ST7796:
             self._spi.writebytes([_RAMWR])
             self._gpio.on(self._dc_pin)
             write = getattr(self._spi, "writebytes2", None)
-            chunk = 4096
+            chunk = _SPI_CHUNK
             if write is not None:
                 for i in range(0, len(data), chunk):
                     write(data[i : i + chunk])
@@ -445,10 +504,21 @@ class ST7796:
             with self._lock:
                 self._run_spi(_do, timeout=_SPI_FRAME_TIMEOUT_S)
             self.mark_ok()
+            return True
         except Exception as e:
             log.warning("update_rect fehlgeschlagen: %s", e)
+            self._note_fail()
             # Einmal Recover versuchen – Aufrufer kann Frame wiederholen
-            self.recover()
+            if self.recover():
+                try:
+                    with self._lock:
+                        self._run_spi(_do, timeout=_SPI_FRAME_TIMEOUT_S)
+                    self.mark_ok()
+                    return True
+                except Exception as e2:
+                    log.warning("update_rect nach Recover: %s", e2)
+                    self._note_fail()
+            return False
 
     def color_bars(self) -> None:
         colors = [

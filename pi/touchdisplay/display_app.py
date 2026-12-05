@@ -144,6 +144,7 @@ class DisplayApp:
         self._int_usable = False
         self._last_activity = time.time()
         self._last_frame_hash = b""
+        self._last_keepalive = 0.0
         self._ok = False
         self._error = ""
         self._lock = threading.Lock()
@@ -209,12 +210,16 @@ class DisplayApp:
         thr = self._thread
         if thr is not None and not thr.is_alive():
             return False
-        if self._standby:
-            return True
         lcd = self._lcd
         if lcd is None:
             return False
         try:
+            # Mehrere SPI-Fails hintereinander → Prozess neu starten
+            if int(getattr(lcd, "fail_streak", 0) or 0) >= 3:
+                return False
+            if self._standby:
+                return True
+            # Nur echte SPI-Erfolge zählen (nicht Software-Render)
             return float(lcd.seconds_since_ok()) < float(max_blit_idle_s)
         except Exception:
             return False
@@ -239,6 +244,9 @@ class DisplayApp:
             except Exception:
                 pass
             self._dirty.set()
+        elif int(getattr(lcd, "fail_streak", 0) or 0) >= 3:
+            # Watchdog/local_panel soll hart neu starten
+            self._ok = False
         return ok
 
     def reload(self, cfg: dict[str, Any]) -> None:
@@ -718,7 +726,8 @@ class DisplayApp:
         lcd = self._lcd
         if lcd is not None and (
             not lcd.ok
-            or (not self._standby and lcd.seconds_since_ok() > 8.0)
+            or int(getattr(lcd, "fail_streak", 0) or 0) > 0
+            or (not self._standby and lcd.seconds_since_ok() > 5.0)
         ):
             if self._recover_lcd("touch"):
                 return
@@ -1940,18 +1949,31 @@ class DisplayApp:
                     self._vel = 0.0
                 animating = abs(self._vel) >= 25
             self._last_frame_t = now
+            # Periodisch DISPON/Backlight – gegen Soft-Freeze ohne SPI-Hang
+            if (
+                not self._standby
+                and self._lcd is not None
+                and (now - self._last_keepalive) >= 20.0
+            ):
+                self._last_keepalive = now
+                try:
+                    if not self._lcd.keepalive():
+                        log.warning("Display Keepalive fehlgeschlagen")
+                except Exception as e:
+                    log.warning("keepalive: %s", e)
             try:
                 self._render()
-                if self._lcd is not None and self._lcd.ok:
-                    self._lcd.mark_ok()
             except Exception as e:
                 log.warning("render: %s", e)
                 if self._lcd is not None and (
-                    not self._lcd.ok or self._lcd.seconds_since_ok() > 6.0
+                    not self._lcd.ok
+                    or self._lcd.seconds_since_ok() > 6.0
+                    or int(getattr(self._lcd, "fail_streak", 0) or 0) > 0
                 ):
                     self._recover_lcd("render")
                     time.sleep(0.05)
                     continue
+            # Nur echte SPI-Blits halten healthy() – kein Fake-mark_ok nach Software-Render
             sliding = self._hdragging or self._slide_anim or abs(self._slide_x) > 0.5
             if animating or self._dragging or sliding or self._auto_scroll_to is not None:
                 self._dirty.clear()

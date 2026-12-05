@@ -19,9 +19,10 @@ ExecStart=/home/__WEBSDR_USER__/websdr/venv/bin/python -u /home/__WEBSDR_USER__/
 Restart=on-failure
 RestartSec=5
 TimeoutStartSec=60
-TimeoutStopSec=30
+TimeoutStopSec=20
 KillMode=mixed
 KillSignal=SIGTERM
+FinalKillSignal=SIGKILL
 
 StandardOutput=journal
 StandardError=journal

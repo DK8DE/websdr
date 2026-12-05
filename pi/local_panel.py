@@ -478,6 +478,16 @@ def main() -> int:
     signal.signal(signal.SIGTERM, _shutdown)
     signal.signal(signal.SIGINT, _shutdown)
 
+    def _force_exit_soon(code: int = 1, delay_s: float = 4.0) -> None:
+        """SPI-Hang kann stop()/join blockieren – nach Delay hart beenden."""
+
+        def _boom() -> None:
+            time.sleep(delay_s)
+            log.error("Display-Neustart: hartes Prozessende (SPI evtl. blockiert)")
+            os._exit(code)
+
+        threading.Thread(target=_boom, name="display-force-exit", daemon=True).start()
+
     try:
         while not panel._stop.is_set():
             # Touchdisplay-Thread tot / SPI-Hang → Watchdog nicht mehr pingen → systemd restart
@@ -486,8 +496,9 @@ def main() -> int:
                 thr = getattr(disp, "_thread", None)
                 alive = thr is None or thr.is_alive()
                 healthy = True
+                # Enger: echtes SPI-OK muss innerhalb ~25–40 s kommen
                 try:
-                    healthy = bool(disp.healthy(max_blit_idle_s=max(25.0, wd_every * 2.5)))
+                    healthy = bool(disp.healthy(max_blit_idle_s=max(20.0, wd_every * 1.5)))
                 except Exception:
                     healthy = disp.ok and alive
                 if disp.ok and thr is not None and not thr.is_alive():
@@ -499,8 +510,9 @@ def main() -> int:
                     except Exception:
                         pass
                     exit_code = 1
+                    _force_exit_soon(1)
                     break
-                if disp.ok and not healthy:
+                if not healthy:
                     log.error(
                         "Touchdisplay hängt (kein SPI/Blit-Fortschritt) – Neustart"
                     )
@@ -514,6 +526,7 @@ def main() -> int:
                     except Exception:
                         pass
                     exit_code = 1
+                    _force_exit_soon(1)
                     break
                 if healthy:
                     sd_watchdog()
