@@ -1,12 +1,11 @@
 # -*- mode: python ; coding: utf-8 -*-
-# PyInstaller onedir – baut selbstständiges Windows-/Linux-Paket.
+# PyInstaller onedir – möglichst klein (GitHub < 2 GiB, schnelle Downloads).
 from __future__ import annotations
 
 import os
-import sys
 from pathlib import Path
 
-from PyInstaller.utils.hooks import collect_all, collect_data_files, collect_dynamic_libs
+from PyInstaller.utils.hooks import collect_all, collect_dynamic_libs
 
 try:
     SPECDIR = Path(SPECPATH).resolve()
@@ -15,12 +14,18 @@ except NameError:
 REPO = SPECDIR.parent.parent
 TOOLS = REPO / "tools"
 BIN = TOOLS / "bin"
-MODELS = TOOLS / "models"
 I18N = SPECDIR / "i18n"
 PI = REPO / "pi"
+STAGING_BIN = SPECDIR / "_staging_bin"
+
+SLIM = os.environ.get("TRANSCRIPT_GUI_SLIM", "").strip() in ("1", "true", "yes")
+WITH_CUDA = (not SLIM) and os.environ.get("TRANSCRIPT_GUI_WITH_CUDA", "1").strip() not in (
+    "0",
+    "false",
+    "no",
+)
 
 block_cipher = None
-
 datas = []
 binaries = []
 hiddenimports = [
@@ -42,31 +47,23 @@ hiddenimports = [
     "ctranslate2",
     "tokenizers",
     "huggingface_hub",
-    "onnxruntime",
     "numpy",
-    "av",
 ]
 
-# i18n → _MEIPASS/transcript_gui_i18n
 if I18N.is_dir():
     datas.append((str(I18N), "transcript_gui_i18n"))
 
-# pi helpers for whisper.cpp
 for name in ("transcripts.py", "runtime_home.py"):
     p = PI / name
     if p.is_file():
         datas.append((str(p), "pi"))
 
-# tools/bin (ffmpeg, whisper-cli, DLLs)
-if BIN.is_dir():
-    datas.append((str(BIN), "bin"))
+# Minimales bin/: Build-Skript legt Staging an (ffmpeg ± whisper-cli)
+bin_src = STAGING_BIN if STAGING_BIN.is_dir() else BIN
+if bin_src.is_dir():
+    datas.append((str(bin_src), "bin"))
 
-# ggml models into bundle; also copied beside EXE by build script
-if MODELS.is_dir():
-    datas.append((str(MODELS), "models"))
-
-# heavy packages
-for pkg in ("faster_whisper", "ctranslate2", "tokenizers", "PySide6"):
+for pkg in ("faster_whisper", "ctranslate2", "tokenizers"):
     try:
         tmp_d, tmp_b, tmp_h = collect_all(pkg)
         datas += tmp_d
@@ -80,28 +77,67 @@ try:
 except Exception:
     pass
 
-# nvidia CUDA runtime DLLs from pip
-try:
-    import site
-
-    roots = [Path(p) for p in site.getsitepackages()]
+if WITH_CUDA and not SLIM:
     try:
-        roots.append(Path(site.getusersitepackages()))
-    except Exception:
-        pass
-except Exception:
-    roots = []
+        import site
 
-for root in roots:
-    nvidia = root / "nvidia"
-    if not nvidia.is_dir():
-        continue
-    for sub in ("cublas", "cuda_runtime", "cuda_nvrtc", "cudnn"):
-        bin_d = nvidia / sub / "bin"
-        if not bin_d.is_dir():
+        roots = [Path(p) for p in site.getsitepackages()]
+        try:
+            roots.append(Path(site.getusersitepackages()))
+        except Exception:
+            pass
+    except Exception:
+        roots = []
+    for root in roots:
+        nvidia = root / "nvidia"
+        if not nvidia.is_dir():
             continue
-        for dll in bin_d.glob("*.dll" if os.name == "nt" else "lib*.so*"):
-            binaries.append((str(dll), f"nvidia/{sub}/bin"))
+        for sub in ("cublas", "cuda_runtime", "cuda_nvrtc"):
+            bin_d = nvidia / sub / "bin"
+            if not bin_d.is_dir():
+                continue
+            for dll in bin_d.glob("*.dll" if os.name == "nt" else "lib*.so*"):
+                binaries.append((str(dll), f"nvidia/{sub}/bin"))
+
+excludes = [
+    "PySide6.QtWebEngine",
+    "PySide6.QtWebEngineCore",
+    "PySide6.QtWebEngineWidgets",
+    "PySide6.QtWebEngineQuick",
+    "PySide6.Qt3DCore",
+    "PySide6.Qt3DRender",
+    "PySide6.Qt3DInput",
+    "PySide6.Qt3DLogic",
+    "PySide6.Qt3DAnimation",
+    "PySide6.Qt3DExtras",
+    "PySide6.QtCharts",
+    "PySide6.QtDataVisualization",
+    "PySide6.QtMultimedia",
+    "PySide6.QtMultimediaWidgets",
+    "PySide6.QtBluetooth",
+    "PySide6.QtPositioning",
+    "PySide6.QtLocation",
+    "PySide6.QtSensors",
+    "PySide6.QtPdf",
+    "PySide6.QtPdfWidgets",
+    "PySide6.QtQuick",
+    "PySide6.QtQuickWidgets",
+    "PySide6.QtQml",
+    "PySide6.QtTest",
+    "PySide6.QtDesigner",
+    "PySide6.QtUiTools",
+    "av",
+    "onnxruntime",
+    "torch",
+    "torchaudio",
+    "tensorflow",
+    "tkinter",
+    "matplotlib",
+    "scipy",
+    "PIL",
+    "pytest",
+    "IPython",
+]
 
 a = Analysis(
     [str(SPECDIR / "main.py")],
@@ -112,12 +148,42 @@ a = Analysis(
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[str(SPECDIR / "rthook_paths.py")],
-    excludes=[],
+    excludes=excludes,
     win_no_prefer_redirects=False,
     win_private_assemblies=False,
     cipher=block_cipher,
     noarchive=False,
 )
+
+
+def _keep(path_str: str) -> bool:
+    p = path_str.replace("\\", "/").lower()
+    if SLIM:
+        for bad in (
+            "/nvidia/",
+            "cublas",
+            "cudart",
+            "nvrtc",
+            "/av/",
+            "av.libs",
+            "onnxruntime",
+            "qtwebengine",
+            "qt3d",
+            "/qml/",
+            "translations/qtweb",
+            "ffprobe",
+            "llama.dll",
+            "sdl2",
+            "parakeet",
+            "ggml-cpu-",
+        ):
+            if bad in p:
+                return False
+    return True
+
+
+a.binaries = [b for b in a.binaries if _keep(str(b[0])) and _keep(str(b[1]))]
+a.datas = [d for d in a.datas if _keep(str(d[0])) and _keep(str(d[1]))]
 
 pyz = PYZ(a.pure, a.zipped_data, cipher=block_cipher)
 

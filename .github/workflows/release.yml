@@ -110,7 +110,7 @@ jobs:
           cp -f "../install/install-websdr.sh" "install-websdr.sh"
           chmod +x "install-websdr.sh"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: websdr-pi-package
           path: |
@@ -127,12 +127,12 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
 
       - name: Cache HF / models
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: |
             tools/transcript_gui/hf_cache
@@ -141,6 +141,8 @@ jobs:
 
       - name: Build Windows GUI
         shell: pwsh
+        env:
+          TRANSCRIPT_GUI_SLIM: "1"
         run: |
           powershell -ExecutionPolicy Bypass -File tools/transcript_gui/build_windows.ps1
 
@@ -154,15 +156,18 @@ jobs:
           } else {
             $V = Get-Date -Format "yyyyMMddHHmm"
           }
-          $src = "dist/Aufzeichnen-Transcript-windows-x64.zip"
-          $dst = "dist/Aufzeichnen-Transcript-${V}-windows-x64.zip"
+          $src = "dist/Aufzeichnen-Transcript-windows-x64.tar.gz"
+          if (-not (Test-Path $src)) { throw "Fehlt: $src" }
+          $dst = "dist/Aufzeichnen-Transcript-${V}-windows-x64.tar.gz"
           Move-Item -Force $src $dst
-          Get-Item $dst | Format-List Name, Length
+          $len = (Get-Item $dst).Length
+          Write-Host "Asset $dst = $([math]::Round($len/1MB)) MB"
+          if ($len -ge 2147483648) { throw "Asset >= 2 GiB" }
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: transcript-gui-windows
-          path: dist/Aufzeichnen-Transcript-*-windows-x64.zip
+          path: dist/Aufzeichnen-Transcript-*-windows-x64.tar.gz
           if-no-files-found: error
 
   transcript-linux:
@@ -171,7 +176,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
 
@@ -181,7 +186,7 @@ jobs:
           sudo apt-get install -y build-essential cmake git curl xz-utils
 
       - name: Cache HF / models
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: |
             tools/transcript_gui/hf_cache
@@ -189,6 +194,8 @@ jobs:
           key: transcript-gui-linux-${{ hashFiles('tools/transcript_gui/requirements.txt') }}
 
       - name: Build Linux GUI
+        env:
+          TRANSCRIPT_GUI_SLIM: "1"
         run: |
           chmod +x tools/transcript_gui/build_linux.sh tools/transcript_gui/ci_fetch_bins.sh
           ./tools/transcript_gui/build_linux.sh
@@ -208,7 +215,7 @@ jobs:
           mv -f "$src" "$dst"
           echo "asset=$dst" >> "$GITHUB_OUTPUT"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: transcript-gui-linux
           path: dist/Aufzeichnen-Transcript-*-linux-x64.tar.gz
@@ -220,19 +227,19 @@ jobs:
     if: github.ref_type == 'tag'
     steps:
       - name: Download Pi package
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v7
         with:
           name: websdr-pi-package
           path: release/
 
       - name: Download Windows GUI
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v7
         with:
           name: transcript-gui-windows
           path: release/
 
       - name: Download Linux GUI
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v7
         with:
           name: transcript-gui-linux
           path: release/

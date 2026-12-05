@@ -11,7 +11,7 @@ import socket
 import subprocess
 import threading
 import time
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Optional
 
@@ -1612,7 +1612,8 @@ class DisplayApp:
         relays: list[dict] = ctx["relays"]
         sdr_ok = bool(ctx["sdr_ok"])
         title = str(ctx["title"])
-        clock = str(ctx["clock"])
+        clock_local = str(ctx["clock_local"])
+        clock_utc = str(ctx["clock_utc"])
         loc = str(ctx["locale"])
         monitored: set[str] = ctx["monitored"]
         active_id = str(ctx["active_id"])
@@ -1639,7 +1640,7 @@ class DisplayApp:
                     self._vel = 0.0
                 self._scroll = clamped
             widgets.draw_header(
-                img, theme, title=title, sdr_ok=sdr_ok, clock=clock, hits=hits, locale=loc,
+                img, theme, title=title, sdr_ok=sdr_ok, clock_local=clock_local, clock_utc=clock_utc, hits=hits, locale=loc,
             )
             active_name = ""
             rid = str(astat.get("relay_id") or "")
@@ -1673,7 +1674,7 @@ class DisplayApp:
             )
         elif page == "dashboard":
             widgets.draw_header(
-                img, theme, title=title, sdr_ok=sdr_ok, clock=clock, hits=hits, locale=loc,
+                img, theme, title=title, sdr_ok=sdr_ok, clock_local=clock_local, clock_utc=clock_utc, hits=hits, locale=loc,
             )
             dash = self._dashboard_data(relays)
             widgets.draw_system_dashboard(
@@ -1690,7 +1691,7 @@ class DisplayApp:
             )
         elif page == "recordings":
             widgets.draw_header(
-                img, theme, title=title, sdr_ok=sdr_ok, clock=clock, hits=hits, locale=loc,
+                img, theme, title=title, sdr_ok=sdr_ok, clock_local=clock_local, clock_utc=clock_utc, hits=hits, locale=loc,
             )
             dash = self._dashboard_data(relays)
             clamped = widgets.draw_recordings_page(
@@ -1706,7 +1707,7 @@ class DisplayApp:
                 self._rec_scroll = clamped
         elif page == "waterfall":
             widgets.draw_header(
-                img, theme, title=title, sdr_ok=sdr_ok, clock=clock, hits=hits, locale=loc,
+                img, theme, title=title, sdr_ok=sdr_ok, clock_local=clock_local, clock_utc=clock_utc, hits=hits, locale=loc,
             )
             start = int(wf_page) * WF_MAX_COLS
             chunk = relays[start : start + WF_MAX_COLS]
@@ -1783,11 +1784,11 @@ class DisplayApp:
                     self._vel = 0.0
                 self._player_scroll = clamped
             widgets.draw_header(
-                img, theme, title=title, sdr_ok=sdr_ok, clock=clock, hits=hits, locale=loc,
+                img, theme, title=title, sdr_ok=sdr_ok, clock_local=clock_local, clock_utc=clock_utc, hits=hits, locale=loc,
             )
         elif page == "analyze":
             widgets.draw_header(
-                img, theme, title=title, sdr_ok=sdr_ok, clock=clock, hits=hits, locale=loc,
+                img, theme, title=title, sdr_ok=sdr_ok, clock_local=clock_local, clock_utc=clock_utc, hits=hits, locale=loc,
             )
             if interactive:
                 self._update_anal_metrics()
@@ -1812,7 +1813,7 @@ class DisplayApp:
             )
         else:
             widgets.draw_header(
-                img, theme, title=title, sdr_ok=sdr_ok, clock=clock, hits=hits, locale=loc,
+                img, theme, title=title, sdr_ok=sdr_ok, clock_local=clock_local, clock_utc=clock_utc, hits=hits, locale=loc,
             )
 
     def _render(self) -> None:
@@ -1829,7 +1830,9 @@ class DisplayApp:
         wf_count = self._wf_page_count(len(relays)) if relays else 1
         if self._wf_page >= wf_count:
             self._wf_page = max(0, wf_count - 1)
-        clock = datetime.now().strftime("%H:%M")
+        now_dt = datetime.now().astimezone()
+        clock_local = now_dt.strftime("%H:%M")
+        clock_utc = now_dt.astimezone(timezone.utc).strftime("%H:%M")
         astat = self.audio.status() if self.audio else {}
         monitored = {str(x) for x in (astat.get("monitored_relays") or [])}
         active_id = str(astat.get("relay_id") or "")
@@ -1838,7 +1841,8 @@ class DisplayApp:
             "relays": relays,
             "sdr_ok": sdr_ok,
             "title": title,
-            "clock": clock,
+            "clock_local": clock_local,
+            "clock_utc": clock_utc,
             "locale": loc,
             "monitored": monitored,
             "active_id": active_id,

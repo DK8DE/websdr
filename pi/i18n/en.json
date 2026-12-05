@@ -97,6 +97,7 @@
   "display.panel_down": "Display service not running (unreachable) - starting it, please wait a moment and retry.",
   "lcd.sdr_ok": "SDR OK",
   "lcd.sdr_none": "No SDR",
+  "lcd.clock_local": "Local",
   "lcd.play": "Play",
   "lcd.stop": "Stop",
   "lcd.live_audio": "LIVE AUDIO",

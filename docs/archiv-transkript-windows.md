@@ -40,8 +40,10 @@ CUDA: pip-Pakete `nvidia-cublas-cu12` / `nvidia-cuda-runtime-cu12` (siehe `requi
 **GitHub Release (automatisch):** Bei jedem Tag `v*` baut CI parallel
 
 - Pi-Paket `websdr-….tar.gz`
-- Windows-GUI `Aufzeichnen-Transcript-<ver>-windows-x64.zip`
-- Linux-GUI `Aufzeichnen-Transcript-<ver>-linux-x64.tar.gz`
+- Windows-GUI `Aufzeichnen-Transcript-<ver>-windows-x64.tar.gz` (Slim, unter 2 GiB)
+- Linux-GUI `Aufzeichnen-Transcript-<ver>-linux-x64.tar.gz` (Slim, unter 2 GiB)
+
+Slim-Builds sind bewusst minimal: nur ffmpeg + faster-whisper + GUI (kein CUDA, kein whisper.cpp, kein vorab geladener Modellcache). Das spart Download-Volumen und bleibt unter dem GitHub-Limit von 2 GiB. Modelle lädt faster-whisper beim ersten Lauf.
 
 Workflow: [`.github/workflows/release.yml`](../.github/workflows/release.yml) (auch manuell per *workflow_dispatch*, dann nur Artefakte ohne Release, sofern kein Tag).
 

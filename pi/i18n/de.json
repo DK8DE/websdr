@@ -97,6 +97,7 @@
   "display.panel_down": "Display-Dienst läuft nicht (nicht erreichbar) – wird gestartet, bitte kurz warten und erneut versuchen.",
   "lcd.sdr_ok": "SDR OK",
   "lcd.sdr_none": "Kein SDR",
+  "lcd.clock_local": "Lokal",
   "lcd.play": "Play",
   "lcd.stop": "Stop",
   "lcd.live_audio": "LIVE AUDIO",
