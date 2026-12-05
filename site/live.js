@@ -642,6 +642,16 @@
       }
     },
 
+    notifyEmbedResize() {
+      try {
+        if (typeof window.websdrNotifyEmbedHeight === "function") {
+          window.websdrNotifyEmbedHeight();
+        } else {
+          document.dispatchEvent(new Event("websdr:embed-resize"));
+        }
+      } catch (_) { /* ignore */ }
+    },
+
     toggleChannelAnal(id) {
       if (!window.WebsdrAudioAnalyzer) return;
       this.ensureAudio();
@@ -650,13 +660,16 @@
       const on = entry.analHost.hidden;
       if (on && !entry.audioAnal) {
         const chanId = id;
+        const mgr = this;
         entry.audioAnal = WebsdrAudioAnalyzer.create({
           host: entry.analHost,
           getAnalyser: () => {
-            const ch = this.chans.get(chanId);
-            return (ch && ch.analyser) || null;
+            const ch = mgr.chans.get(chanId);
+            if (ch && ch.analyser) return ch.analyser;
+            // Fallback: Mix-Analyser, falls Kanalknoten kurz fehlt
+            return mgr.chans.has(chanId) ? (mgr.analyser || null) : null;
           },
-          getPlaying: () => this.chans.has(chanId),
+          getPlaying: () => mgr.chans.has(chanId),
           t,
         });
       }
@@ -664,6 +677,8 @@
       entry.analBtn.classList.toggle("on", on);
       entry.analBtn.setAttribute("aria-pressed", String(on));
       if (entry.audioAnal) entry.audioAnal.setOpen(on);
+      // iframe scrolling=no: Höhe nachklappen, sonst ist die Analyse unsichtbar
+      this.notifyEmbedResize();
     },
 
     applyI18n() {
@@ -886,6 +901,12 @@
         this.render();
       }, 400);
       document.addEventListener("websdr:lang", () => this.applyI18n());
+      document.addEventListener("websdr:branding", () => {
+        if (brand().live_enabled) {
+          if (this.spectrumAllowed()) this.burstSpec();
+          this.markRenderDirty();
+        }
+      });
       document.addEventListener("visibilitychange", () => {
         if (!document.hidden) this.markRenderDirty();
       });
@@ -914,6 +935,9 @@
     let done = false;
     const once = () => { if (done) return; done = true; go(); };
     document.addEventListener("websdr:branding", once, { once: true });
+    document.addEventListener("websdr:branding", () => {
+      if (brand().live_enabled) M.start();
+    });
     setTimeout(once, 1200);
   }
   boot();

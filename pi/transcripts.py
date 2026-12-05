@@ -7,15 +7,21 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import shutil
 import subprocess
 import tempfile
+import threading
+import time
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 from runtime_home import HOME
 
 log = logging.getLogger("websdr.transcripts")
+
+_PROG_RE = re.compile(r"progress\s*[:=]\s*(\d{1,3})\s*%", re.IGNORECASE)
+_PROG_KV = "tr_prog:"  # + stem
 
 DEFAULT_VAD: dict[str, Any] = {
     "enabled": True,
@@ -25,7 +31,8 @@ DEFAULT_VAD: dict[str, Any] = {
     "sweep_batch": 20,
     # Extra-Kern: parallel Schrott aussortieren (kurze Dateien), Whisper bleibt bei threads_max
     "sorter": True,
-    "sorter_max_duration_s": 300.0,
+    # Nur kurze Clips (Squelch-Müll); ≥ ~1,5 Min / 5-Min-Splits → direkt Whisper
+    "sorter_max_duration_s": 90.0,
     "model_path": str(HOME / "models" / "ggml-silero-v6.2.0.bin"),
 }
 
@@ -84,8 +91,21 @@ def transcript_cfg(raw: Optional[dict[str, Any]] = None) -> dict[str, Any]:
     mp_raw = str(block.get("model_path") or "").strip()
     mp = Path(mp_raw).expanduser() if mp_raw else (HOME / "models" / f"ggml-{model}.bin")
     # Konventioneller Pfad unter models/ggml-*.bin folgt dem Modellnamen
-    if mp.parent.resolve() == (HOME / "models").resolve() and mp.name.startswith("ggml-"):
+    try:
+        models_dir = (HOME / "models").resolve()
+    except OSError:
+        models_dir = HOME / "models"
+    if mp.parent.resolve() == models_dir and mp.name.startswith("ggml-"):
         mp = HOME / "models" / f"ggml-{model}.bin"
+    # Fehlendes Modell → vorhandenes Fallback (oft nur base installiert)
+    if not mp.is_file():
+        for cand in (model, "base", "small", "tiny", "medium"):
+            p = HOME / "models" / f"ggml-{cand}.bin"
+            if p.is_file():
+                model = cand
+                mp = p
+                break
+    block["model"] = model
     block["model_path"] = str(mp)
     block["min_duration_s"] = float(block.get("min_duration_s") or 2.5)
     block["threads"] = max(1, min(4, int(block.get("threads") or 2)))
@@ -126,10 +146,10 @@ def transcript_cfg(raw: Optional[dict[str, Any]] = None) -> dict[str, Any]:
     vd["sorter"] = bool(vd.get("sorter", True))
     try:
         vd["sorter_max_duration_s"] = max(
-            15.0, min(600.0, float(vd.get("sorter_max_duration_s") or 300))
+            15.0, min(240.0, float(vd.get("sorter_max_duration_s") or 90))
         )
     except (TypeError, ValueError):
-        vd["sorter_max_duration_s"] = 300.0
+        vd["sorter_max_duration_s"] = 90.0
     vmp = str(vd.get("model_path") or "").strip()
     vd["model_path"] = str(
         Path(vmp).expanduser() if vmp else (HOME / "models" / "ggml-silero-v6.2.0.bin")
@@ -138,9 +158,161 @@ def transcript_cfg(raw: Optional[dict[str, Any]] = None) -> dict[str, Any]:
     return block
 
 
+def _vad_probe_model(cfg: dict[str, Any]) -> Optional[Path]:
+    """Kleinstes verfügbares Whisper-Modell nur für Silero-VAD-Confirm (tiny zuerst)."""
+    models = HOME / "models"
+    for name in ("ggml-tiny.bin", "ggml-base.bin"):
+        p = models / name
+        try:
+            if p.is_file() and p.stat().st_size > 1_000_000:
+                return p
+        except OSError:
+            continue
+    mp = Path(str(cfg.get("model_path") or "")).expanduser()
+    try:
+        if mp.is_file() and mp.stat().st_size > 1_000_000:
+            return mp
+    except OSError:
+        pass
+    return None
+
+
+def _silero_confirm_speech(wav: Path, cfg: dict[str, Any]) -> tuple[str, str]:
+    """
+    Silero-VAD über whisper-cli (ohne teures small-Modell).
+    Rückgabe: speech|skip|unavailable|error + Detail.
+    Bei erkannter Sprache wird der Prozess nach dem VAD-Log abgebrochen (kein ASR).
+    """
+    vd = cfg.get("vad") if isinstance(cfg.get("vad"), dict) else {}
+    vad_model = resolve_vad_model(cfg)
+    if vad_model is None:
+        return "unavailable", "kein Silero-Modell"
+    binary = resolve_whisper_binary(cfg)
+    if not binary:
+        return "unavailable", "kein whisper-cli"
+    model = _vad_probe_model(cfg)
+    if model is None:
+        return "unavailable", "kein Whisper-Modell für VAD"
+    lang = str(cfg.get("language") or "de").strip() or "de"
+    thr = float(vd.get("threshold") or 0.55)
+    ms = int(float(vd.get("min_speech_ms") or 250))
+    seg_re = re.compile(
+        r"Final speech segments after filtering:\s*(\d+)", re.IGNORECASE
+    )
+    with tempfile.TemporaryDirectory(prefix="websdr-silero-") as tmp:
+        out_base = Path(tmp) / "out"
+        cmd = [
+            binary,
+            "-m",
+            str(model),
+            "-f",
+            str(wav),
+            "-l",
+            lang,
+            "-t",
+            "1",
+            "-nt",
+            "-oj",
+            "-of",
+            str(out_base),
+            "--vad",
+            "-vm",
+            str(vad_model),
+            "-vt",
+            str(thr),
+            "-vspd",
+            str(ms),
+            "-sns",
+        ]
+        # Line-Buffering falls stdbuf vorhanden (VAD-Zeile früh lesen)
+        if shutil.which("stdbuf"):
+            cmd = ["stdbuf", "-oL", "-eL", *cmd]
+        try:
+            proc = subprocess.Popen(
+                cmd,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                bufsize=1,
+            )
+        except OSError as exc:
+            return "error", f"whisper start: {exc}"
+        stderr_chunks: list[str] = []
+        n_segs: Optional[int] = None
+        try:
+            assert proc.stderr is not None
+            deadline = time.time() + 90.0
+            while True:
+                if time.time() > deadline:
+                    proc.kill()
+                    try:
+                        proc.wait(timeout=5)
+                    except Exception:
+                        pass
+                    return "error", "Silero Timeout"
+                line = proc.stderr.readline()
+                if not line:
+                    if proc.poll() is not None:
+                        break
+                    time.sleep(0.05)
+                    continue
+                stderr_chunks.append(line)
+                m = seg_re.search(line)
+                if m:
+                    n_segs = int(m.group(1))
+                    if n_segs > 0:
+                        # Sprache erkannt → ASR nicht nötig für den Sorter
+                        proc.kill()
+                        try:
+                            proc.wait(timeout=5)
+                        except Exception:
+                            pass
+                        return "speech", f"Silero {n_segs} Segmente"
+                    # 0 Segmente: Prozess kurz auslaufen lassen (kein Encode)
+            try:
+                proc.wait(timeout=30)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                return "error", "Silero Timeout"
+        except Exception as exc:  # noqa: BLE001
+            try:
+                proc.kill()
+            except Exception:
+                pass
+            return "error", f"Silero: {exc}"
+
+        err_txt = "".join(stderr_chunks) + (proc.stderr.read() if proc.stderr else "")
+        if n_segs is None:
+            m2 = seg_re.search(err_txt)
+            if m2:
+                n_segs = int(m2.group(1))
+        if n_segs is not None:
+            if n_segs <= 0:
+                return "skip", "kein Sprache (Silero)"
+            return "speech", f"Silero {n_segs} Segmente"
+
+        # Fallback: leeres JSON = kein Sprache
+        js = out_base.with_suffix(".json")
+        if not js.is_file():
+            alt = Path(str(out_base) + ".json")
+            js = alt if alt.is_file() else js
+        if js.is_file():
+            try:
+                text, segs = _parse_whisper_json(js)
+                if not text and not segs:
+                    return "skip", "kein Sprache (Silero)"
+                return "speech", "ok"
+            except Exception as exc:  # noqa: BLE001
+                return "error", f"Silero JSON: {exc}"
+        if proc.returncode not in (0, None, -9, 9):
+            return "error", (err_txt or "Silero fehlgeschlagen")[:200]
+        # Unklar → Whisper entscheiden lassen
+        return "speech", "Silero unklar"
+
+
 def vad_precheck_mp3(mp3: Path, cfg: dict[str, Any]) -> tuple[str, str]:
     """
-    Schneller Speech-Check ohne Whisper-Modell.
+    Speech-Check vor Whisper: schneller Heuristik-Gate, danach Silero-Confirm.
     Rückgabe: (status, detail) mit status in speech|skip|error.
     """
     mp3 = Path(mp3)
@@ -189,10 +361,20 @@ def vad_precheck_mp3(mp3: Path, cfg: dict[str, Any]) -> tuple[str, str]:
                 threshold=float(vd.get("threshold") or 0.55),
             )
         except Exception as exc:  # noqa: BLE001
-            return "speech", f"gate-error ({exc})"
+            gate = {"speech": True, "reason": f"gate-error ({exc})"}
         if not gate.get("speech"):
             return "skip", str(gate.get("reason") or "kein Sprache")
-        return "speech", "ok"
+
+        # Heuristik oft zu freigiebig bei FM-Rauschen → Silero bestätigt
+        st, detail = _silero_confirm_speech(wav, cfg)
+        if st == "skip":
+            return "skip", detail
+        if st == "error":
+            log.warning("Silero-Confirm: %s – weiter an Whisper", detail)
+            return "speech", detail
+        if st == "unavailable":
+            return "speech", str(gate.get("reason") or "ok")
+        return "speech", detail
 
 
 def resolve_vad_model(cfg: dict[str, Any]) -> Optional[Path]:
@@ -234,8 +416,8 @@ def desired_transcript_slots(
     cpu_count: Optional[int] = None,
 ) -> int:
     """
-    Ziel-Parallelität: Basis=threads, bei dynamic+Warteschlange+ruhigem RX bis threads_max.
-    Bei Aufnahme/Squelch-Open zurück auf threads. Load zu hoch → nicht hochskalieren.
+    Ziel-Parallelität: Basis=threads, bei dynamic+Warteschlange bis threads_max.
+    Bei Aufnahme/Squelch-Open darf ebenfalls hochskaliert werden, solange Load ok ist.
     """
     base = max(1, min(4, int(cfg.get("threads") or 2)))
     if not cfg.get("dynamic"):
@@ -243,14 +425,24 @@ def desired_transcript_slots(
     hi = max(base, min(4, int(cfg.get("threads_max") or 4)))
     thresh = max(2, int(cfg.get("dynamic_pending") or 8))
     pend = int(pending or 0)
-    # Bei großem Rückstau Empfang nicht komplett ausbremsen – Basis behalten
-    # wäre ok, aber nie unter Basis; ohne Stau bei RX auf Basis.
-    if recording_busy and pend < thresh:
-        return base
     if pend < thresh:
         return base
-    # Keine Load-Bremse hier: Whisper selbst treibt die Last; Nice/CPUQuota +
-    # recording_busy schützen den Empfang. Sonst bleibe man fälschlich bei Basis.
+    # Bei RX-Busy nur dann zusätzlich hochskalieren, wenn noch Lastreserve da ist.
+    # So bleiben 3 Worker bei Warteschlange möglich, aber nicht unter echter Volllast.
+    if recording_busy:
+        try:
+            if load1 is None:
+                load1 = os.getloadavg()[0]
+        except Exception:
+            load1 = None
+        try:
+            if cpu_count is None:
+                cpu_count = max(1, (os.cpu_count() or 1))
+        except Exception:
+            cpu_count = 1
+        if load1 is not None and cpu_count:
+            if float(load1) >= max(1.5, float(cpu_count) * 0.85):
+                return base
     return hi
 
 
@@ -420,7 +612,77 @@ def _ts_to_s(val: Any) -> float:
     return parts_f[0] if parts_f else 0.0
 
 
-def _whisper_timeout_s(mp3: Path, cfg: dict[str, Any], default: float = 1800) -> float:
+def set_transcript_progress(
+    stem: str,
+    pct: float,
+    *,
+    phase: str = "whisper",
+    worker: str = "",
+    duration_s: float = 0.0,
+) -> None:
+    """Fortschritt eines laufenden Jobs fürs Dashboard (0–99)."""
+    stem = str(stem or "").strip()
+    if not stem:
+        return
+    phase_s = str(phase or "")[:24]
+    worker_s = str(worker or "").strip().lower()[:16]
+    if not worker_s:
+        # vad/silero = VAD-Sorter; sonst Whisper-Worker (auch Gate/ffmpeg darin)
+        worker_s = (
+            "vad"
+            if phase_s in ("vad", "vad-sorter", "silero", "gate")
+            else "whisper"
+        )
+    try:
+        import db
+
+        db.kv_set(
+            f"{_PROG_KV}{stem}",
+            {
+                "pct": max(0, min(99, int(pct))),
+                "phase": phase_s,
+                "worker": worker_s,
+                "duration_s": float(duration_s or 0),
+                "ts": time.time(),
+            },
+        )
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def clear_transcript_progress(stem: str) -> None:
+    stem = str(stem or "").strip()
+    if not stem:
+        return
+    try:
+        import db
+
+        db.kv_del(f"{_PROG_KV}{stem}")
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def get_transcript_progress(stem: str) -> dict[str, Any]:
+    try:
+        import db
+
+        d = db.kv_get(f"{_PROG_KV}{stem}") or {}
+        return d if isinstance(d, dict) else {}
+    except Exception:  # noqa: BLE001
+        return {}
+
+
+def _parse_progress_line(line: str) -> Optional[int]:
+    m = _PROG_RE.search(line or "")
+    if not m:
+        return None
+    try:
+        return max(0, min(99, int(m.group(1))))
+    except ValueError:
+        return None
+
+
+def _whisper_timeout_s(mp3: Path, cfg: dict[str, Any], default: float = 3600) -> float:
     """Timeout an Dateilänge anpassen (lange Splits sonst blockieren die Queue)."""
     try:
         dur = float(cfg.get("_duration_s") or 0)
@@ -433,12 +695,17 @@ def _whisper_timeout_s(mp3: Path, cfg: dict[str, Any], default: float = 1800) ->
             dur = max(1.0, sz / 4000.0)  # ~32 kbit/s
         except OSError:
             dur = 60.0
-    # base@1 Thread, oft 3–4 parallel auf dem Pi → deutlich langsamer als Echtzeit
-    # 5‑Min-Clip braucht oft 12–20 Min; früherer Deckel 600s erzeugte Timeout-Sturm
-    return max(120.0, min(float(default), 180.0 + dur * 5.0))
+    # Pi mit 3 parallelen Jobs: Wandzeit ≈ Parallelität × Einzel-Job.
+    # 5‑Min-Clip allein ~10–15 Min, zu dritt oft 30–45 Min → 8× + Puffer, Deckel 60 Min
+    return max(900.0, min(float(default), 240.0 + dur * 8.0))
 
 
-def _run_whisper(cmd: list[str], timeout_s: float) -> subprocess.CompletedProcess:
+def _run_whisper(
+    cmd: list[str],
+    timeout_s: float,
+    *,
+    on_progress: Optional[Callable[[int], None]] = None,
+) -> subprocess.CompletedProcess:
     """Whisper in eigener Prozessgruppe – Timeout killt den ganzen Baum."""
     try:
         proc = subprocess.Popen(
@@ -447,11 +714,81 @@ def _run_whisper(cmd: list[str], timeout_s: float) -> subprocess.CompletedProces
             stderr=subprocess.PIPE,
             text=True,
             start_new_session=True,
+            bufsize=1,
         )
     except FileNotFoundError:
         raise
+
+    out_chunks: list[str] = []
+    err_chunks: list[str] = []
+    last_pct = [-1]
+
+    def _emit(chunk: str) -> None:
+        if on_progress is None or not chunk:
+            return
+        pct = _parse_progress_line(chunk)
+        if pct is None or pct == last_pct[0] or pct < last_pct[0]:
+            return
+        last_pct[0] = pct
+        try:
+            on_progress(pct)
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _reader(stream, sink: list[str]) -> None:
+        # Whisper -pp schreibt oft mit \\r ohne Newline → zeichenweise lesen
+        buf = ""
+        try:
+            while True:
+                ch = stream.read(1)
+                if ch == "":
+                    break
+                sink.append(ch)
+                if ch in ("\n", "\r"):
+                    _emit(buf)
+                    buf = ""
+                else:
+                    buf += ch
+                    # Zwischendurch auch ohne Zeilenende parsen (progress = 42%)
+                    if ch == "%" and "progress" in buf.lower():
+                        _emit(buf)
+            if buf:
+                _emit(buf)
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            stream.close()
+        except Exception:  # noqa: BLE001
+            pass
+
+    t_out = threading.Thread(target=_reader, args=(proc.stdout, out_chunks), daemon=True)
+    t_err = threading.Thread(target=_reader, args=(proc.stderr, err_chunks), daemon=True)
+    t_out.start()
+    t_err.start()
+    # Whisper -pp meldet oft selten/gar nicht unter Last → Zeitschätzung als Fallback
+    stop_tick = threading.Event()
+
+    def _ticker() -> None:
+        t0 = time.time()
+        # erwartete Wandzeit: ca. 70 % des Timeouts (Timeout enthält Puffer)
+        expect = max(45.0, float(timeout_s) * 0.70)
+        while not stop_tick.wait(2.0):
+            if on_progress is None:
+                continue
+            est = min(95, int(100.0 * (time.time() - t0) / expect))
+            if est <= last_pct[0]:
+                continue
+            last_pct[0] = est
+            try:
+                on_progress(est)
+            except Exception:  # noqa: BLE001
+                pass
+
+    t_tick = threading.Thread(target=_ticker, daemon=True)
+    if on_progress is not None:
+        t_tick.start()
     try:
-        out, err = proc.communicate(timeout=timeout_s)
+        proc.wait(timeout=timeout_s)
     except subprocess.TimeoutExpired:
         try:
             os.killpg(proc.pid, 15)
@@ -461,7 +798,7 @@ def _run_whisper(cmd: list[str], timeout_s: float) -> subprocess.CompletedProces
             except OSError:
                 pass
         try:
-            out, err = proc.communicate(timeout=8)
+            proc.wait(timeout=8)
         except Exception:
             try:
                 os.killpg(proc.pid, 9)
@@ -470,16 +807,25 @@ def _run_whisper(cmd: list[str], timeout_s: float) -> subprocess.CompletedProces
                     proc.kill()
                 except OSError:
                     pass
-            out, err = "", ""
+        stop_tick.set()
+        t_out.join(timeout=1.0)
+        t_err.join(timeout=1.0)
+        out = "".join(out_chunks)
+        err = "".join(err_chunks)
         raise subprocess.TimeoutExpired(cmd, timeout_s, output=out, stderr=err)
-    return subprocess.CompletedProcess(cmd, proc.returncode, out, err)
+    stop_tick.set()
+    t_out.join(timeout=2.0)
+    t_err.join(timeout=2.0)
+    return subprocess.CompletedProcess(
+        cmd, proc.returncode, "".join(out_chunks), "".join(err_chunks)
+    )
 
 
 def transcribe_mp3(
     mp3: Path,
     cfg: dict[str, Any],
     *,
-    timeout_s: float = 1800,
+    timeout_s: float = 3600,
 ) -> tuple[bool, str, list[dict[str, Any]], str]:
     """
     MP3 → Text + Segmente via whisper.cpp.
@@ -501,7 +847,24 @@ def transcribe_mp3(
         return False, "", [], "ffmpeg fehlt"
 
     limit = _whisper_timeout_s(mp3, cfg, default=timeout_s)
+    prog_stem = str(cfg.get("_progress_stem") or "").strip()
+    try:
+        dur_hint = float(cfg.get("_duration_s") or 0)
+    except (TypeError, ValueError):
+        dur_hint = 0.0
 
+    def _pct(p: int, phase: str = "whisper") -> None:
+        if prog_stem:
+            set_transcript_progress(
+                prog_stem,
+                p,
+                phase=phase,
+                worker="whisper",
+                duration_s=dur_hint,
+            )
+
+    if prog_stem:
+        _pct(1, "ffmpeg")
     with tempfile.TemporaryDirectory(prefix="websdr-tr-") as tmp:
         tmp_p = Path(tmp)
         wav = tmp_p / "audio.wav"
@@ -524,6 +887,8 @@ def transcribe_mp3(
         vd = cfg.get("vad") if isinstance(cfg.get("vad"), dict) else {}
         vad_on = bool(vd.get("enabled", True))
         if vad_on and bool(vd.get("prefilter", True)):
+            if prog_stem:
+                _pct(3, "vad")
             try:
                 from speech_gate import probe_speech
 
@@ -558,7 +923,7 @@ def transcribe_mp3(
             "-oj",
             "-of", str(out_base),
             "-nt",  # no timestamps in stdout
-            "-np",  # no prints progress noise where supported
+            "-pp",  # Fortschritt für Dashboard
         ]
         vad_model = resolve_vad_model(cfg) if vad_on else None
         if vad_model is not None:
@@ -574,18 +939,27 @@ def transcribe_mp3(
                     "-sns",  # Non-Speech-Tokens (Musik/Beeps) unterdrücken
                 ]
             )
+        if prog_stem:
+            _pct(5, "whisper")
+
+        def _on_prog(p: int) -> None:
+            # Whisper 0–100 → Dashboard 5–99
+            _pct(5 + int(p * 0.94), "whisper")
+
         try:
-            r2 = _run_whisper(cmd, limit)
+            r2 = _run_whisper(cmd, limit, on_progress=_on_prog if prog_stem else None)
         except subprocess.TimeoutExpired:
             return False, "", [], "Timeout"
         except FileNotFoundError:
             return False, "", [], "whisper-cli nicht startbar"
 
         if r2.returncode != 0:
-            # Retry ohne -np; VAD-Flags beibehalten
-            cmd2 = [c for c in cmd if c != "-np"]
+            # Retry ohne -pp (ältere Builds); VAD-Flags beibehalten
+            cmd2 = [c for c in cmd if c != "-pp"]
             try:
-                r2 = _run_whisper(cmd2, limit)
+                r2 = _run_whisper(
+                    cmd2, limit, on_progress=_on_prog if prog_stem else None
+                )
             except subprocess.TimeoutExpired:
                 return False, "", [], "Timeout"
             if r2.returncode != 0 and vad_model is not None:
@@ -613,7 +987,9 @@ def transcribe_mp3(
                         continue
                     cmd3.append(c)
                 try:
-                    r2 = _run_whisper(cmd3, limit)
+                    r2 = _run_whisper(
+                        cmd3, limit, on_progress=_on_prog if prog_stem else None
+                    )
                 except subprocess.TimeoutExpired:
                     return False, "", [], "Timeout"
             if r2.returncode != 0:
@@ -630,6 +1006,8 @@ def transcribe_mp3(
             text, segs = _parse_whisper_json(js)
         except (OSError, json.JSONDecodeError, UnicodeError, ValueError) as exc:
             return False, "", [], f"JSON parse: {exc}"
+        if prog_stem:
+            _pct(99, "done")
         if not text and not segs:
             if vad_on:
                 return True, "", [], "SKIP:kein Sprache (Whisper-VAD)"

@@ -5,6 +5,55 @@
 "use strict";
 
 (function applyBranding() {
+  function readAuthToken() {
+    try { return sessionStorage.getItem("websdr.player_auth") || ""; } catch (_) { return ""; }
+  }
+
+  function parentOriginCanon() {
+    try {
+      var ref = document.referrer || "";
+      if (!ref) return "";
+      var u = new URL(ref);
+      var host = (u.hostname || "").toLowerCase();
+      if (!host) return "";
+      var port = u.port ? (":" + u.port) : "";
+      if (port === ":443" || port === ":80") port = "";
+      return "https://" + host + port;
+    } catch (_) {
+      return "";
+    }
+  }
+
+  function downloadAllowedFromBrand(b, isEmbed) {
+    b = b || {};
+    if (!isEmbed) return b.download_enabled !== false;
+    if (b.embed_allow_all !== false) return b.embed_allow_all_download !== false;
+    var origin = parentOriginCanon();
+    var sites = Array.isArray(b.embed_sites) ? b.embed_sites : [];
+    for (var i = 0; i < sites.length; i++) {
+      var s = sites[i] || {};
+      if (String(s.origin || "").toLowerCase() === origin.toLowerCase()) {
+        return !!(s.archive && s.download);
+      }
+    }
+    return false;
+  }
+
+  function fetchOpts(extra) {
+    var tok = readAuthToken();
+    var opt = Object.assign({ cache: "no-store", credentials: "same-origin" }, extra || {});
+    opt.headers = Object.assign({}, opt.headers || {});
+    if (tok) {
+      opt.headers.Authorization = "Bearer " + tok;
+    }
+    return opt;
+  }
+
+  function fetchJson(url, extra) {
+    return fetch(url, fetchOpts(extra))
+      .then(function (r) { return r.ok ? r.json() : null; });
+  }
+
   function paint(b) {
     b = b || {};
     var heading = String(b.title || b.heading || "WebSDR").trim() || "WebSDR";
@@ -12,7 +61,10 @@
     var copyright = String(b.copyright || "").trim();
     var hideHead = !!b.hide_header;
     var hideFoot = !!b.hide_footer;
-    var marksOn = b.marks_enabled !== false;
+    var isEmbed = !!(window.WEBSDR_RELAY || window.WEBSDR_LIVE_EMBED
+      || (document.documentElement && document.documentElement.classList.contains("embed-mode")));
+    var marksOn = isEmbed ? false : (b.marks_enabled !== false);
+    var downloadOn = b.download_enabled !== false;
     var showTranscripts = b.show_transcripts !== false;
     var searchOn = !!b.search_enabled;
     var logoV = parseInt(b.logo_v, 10) || 0;
@@ -24,11 +76,16 @@
       hide_header: hideHead,
       hide_footer: hideFoot,
       marks_enabled: marksOn,
+      download_enabled: downloadOn,
+      embed_allow_all: b.embed_allow_all !== false,
+      embed_allow_all_download: b.embed_allow_all_download !== false,
+      embed_sites: Array.isArray(b.embed_sites) ? b.embed_sites : [],
       show_transcripts: showTranscripts,
       search_enabled: searchOn,
       calendar_open: !!b.calendar_open,
       start_zoom_min: parseInt(b.start_zoom_min, 10) || 60,
       default_theme: theme,
+      access_password_enabled: !!b.access_password_enabled,
     });
     if (!window.WEBSDR_DEFAULT_THEME) window.WEBSDR_DEFAULT_THEME = theme;
 
@@ -72,6 +129,7 @@
     root.classList.toggle("hide-site-head", hideHead);
     root.classList.toggle("hide-site-footer", hideFoot);
     root.classList.toggle("marks-disabled", !marksOn);
+    root.classList.toggle("download-disabled", !downloadAllowedFromBrand(window.WEBSDR_BRANDING, isEmbed));
     root.classList.toggle("transcripts-disabled", !showTranscripts);
     root.classList.toggle("search-disabled", !searchOn);
     root.classList.toggle("bg-transparent", !!b.bg_transparent);
@@ -123,23 +181,40 @@
     });
   }
 
-  fetch("branding.json", { cache: "no-store" })
-    .then(function (r) { return r.ok ? r.json() : null; })
-    .then(function (b) {
-      if (window.WEBSDR_LOCAL_PLAYER) return;
-      if (b) {
-        paint(b);
-        return;
-      }
-      return fetch("data/station.json", { cache: "no-store" })
-        .then(function (r) { return r.ok ? r.json() : null; })
-        .then(fromStation);
-    })
-    .catch(function () {
-      if (window.WEBSDR_LOCAL_PLAYER) return;
-      fetch("data/station.json", { cache: "no-store" })
-        .then(function (r) { return r.ok ? r.json() : null; })
-        .then(fromStation)
-        .catch(function () {});
-    });
+  function paintDefault(authEnabled) {
+    paint({ title: "WebSDR", access_password_enabled: !!authEnabled });
+  }
+
+  function loadBranding() {
+    return fetchJson("login.php?action=status")
+      .then(function (st) {
+        var enabled = !!(st && st.enabled);
+        return fetchJson("media.php?f=data/branding.json")
+          .then(function (b) {
+            if (b) {
+              b.access_password_enabled = enabled || !!b.access_password_enabled;
+              paint(b);
+              return true;
+            }
+            if (!enabled) {
+              return fetchJson("data/station.json").then(function (d) {
+                if (d) fromStation(d);
+                else paintDefault(false);
+                return true;
+              });
+            }
+            paintDefault(true);
+            return false;
+          });
+      })
+      .catch(function () {
+        paintDefault(false);
+        return false;
+      });
+  }
+
+  if (typeof window !== "undefined") {
+    window.WebsdrReloadBranding = loadBranding;
+  }
+  loadBranding();
 })();

@@ -128,7 +128,14 @@
   }
 
   function boot() {
+    // Embeds: keine Markierungen / kein Nutzen vom Banner – deckt im iframe die Steuerung ab
+    var embed = !!(window.WEBSDR_LIVE_EMBED || window.WEBSDR_RELAY
+      || (document.documentElement && document.documentElement.classList.contains("embed-mode")));
     decision = read();
+    if (embed) {
+      if (!decided()) decision = "no";
+      return;
+    }
     if (!decided()) {
       if (document.readyState === "loading") {
         document.addEventListener("DOMContentLoaded", showBanner);

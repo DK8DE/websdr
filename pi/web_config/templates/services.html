@@ -197,6 +197,12 @@
       {% if transcript.model_present %}<span class="badge on">{{ _('common.ok') }}</span>
       {% else %}<span class="badge off">{{ _('services.transcript_model_missing') }}</span>{% endif %}
     </p>
+    <p class="muted">{{ _('services.transcript_models_local') }}:
+      {% for m in ['tiny', 'base', 'small'] %}
+        {% set mf = (transcript.model_files or {}).get(m) or {} %}
+        <code>{{ m }}</code>{% if mf.present %}<span class="badge on">{{ _('common.ok') }}</span>{% else %}<span class="badge off">{{ _('services.transcript_model_missing') }}</span>{% endif %}{% if not loop.last %} · {% endif %}
+      {% endfor %}
+    </p>
     <p class="muted">{{ _('services.transcript_vad_model_path') }}: <code>{{ transcript.vad.model_path }}</code>
       {% if transcript.vad_model_present %}<span class="badge on">{{ _('common.ok') }}</span>
       {% else %}<span class="badge off">{{ _('services.transcript_model_missing') }}</span>{% endif %}
@@ -265,6 +271,16 @@
       <div class="field">
         <label for="tg_temp">{{ _('notify.temp') }}</label>
         <input id="tg_temp" name="tg_temp" type="number" min="60" max="95" value="{{ notify.temp_c }}">
+      </div>
+      <div class="field">
+        <label for="tg_fan_min_rpm">{{ _('notify.fan_min_rpm') }}</label>
+        <input id="tg_fan_min_rpm" name="tg_fan_min_rpm" type="number" min="50" max="5000" value="{{ notify.fan_min_rpm }}">
+        <p class="muted">{{ _('notify.fan_min_rpm_help') }}</p>
+      </div>
+      <div class="field">
+        <label for="tg_fan_expect_temp">{{ _('notify.fan_expect_temp') }}</label>
+        <input id="tg_fan_expect_temp" name="tg_fan_expect_temp" type="number" min="40" max="90" value="{{ notify.fan_expect_temp_c }}">
+        <p class="muted">{{ _('notify.fan_expect_temp_help') }}</p>
       </div>
       <div class="field">
         <label for="tg_daily_hour">{{ _('notify.daily_hour') }}</label>

@@ -70,6 +70,12 @@ usermod -aG plugdev,video "$REAL_USER" || true
 # (audio/spi/i2c/gpio-Gruppen: siehe packaging/setup-display-hw.sh)
 mkdir -p /mnt/websdr-usb /mnt/websdr-nas
 chown "${REAL_USER}:${REAL_USER}" /mnt/websdr-usb /mnt/websdr-nas || true
+# Swap aus + 1G-Ramdisk für Aufnahmen (vor Config/Diensten)
+if [[ -x "$ROOT/pi/storage_ram_swap.sh" ]]; then
+  bash "$ROOT/pi/storage_ram_swap.sh" "$REAL_USER" || echo "WARNUNG: storage_ram_swap.sh fehlgeschlagen" >&2
+elif [[ -f "$ROOT/pi/storage_ram_swap.sh" ]]; then
+  bash "$ROOT/pi/storage_ram_swap.sh" "$REAL_USER" || echo "WARNUNG: storage_ram_swap.sh fehlgeschlagen" >&2
+fi
 
 echo "[4/8] journald begrenzen …"
 mkdir -p /etc/systemd/journald.conf.d
@@ -164,12 +170,19 @@ else:
         ("min_speech_ms", 250),
         ("sweep_batch", 20),
         ("sorter", True),
-        ("sorter_max_duration_s", 300.0),
+        ("sorter_max_duration_s", 90.0),
         ("model_path", str(p.parent / "models" / "ggml-silero-v6.2.0.bin")),
     ):
         if k not in vad:
             vad[k] = v
             tr_changed = True
+    try:
+        _smax = float(vad.get("sorter_max_duration_s") or 0)
+    except (TypeError, ValueError):
+        _smax = 0.0
+    if _smax >= 240.0:
+        vad["sorter_max_duration_s"] = 90.0
+        tr_changed = True
 bf = tr.setdefault("backfill", {})
 if not isinstance(bf, dict):
     tr["backfill"] = {"enabled": True, "batch_size": 30, "order": "newest"}
@@ -203,6 +216,9 @@ for k in ("rx", "services", "restarts", "daily", "storage", "db", "disk", "fill"
     if k not in ev:
         ev[k] = True
         n_changed = True
+if "fan" not in ev:
+    ev["fan"] = False
+    n_changed = True
 for k, v in (
     ("delay_min", 3),
     ("reminder_h", 6),
@@ -212,6 +228,8 @@ for k, v in (
     ("archive_warn_pct", 90),
     ("archive_error_pct", 98),
     ("daily_hour", 0),
+    ("fan_min_rpm", 200),
+    ("fan_expect_temp_c", 55),
 ):
     if k not in n:
         n[k] = v
@@ -237,6 +255,22 @@ if "times" not in b or not isinstance(b.get("times"), list) or not b.get("times"
 if b_changed:
     p.write_text(json.dumps(raw, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     print("Config: backup-Zeitplan Defaults ergänzt.")
+# Aufnahmen → 1G-Ramdisk (nur Legacy-Defaults umstellen)
+import re
+paths = raw.setdefault("paths", {})
+if not isinstance(paths, dict):
+    raw["paths"] = {}
+    paths = raw["paths"]
+rec = str(paths.get("recordings") or "").strip()
+legacy = (
+    not rec
+    or rec in ("~/websdr/recordings", "~/aufzeichnen/recordings")
+    or bool(re.match(r"^/home/[^/]+/(websdr|aufzeichnen)/recordings/?$", rec))
+)
+if legacy:
+    paths["recordings"] = "/mnt/websdr-ram"
+    p.write_text(json.dumps(raw, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    print("Config: paths.recordings → /mnt/websdr-ram")
 PY
 fi
 if [[ ! -f "$WEBSDR_HOME/ftp.json" && -f "$ROOT/ftp.example.json" ]]; then
@@ -438,7 +472,9 @@ if [[ -f "$ROOT/install/install-whisper.sh" ]]; then
   echo "whisper.cpp …"
   install -m 755 "$ROOT/install/install-whisper.sh" "$WEBSDR_HOME/bin/install_whisper.sh"
   chown "${REAL_USER}:${REAL_USER}" "$WEBSDR_HOME/bin/install_whisper.sh" || true
+  # tiny/base/small immer mitziehen (Modellwechsel ohne fehlende .bin)
   WEBSDR_HOME="$WEBSDR_HOME" REAL_USER="$REAL_USER" \
+    WHISPER_MODELS="tiny base small" \
     bash "$WEBSDR_HOME/bin/install_whisper.sh" "$WEBSDR_HOME" "$REAL_USER" \
     || echo "Hinweis: whisper-Installation fehlgeschlagen – Transkript später nachziehbar (bin/install_whisper.sh)."
 fi

@@ -1895,25 +1895,8 @@ def run_once(cfg: AppConfig, cred: dict) -> None:
 
     rem: Optional[Remote] = None
     try:
-        if ftp_on and (
-            need_any
-            or need_site
-            or index_dirty
-            or need_cleanup
-            or need_purge
-            or need_restore
-            or need_restore_meta
-            or need_window_reup
-            or need_archive_reup
-        ):
-            try:
-                rem = Remote(cred)
-                rem.__enter__()
-            except Exception as exc:  # noqa: BLE001
-                log(f"FTP nicht erreichbar: {exc} – USB/NAS werden trotzdem versucht")
-                rem = None
-
-        # 1) USB/HDD → 2) NAS → 3) FTP sofort (Abgleich + Index erst danach)
+        # 1) USB/HDD → 2) NAS zuerst – ohne auf FTP-Connect zu warten
+        #    (sonst bleiben NAS und FTP optisch gleich lange „offen“)
         fs_total = 0
         for batch in range(FS_CATCHUP_BATCHES):
             n_fs = deliver_fs_pending(cfg, st, enabled)
@@ -1923,8 +1906,27 @@ def run_once(cfg: AppConfig, cred: dict) -> None:
             if batch == 0 or (batch + 1) % 2 == 0:
                 log(f"USB/NAS-Batch {batch + 1}: {n_fs} Zustellungen (Summe {fs_total})")
 
+        need_ftp_work = ftp_on and (
+            need_any
+            or need_site
+            or index_dirty
+            or need_cleanup
+            or need_purge
+            or need_restore
+            or need_restore_meta
+            or need_window_reup
+            or need_archive_reup
+        )
+        if need_ftp_work:
+            try:
+                rem = Remote(cred)
+                rem.__enter__()
+            except Exception as exc:  # noqa: BLE001
+                log(f"FTP nicht erreichbar: {exc} – USB/NAS sind bereits versucht")
+                rem = None
+
         now_ts = time.time()
-        # Frische Uploads zuerst – Reconcile/MLSD darf die Queue nicht blockieren
+        # 3) FTP danach – Reconcile/MLSD darf die Queue nicht blockieren
         n_ftp = deliver_ftp_pending(cfg, st, rem, enabled)
         ftp_still = bool(rem is not None and db.any_open(["ftp"]))
         if ftp_still:

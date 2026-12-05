@@ -151,7 +151,7 @@ def write_deny_htaccess(directory: Path, *, enabled: bool) -> None:
 def _auth_files_block() -> str:
     return (
         f"{AUTH_FILES_BEGIN}\n"
-        "<FilesMatch \"^(player-auth|restore-config|live-auth)\\.php$|^\\.login-rate\\.json$\">\n"
+        "<FilesMatch \"^(player-auth|restore-config|live-auth|embed-policy)\\.php$|^\\.login-rate\\.json$\">\n"
         "  <IfModule mod_authz_core.c>\n"
         "    Require all denied\n"
         "  </IfModule>\n"
@@ -190,7 +190,13 @@ def _ensure_auth_php_scripts(site: Path) -> None:
     import shutil
 
     pkg = Path(__file__).resolve().parent.parent / "site"
-    for name in ("login.php", "media.php", "security-headers.php", "player-token.php"):
+    for name in (
+        "login.php",
+        "media.php",
+        "security-headers.php",
+        "player-token.php",
+        "embed-access.php",
+    ):
         src = pkg / name
         dest = site / name
         if not src.is_file():

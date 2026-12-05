@@ -71,13 +71,15 @@ function live_verify(string $act, string $relay, string $seq, string $body): voi
     }
 }
 
-/** Player-Token (wie media.php), falls Online-Kennwort aktiv. */
+/** Site-Token oder freigegebene Embed-Origin (Live). */
 function live_viewer_ok(): bool {
     $pa = __DIR__ . '/player-auth.php';
     if (is_file($pa)) {
         require_once $pa;
     }
     require_once __DIR__ . '/player-token.php';
+    require_once __DIR__ . '/embed-access.php';
+    websdr_load_embed_policy();
     if (!defined('WEBSDR_PLAYER_AUTH_ENABLED') || !WEBSDR_PLAYER_AUTH_ENABLED) {
         return true;
     }
@@ -91,7 +93,11 @@ function live_viewer_ok(): bool {
             $t = trim(substr($hdr, 7));
         }
     }
-    return websdr_check_token($t);
+    if ($t !== '' && websdr_check_token($t)) {
+        return true;
+    }
+    // Live-Embed ohne Login, wenn Live in der Domain-Policy freigegeben ist
+    return websdr_embed_any_allows('live');
 }
 
 $act = (string)($_GET['act'] ?? '');

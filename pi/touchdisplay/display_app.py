@@ -183,6 +183,12 @@ class DisplayApp:
         return self._ok
 
     def status(self) -> dict:
+        blit_age = None
+        try:
+            if self._lcd is not None:
+                blit_age = round(self._lcd.seconds_since_ok(), 1)
+        except Exception:
+            blit_age = None
         return {
             "ok": self._ok,
             "standby": self._standby,
@@ -193,7 +199,47 @@ class DisplayApp:
             "page": self._page,
             "wf_page": self._wf_page,
             "player_page": self._player_page,
+            "blit_idle_s": blit_age,
         }
+
+    def healthy(self, *, max_blit_idle_s: float = 45.0) -> bool:
+        """False, wenn der Render/SPI-Pfad hängt (Watchdog soll neu starten)."""
+        if not self._ok:
+            return False
+        thr = self._thread
+        if thr is not None and not thr.is_alive():
+            return False
+        if self._standby:
+            return True
+        lcd = self._lcd
+        if lcd is None:
+            return False
+        try:
+            return float(lcd.seconds_since_ok()) < float(max_blit_idle_s)
+        except Exception:
+            return False
+
+    def _recover_lcd(self, reason: str) -> bool:
+        lcd = self._lcd
+        if lcd is None:
+            return False
+        log.warning("Display Recover (%s)", reason)
+        ok = False
+        try:
+            ok = bool(lcd.recover())
+        except Exception as e:
+            log.warning("Display Recover fehlgeschlagen: %s", e)
+            return False
+        if ok:
+            self._standby = False
+            self._last_frame_hash = b""
+            self._last_activity = time.time()
+            try:
+                lcd.set_brightness(int(self.td.get("brightness", 80)))
+            except Exception:
+                pass
+            self._dirty.set()
+        return ok
 
     def reload(self, cfg: dict[str, Any]) -> None:
         self._raw_cfg = cfg
@@ -668,6 +714,14 @@ class DisplayApp:
             if self.td.get("wake_on_touch", True):
                 self._wake()
             return
+        # Software „wach“, aber SPI/Backlight tot → Touch erzwingt Recover
+        lcd = self._lcd
+        if lcd is not None and (
+            not lcd.ok
+            or (not self._standby and lcd.seconds_since_ok() > 8.0)
+        ):
+            if self._recover_lcd("touch"):
+                return
         if time.time() - self._wake_t < 0.6:
             self._last_activity = time.time()
             return
@@ -1888,8 +1942,16 @@ class DisplayApp:
             self._last_frame_t = now
             try:
                 self._render()
+                if self._lcd is not None and self._lcd.ok:
+                    self._lcd.mark_ok()
             except Exception as e:
-                log.debug("render: %s", e)
+                log.warning("render: %s", e)
+                if self._lcd is not None and (
+                    not self._lcd.ok or self._lcd.seconds_since_ok() > 6.0
+                ):
+                    self._recover_lcd("render")
+                    time.sleep(0.05)
+                    continue
             sliding = self._hdragging or self._slide_anim or abs(self._slide_x) > 0.5
             if animating or self._dragging or sliding or self._auto_scroll_to is not None:
                 self._dirty.clear()

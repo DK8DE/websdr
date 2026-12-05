@@ -19,12 +19,40 @@ if (!is_file($config)) {
     fail(503, 'not_configured');
 }
 require $config;
+require_once __DIR__ . '/player-token.php';
+
+$authCfg = __DIR__ . '/player-auth.php';
+if (is_file($authCfg)) {
+    require $authCfg;
+}
 
 if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
     fail(405, 'method');
 }
 if (!defined('WEBSDR_RESTORE_ENABLED') || !WEBSDR_RESTORE_ENABLED) {
     fail(403, 'disabled');
+}
+if (
+    defined('WEBSDR_PLAYER_AUTH_ENABLED') && WEBSDR_PLAYER_AUTH_ENABLED
+    && defined('WEBSDR_PLAYER_PASSWORD_HASH') && WEBSDR_PLAYER_PASSWORD_HASH !== ''
+) {
+    $auth = (string)($_GET['auth'] ?? $_POST['auth'] ?? '');
+    if ($auth === '') {
+        $hdr = $_SERVER['HTTP_AUTHORIZATION'] ?? '';
+        if (stripos($hdr, 'Bearer ') === 0) {
+            $auth = trim(substr($hdr, 7));
+        }
+    }
+    if ($auth === '') {
+        $rawAuth = file_get_contents('php://input') ?: '';
+        $jsonAuth = json_decode($rawAuth, true);
+        if (is_array($jsonAuth) && isset($jsonAuth['auth'])) {
+            $auth = (string)$jsonAuth['auth'];
+        }
+    }
+    if (!websdr_check_token($auth)) {
+        fail(401, 'auth');
+    }
 }
 if (!defined('WEBSDR_RESTORE_TOKEN') || WEBSDR_RESTORE_TOKEN === '') {
     fail(503, 'not_configured');
@@ -53,16 +81,25 @@ if (!is_array($data)) {
 }
 $relay = strtolower(trim((string)($data['relay'] ?? '')));
 $day = trim((string)($data['day'] ?? ''));
-$token = (string)($data['token'] ?? '');
-if (!hash_equals(WEBSDR_RESTORE_TOKEN, $token)) {
-    fail(403, 'token');
-}
 if (!preg_match('/^[a-z0-9_][a-z0-9_-]{0,31}$/', $relay) || !preg_match('/^\d{4}-\d{2}-\d{2}$/', $day)) {
     fail(400, 'invalid');
 }
 $today = gmdate('Y-m-d');
 if ($day > $today) {
     fail(400, 'future');
+}
+$archiveMeta = __DIR__ . '/data/archive_days.json';
+if (!is_file($archiveMeta)) {
+    fail(503, 'archive_meta');
+}
+$archRaw = file_get_contents($archiveMeta);
+$arch = json_decode($archRaw ?: '{}', true);
+$daysByRelay = is_array($arch) ? ($arch['days'] ?? null) : null;
+$relayDays = (is_array($daysByRelay) && isset($daysByRelay[$relay]) && is_array($daysByRelay[$relay]))
+    ? $daysByRelay[$relay]
+    : null;
+if ($relayDays === null || !in_array($day, array_map('strval', $relayDays), true)) {
+    fail(404, 'not_found');
 }
 
 $ip = $_SERVER['REMOTE_ADDR'] ?? '0.0.0.0';

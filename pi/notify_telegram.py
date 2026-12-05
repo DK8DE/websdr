@@ -50,10 +50,12 @@ EVENT_KEYS = (
     "temp",
     "audio",
     "backup",
+    "fan",
 )
 DEFAULT_NOTIFY: dict[str, Any] = {
     "telegram_enabled": False,
-    "events": {k: True for k in EVENT_KEYS},
+    # fan standardmäßig aus – ohne Sensor sonst leicht Fehlalarme
+    "events": {k: (k != "fan") for k in EVENT_KEYS},
     "delay_min": 3,
     "reminder_h": 6,
     "recovery": True,
@@ -64,6 +66,9 @@ DEFAULT_NOTIFY: dict[str, Any] = {
     "archive_error_pct": 98,
     # Lokalzeit-Stunde für Tagesbericht (0 = Mitternacht)
     "daily_hour": 0,
+    # Lüfter: Alarm nur wenn Sensor da, Temp ≥ expect und RPM unter Minimum
+    "fan_min_rpm": 200,
+    "fan_expect_temp_c": 55,
 }
 
 SERVICE_NOTIFY_LABELS = {
@@ -84,7 +89,7 @@ def get_notify_cfg(raw: dict[str, Any]) -> dict[str, Any]:
     out = json.loads(json.dumps(DEFAULT_NOTIFY))
     out["telegram_enabled"] = bool(src.get("telegram_enabled"))
     ev = src.get("events") if isinstance(src.get("events"), dict) else {}
-    out["events"] = {k: bool(ev.get(k, True)) for k in EVENT_KEYS}
+    out["events"] = {k: bool(ev.get(k, k != "fan")) for k in EVENT_KEYS}
     for key, lo, hi, cast in (
         ("delay_min", 1, 120, int),
         ("reminder_h", 0, 168, int),
@@ -93,6 +98,8 @@ def get_notify_cfg(raw: dict[str, Any]) -> dict[str, Any]:
         ("archive_warn_pct", 50, 99, int),
         ("archive_error_pct", 51, 100, int),
         ("daily_hour", 0, 23, int),
+        ("fan_min_rpm", 50, 5000, int),
+        ("fan_expect_temp_c", 40, 90, int),
     ):
         try:
             out[key] = min(hi, max(lo, cast(src.get(key, out[key]))))
@@ -469,6 +476,14 @@ def build_daily_summary(cfg, *, for_day: Optional[date] = None) -> str:
         if sd.get("state") and str(sd.get("state")) not in ("normal", "ok", ""):
             sd_extra = f" [{sd.get('state')}]"
         lines.append(f"• SD: {_fmt_fill(sd.get('free_gb'), sd.get('total_gb'))}{sd_extra}")
+        ram = snap.get("ram") or {}
+        if ram.get("present"):
+            ram_extra = ""
+            if ram.get("state") and str(ram.get("state")) not in ("normal", "ok", ""):
+                ram_extra = f" [{ram.get('state')}]"
+            lines.append(
+                f"• Ramdisk: {_fmt_fill(ram.get('free_gb'), ram.get('total_gb'))}{ram_extra}"
+            )
         for key, title in (("usb", "USB"), ("nas", "NAS"), ("ftp", "FTP")):
             info = snap.get(key) or {}
             if not info.get("enabled"):
@@ -538,6 +553,15 @@ def build_daily_summary(cfg, *, for_day: Optional[date] = None) -> str:
         lines.append(
             f"• Temperatur: {temp:.0f} °C" if temp is not None else "• Temperatur: —"
         )
+        if sysi.get("fan_present"):
+            rpm = sysi.get("fan_rpm")
+            lines.append(
+                f"• Lüfter: {int(rpm)} U/min"
+                if rpm is not None
+                else "• Lüfter: Sensor ok, Drehzahl —"
+            )
+        else:
+            lines.append("• Lüfter: kein Sensor")
         if mem is not None:
             lines.append(
                 f"• RAM: {mem:.0f}% belegt"
@@ -683,9 +707,9 @@ def evaluate(cfg, ncfg: dict[str, Any]) -> dict[str, tuple[bool, str]]:
             ok = state in ("normal", "ok", "")
             res["disk"] = (
                 ok,
-                f"Speicherplatz knapp: {sd.get('free_gb')} GB frei ({sd.get('message') or state})."
+                f"SD-Speicherplatz knapp: {sd.get('free_gb')} GB frei ({sd.get('message') or state})."
                 if not ok
-                else "Speicherplatz ist wieder ausreichend.",
+                else "SD-Speicherplatz ist wieder ausreichend.",
             )
         except Exception:  # noqa: BLE001
             pass
@@ -697,36 +721,55 @@ def evaluate(cfg, ncfg: dict[str, Any]) -> dict[str, tuple[bool, str]]:
             snap = storage_snapshot(cfg) or {}
             warn_pct = int(ncfg.get("archive_warn_pct") or 90)
             err_pct = int(ncfg.get("archive_error_pct") or 98)
-            for target, title in (("usb", "USB"), ("nas", "NAS")):
-                info = snap.get(target) or {}
-                if not info.get("enabled"):
-                    continue
-                free = info.get("free_gb")
-                total = info.get("total_gb")
+
+            def _fill_msg(
+                key: str, title: str, free: Any, total: Any
+            ) -> None:
                 if free is None or total is None or float(total) <= 0:
-                    # nicht gemountet / Belegung unbekannt → kein Füllstand-Alarm
-                    continue
-                used = max(0.0, min(100.0, (1.0 - float(free) / float(total)) * 100.0))
+                    return
+                used = max(
+                    0.0, min(100.0, (1.0 - float(free) / float(total)) * 100.0)
+                )
                 if used >= err_pct:
-                    res[f"fill_{target}"] = (
+                    res[key] = (
                         False,
                         f"{title}-Füllstand {used:.0f}% – Fehlergrenze {err_pct}% erreicht "
-                        f"({free:.1f} von {total:.1f} GB frei).",
+                        f"({float(free):.2f} von {float(total):.2f} GB frei).",
                         "error",
                     )
                 elif used >= warn_pct:
-                    res[f"fill_{target}"] = (
+                    res[key] = (
                         False,
                         f"{title}-Füllstand {used:.0f}% – Warnung ab {warn_pct}% "
-                        f"({free:.1f} von {total:.1f} GB frei).",
+                        f"({float(free):.2f} von {float(total):.2f} GB frei).",
                         "warn",
                     )
                 else:
-                    res[f"fill_{target}"] = (
+                    res[key] = (
                         True,
                         f"{title}-Füllstand wieder ok ({used:.0f}%).",
                         "ok",
                     )
+
+            for target, title in (("usb", "USB"), ("nas", "NAS")):
+                info = snap.get(target) or {}
+                if not info.get("enabled"):
+                    continue
+                _fill_msg(
+                    f"fill_{target}",
+                    title,
+                    info.get("free_gb"),
+                    info.get("total_gb"),
+                )
+            # Aufnahme-Ramdisk (tmpfs) – gleiche %-Grenzen wie USB/NAS
+            ram = snap.get("ram") or {}
+            if ram.get("present"):
+                _fill_msg(
+                    "fill_ram",
+                    "Ramdisk",
+                    ram.get("free_gb"),
+                    ram.get("total_gb"),
+                )
         except Exception:  # noqa: BLE001
             pass
 
@@ -741,6 +784,46 @@ def evaluate(cfg, ncfg: dict[str, Any]) -> dict[str, tuple[bool, str]]:
                 f"CPU-Temperatur {temp:.0f} °C (Grenze {limit:.0f} °C)." if bad else f"CPU-Temperatur wieder normal ({temp:.0f} °C).",
             )
         except (OSError, ValueError):
+            pass
+
+    if ev.get("fan"):
+        try:
+            from fan_sensor import read_fan
+
+            fan = read_fan()
+            if fan.get("present"):
+                try:
+                    rpm = int(fan.get("rpm") or 0)
+                except (TypeError, ValueError):
+                    rpm = 0
+                min_rpm = int(ncfg.get("fan_min_rpm") or 200)
+                expect_t = float(ncfg.get("fan_expect_temp_c") or 55)
+                temp_now: Optional[float] = None
+                try:
+                    milli = int(
+                        Path("/sys/class/thermal/thermal_zone0/temp").read_text().strip()
+                    )
+                    temp_now = milli / 1000.0
+                except (OSError, ValueError):
+                    temp_now = None
+                # Ohne Temp-Messung: nur bei RPM=0 warnen; sonst erst wenn warm genug
+                hot = temp_now is None or temp_now >= expect_t
+                bad = hot and rpm < min_rpm
+                if bad:
+                    tbit = (
+                        f", CPU {temp_now:.0f} °C"
+                        if temp_now is not None
+                        else ""
+                    )
+                    msg = (
+                        f"Lüfter steht oder zu langsam ({rpm} U/min, "
+                        f"Minimum {min_rpm}{tbit})."
+                    )
+                else:
+                    msg = f"Lüfter wieder ok ({rpm} U/min)."
+                res["fan"] = (not bad, msg)
+            # kein Sensor → still (kein Alarm ohne Lüfter)
+        except Exception:  # noqa: BLE001
             pass
 
     if ev.get("audio"):

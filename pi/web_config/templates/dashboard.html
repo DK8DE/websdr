@@ -40,6 +40,10 @@
     <div class="status-item"><div class="k">{{ _('dash.recordings_total') }}</div><div class="v" data-k="recording_count">{{ status.recording_count }}</div></div>
     <div class="status-item"><div class="k">{{ _('dash.recordings_today') }}</div><div class="v" data-k="stats_today">{{ status.stats.today }}</div></div>
     <div class="status-item"><div class="k">{{ _('dash.sd_free') }}</div><div class="v"><span data-k="disk_free_gb">{{ status.disk_free_gb }}</span> / <span data-k="disk_total_gb">{{ status.disk_total_gb }}</span> GB</div></div>
+    <div class="status-item" data-betrieb-ram {% if not status.ram_present %}hidden{% endif %}>
+      <div class="k">{{ _('dash.ram_free') }}</div>
+      <div class="v"><span data-k="ram_free_gb">{{ status.ram_free_gb if status.ram_free_gb is not none else '—' }}</span> / <span data-k="ram_total_gb">{{ status.ram_total_gb if status.ram_total_gb is not none else '—' }}</span> GB</div>
+    </div>
     <div class="status-item" data-betrieb-usb {% if not status.storage.usb.enabled %}hidden{% endif %}>
       <div class="k">{{ _('dash.usb_free') }}</div>
       <div class="v" data-k="betrieb_usb">
@@ -52,7 +56,7 @@
         {% if status.storage.nas.free_gb is not none and status.storage.nas.total_gb is not none %}{{ status.storage.nas.free_gb }} / {{ status.storage.nas.total_gb }} GB{% elif status.storage.nas.free_gb is not none %}{{ status.storage.nas.free_gb }} {{ _('dash.gb_free_suffix') }}{% else %}{{ status.storage.nas.message or '—' }}{% endif %}
       </div>
     </div>
-    <div class="status-item"><div class="k">{{ _('dash.sd_guard') }}</div><div class="v" data-k="sd_state_label">{% if status.sd_state == 'storage_stop' %}{{ _('dash.sd_stop') }}{% elif status.sd_state == 'warn' %}{{ _('dash.sd_warn') }}{% else %}{{ _('common.ok') }}{% endif %}</div></div>
+    <div class="status-item"><div class="k">{% if status.ram_present %}{{ _('dash.ram_guard') }}{% else %}{{ _('dash.sd_guard') }}{% endif %}</div><div class="v" data-k="sd_state_label">{% if status.sd_state == 'storage_stop' %}{{ _('dash.sd_stop') }}{% elif status.sd_state == 'warn' %}{{ _('dash.sd_warn') }}{% else %}{{ _('common.ok') }}{% endif %}</div></div>
     <div class="status-item">
       <div class="k">{{ _('dash.display') }} · <a href="{{ url_for('display_settings') }}">{{ _('nav.display') }}</a></div>
       <div class="v" data-k="display">
@@ -128,6 +132,11 @@
             <b data-core-val="{{ i }}">{% if i < (cores|length) and cores[i] is not none %}{{ cores[i]|round(0)|int }}%{% else %}—{% endif %}</b>
           </span>
           {% endfor %}
+          <span class="cpu-leg cpu-leg-temp">
+            <i class="cpu-swatch cpu-swatch-temp"></i>
+            {{ _('dash.cpu_temp') }}
+            <b data-k="temp_chart">{{ status.system.temp_c if status.system.temp_c is not none else '—' }}{% if status.system.temp_c is not none %}°C{% endif %}</b>
+          </span>
         </div>
         <div class="cpu-loadavg" data-k="load-meters">
           {% set labels = [_('dash.load_1min'), _('dash.load_5min'), _('dash.load_15min')] %}
@@ -145,6 +154,18 @@
       <div class="status-item">
         <div class="k">{{ _('dash.cpu_temp') }}</div>
         <div class="v"><span data-k="temp_c">{{ status.system.temp_c if status.system.temp_c is not none else '—' }}</span> °C</div>
+      </div>
+      <div class="status-item">
+        <div class="k">{{ _('dash.fan') }}</div>
+        <div class="v" data-k="fan_line" title="{{ status.system.fan_label or '' }}">
+          {% if status.system.fan_present and status.system.fan_rpm is not none %}
+            {{ status.system.fan_rpm }} {{ _('dash.fan_rpm_unit') }}
+          {% elif status.system.fan_present %}
+            —
+          {% else %}
+            <span class="muted">{{ _('dash.fan_none') }}</span>
+          {% endif %}
+        </div>
       </div>
       <div class="status-item">
         <div class="k">{{ _('dash.ram') }} <span data-k="mem_avail_mb">{{ status.system.mem_avail_mb or '—' }}</span> / <span data-k="mem_total_mb">{{ status.system.mem_total_mb or '—' }}</span> MB</div>
@@ -193,7 +214,11 @@
 <div class="card">
   <h2>{{ _('dash.storage_queue') }}</h2>
   <div class="status-grid">
-    <div class="status-item"><div class="k">{{ _('dash.sd_thresholds') }}</div><div class="v" data-k="sd_thresholds">{{ status.storage.sd.warn_gb }} / {{ status.storage.sd.stop_gb }} / {{ status.storage.sd.resume_gb }} GB</div></div>
+    <div class="status-item"><div class="k">{% if status.ram_present %}{{ _('dash.ram_thresholds') }}{% else %}{{ _('dash.sd_thresholds') }}{% endif %}</div><div class="v" data-k="sd_thresholds">{% if status.ram_present and status.storage.ram %}{{ status.storage.ram.warn_gb }} / {{ status.storage.ram.stop_gb }} / {{ status.storage.ram.resume_gb }} GB{% else %}{{ status.storage.sd.warn_gb }} / {{ status.storage.sd.stop_gb }} / {{ status.storage.sd.resume_gb }} GB{% endif %}</div></div>
+    <div class="status-item" data-storage-ram {% if not status.ram_present %}hidden{% endif %}>
+      <div class="k">{{ _('dash.ram_free') }}</div>
+      <div class="v" data-k="ram_line">{% if status.ram_free_gb is not none and status.ram_total_gb is not none %}{{ status.ram_free_gb }} / {{ status.ram_total_gb }} GB{% else %}—{% endif %}</div>
+    </div>
     <div class="status-item"><div class="k">{{ _('conn.usb') }}</div><div class="v" data-k="usb_line">{% if not status.storage.usb.enabled %}{{ _('common.off') }}{% elif status.storage.usb.free_gb is not none and status.storage.usb.total_gb is not none %}{{ status.storage.usb.free_gb }} / {{ status.storage.usb.total_gb }} GB{% elif status.storage.usb.free_gb is not none %}{{ status.storage.usb.free_gb }} {{ _('dash.gb_free_suffix') }}{% else %}{{ status.storage.usb.message or '—' }}{% endif %}</div></div>
     <div class="status-item"><div class="k">{{ _('conn.nas') }}</div><div class="v" data-k="nas_line">{% if not status.storage.nas.enabled %}{{ _('common.off') }}{% elif status.storage.nas.free_gb is not none and status.storage.nas.total_gb is not none %}{{ status.storage.nas.free_gb }} / {{ status.storage.nas.total_gb }} GB{% elif status.storage.nas.free_gb is not none %}{{ status.storage.nas.free_gb }} {{ _('dash.gb_free_suffix') }}{% else %}{{ status.storage.nas.message or '—' }}{% endif %}</div></div>
     <div class="status-item"><div class="k">{{ _('dash.last_recording') }}</div><div class="v" style="font-size:.9rem" data-k="last_recording">{{ status.stats.last_recording or '—' }}</div></div>
@@ -214,13 +239,6 @@
       {% endfor %}
     </tbody>
   </table>
-  {% set backlog_bits = [] %}
-  {% for t in ['usb','nas','ftp'] %}
-    {% set q = status.stats.queue[t] %}
-    {% set open_n = q.open if q.open is defined else q.pending %}
-    {% if open_n %}{% set _ = backlog_bits.append(t|upper ~ ': ' ~ open_n) %}{% endif %}
-  {% endfor %}
-  <p class="flash" id="dash-queue-warn" style="margin-top:.75rem" {% if not backlog_bits %}hidden{% endif %}>{% if backlog_bits %}{{ _('dash.backlog_prefix') }} {{ backlog_bits|join(', ') }}{% endif %}</p>
   <ul class="muted" id="dash-errors" style="margin-top:.75rem">
     {% for e in status.stats.last_errors %}<li>{{ e }}</li>{% endfor %}
   </ul>
@@ -228,7 +246,10 @@
 
 {% set tr = status.transcript or {} %}
 {% set trc = tr.counts or {} %}
-<div class="card" id="dash-transcript">
+{% set tr_run = tr.running_jobs or [] %}
+{% set tr_pend = tr.pending_jobs or [] %}
+{% set tr_err = tr.error_jobs or [] %}
+<div class="card" id="dash-transcript" data-tr-action="{{ url_for('api_transcript_action') }}">
   <h2>{{ _('dash.transcript_h') }}</h2>
   <p class="muted">{{ _('dash.transcript_help') }} · <a href="{{ url_for('services_page') }}">{{ _('dash.services_link') }}</a></p>
   <div class="status-grid">
@@ -247,7 +268,6 @@
       </div>
     </div>
     <div class="status-item"><div class="k">{{ _('dash.transcript_model') }}</div><div class="v" data-k="tr_model">{{ tr.model or '—' }}{% if tr.language %} · {{ tr.language }}{% endif %}{% if tr.dynamic %} · {{ tr.slots or tr.threads }}–{{ tr.threads_max }}×{% elif tr.threads %} · {{ tr.threads }}×{% endif %}</div></div>
-    <div class="status-item"><div class="k">{{ _('dash.transcript_running') }}</div><div class="v" style="font-size:.9rem;white-space:pre-line" data-k="tr_running">{% if tr.running_stems %}{{ tr.running_stems|join('\n') }}{% elif tr.running_stem %}{{ tr.running_stem }}{% else %}—{% endif %}</div></div>
   </div>
   <table style="margin-top:.75rem">
     <thead><tr>
@@ -267,13 +287,140 @@
       </tr>
     </tbody>
   </table>
-  <p class="muted" style="margin-top:.75rem" data-k="tr_last">
-    {% if tr.last_stem %}
-      {{ _('dash.transcript_last') }}: {{ tr.last_stem }}
-      ({{ tr.last_status }}){% if tr.last_text %} — {{ tr.last_text }}{% endif %}
-      {% if tr.last_error and tr.last_status == 'error' %} · {{ tr.last_error }}{% endif %}
-    {% else %}—{% endif %}
-  </p>
+
+  <h3 class="tr-subh">{{ _('dash.transcript_active_h') }}</h3>
+  <div class="table-wrap">
+    <table class="tr-jobs" id="dash-tr-running">
+      <thead><tr>
+        <th>{{ _('dash.transcript_col_worker') }}</th>
+        <th>{{ _('dash.transcript_col_name') }}</th>
+        <th>{{ _('dash.transcript_col_relay') }}</th>
+        <th>{{ _('dash.transcript_col_when') }}</th>
+        <th>{{ _('dash.transcript_col_dur') }}</th>
+        <th>{{ _('dash.transcript_col_progress') }}</th>
+      </tr></thead>
+      <tbody>
+        {% if tr_run %}
+          {% for j in tr_run %}
+          <tr>
+            <td class="tr-worker-cell">
+              {% if j.worker == 'vad' %}
+              <span class="badge tr-worker-vad" title="{{ j.phase or 'vad' }}">{{ _('dash.transcript_worker_vad') }}</span>
+              {% else %}
+              <span class="badge tr-worker-whisper" title="{{ j.phase or 'whisper' }}">{{ _('dash.transcript_worker_whisper') }}</span>
+              {% endif %}
+            </td>
+            <td><code>{{ j.stem }}</code></td>
+            <td>{{ j.relay_name or j.relay or '—' }}</td>
+            <td>{{ j.when or '—' }}</td>
+            <td>{{ j.duration or '—' }}</td>
+            <td class="tr-prog-cell">
+              <div class="tr-prog" title="{{ j.pct or 0 }}%">
+                <div class="tr-prog-bar{% if j.worker == 'vad' %} tr-prog-vad{% endif %}" style="width:{{ j.pct or 0 }}%"></div>
+                <span class="tr-prog-label">{{ j.pct or 0 }}%</span>
+              </div>
+            </td>
+          </tr>
+          {% endfor %}
+        {% else %}
+          <tr class="tr-empty"><td colspan="6" class="muted">{{ _('dash.transcript_active_empty') }}</td></tr>
+        {% endif %}
+      </tbody>
+    </table>
+  </div>
+
+  <h3 class="tr-subh">{{ _('dash.transcript_queue_h') }}</h3>
+  <div class="table-wrap">
+    <table class="tr-jobs" id="dash-tr-pending">
+      <thead><tr>
+        <th>{{ _('dash.transcript_col_play') }}</th>
+        <th>{{ _('dash.transcript_col_name') }}</th>
+        <th>{{ _('dash.transcript_col_state') }}</th>
+        <th>{{ _('dash.transcript_col_relay') }}</th>
+        <th>{{ _('dash.transcript_col_when') }}</th>
+        <th>{{ _('dash.transcript_col_dur') }}</th>
+      </tr></thead>
+      <tbody>
+        {% if tr_pend %}
+          {% for j in tr_pend %}
+          <tr data-stem="{{ j.stem }}">
+            <td class="tr-play-cell">
+              {% if j.play_url %}
+              <button type="button" class="btn small secondary tr-play-btn" data-tr-play="{{ j.play_url }}" data-stem="{{ j.stem }}" title="{{ _('dash.transcript_play') }}">▶</button>
+              {% else %}—{% endif %}
+            </td>
+            <td><code>{{ j.stem }}</code></td>
+            <td class="tr-state-cell">{% if j.pending_state == 'vad_ok' %}<span class="badge tr-state-vad">{{ _('dash.transcript_pending_vad_ok') }}</span>{% else %}—{% endif %}</td>
+            <td>{{ j.relay_name or j.relay or '—' }}</td>
+            <td>{{ j.when or '—' }}</td>
+            <td>{{ j.duration or '—' }}</td>
+          </tr>
+          {% endfor %}
+        {% else %}
+          <tr class="tr-empty"><td colspan="6" class="muted">{{ _('dash.transcript_queue_empty') }}</td></tr>
+        {% endif %}
+      </tbody>
+    </table>
+  </div>
+  <div class="tr-audio-wrap" id="dash-tr-audio-wrap" hidden data-stem="">
+    <div class="tr-audio-label muted" id="dash-tr-audio-label"></div>
+    <audio id="dash-tr-audio" preload="none"></audio>
+    <div class="tr-audio-player">
+      <button type="button" class="btn small tr-audio-toggle" id="dash-tr-audio-toggle" aria-label="{{ _('dash.transcript_play') }}">▶</button>
+      <div class="tr-audio-timeline">
+        <input type="range" id="dash-tr-audio-seek" class="tr-audio-seek" min="0" max="1000" value="0" step="1" aria-label="{{ _('dash.transcript_play') }}">
+        <div class="tr-audio-times muted">
+          <span id="dash-tr-audio-cur">0:00</span>
+          <span id="dash-tr-audio-dur">0:00</span>
+        </div>
+      </div>
+    </div>
+    <div class="tr-audio-decide">
+      <button type="button" class="btn small danger" data-tr-decide="junk">{{ _('dash.transcript_junk') }}</button>
+      <button type="button" class="btn small secondary" data-tr-decide="keep">{{ _('dash.transcript_keep') }}</button>
+    </div>
+  </div>
+
+  <div id="dash-tr-problems" {% if not tr_err %}hidden{% endif %}>
+    <h3 class="tr-subh">
+      {{ _('dash.transcript_problems_h') }}
+      <span class="tr-bulk">
+        <button type="button" class="btn small secondary" data-tr-bulk="retry">{{ _('dash.transcript_retry_all') }}</button>
+        <button type="button" class="btn small danger" data-tr-bulk="done">{{ _('dash.transcript_discard_all') }}</button>
+      </span>
+    </h3>
+    <div class="table-wrap">
+      <table class="tr-jobs" id="dash-tr-errors">
+        <thead><tr>
+          <th>{{ _('dash.transcript_col_name') }}</th>
+          <th>{{ _('dash.transcript_col_relay') }}</th>
+          <th>{{ _('dash.transcript_col_when') }}</th>
+          <th>{{ _('dash.transcript_col_dur') }}</th>
+          <th>{{ _('dash.transcript_col_reason') }}</th>
+          <th>{{ _('dash.transcript_col_actions') }}</th>
+        </tr></thead>
+        <tbody>
+          {% if tr_err %}
+            {% for j in tr_err %}
+            <tr data-stem="{{ j.stem }}">
+              <td><code>{{ j.stem }}</code></td>
+              <td>{{ j.relay_name or j.relay or '—' }}</td>
+              <td>{{ j.when or '—' }}</td>
+              <td>{{ j.duration or '—' }}</td>
+              <td class="tr-reason"><span class="badge off">{{ j.status }}</span> {{ j.error or '—' }}</td>
+              <td class="tr-actions">
+                <button type="button" class="btn small" data-tr-act="retry" data-stem="{{ j.stem }}">{{ _('dash.transcript_retry') }}</button>
+                <button type="button" class="btn small secondary" data-tr-act="done" data-stem="{{ j.stem }}">{{ _('dash.transcript_discard') }}</button>
+              </td>
+            </tr>
+            {% endfor %}
+          {% else %}
+            <tr class="tr-empty"><td colspan="6" class="muted">{{ _('dash.transcript_problems_empty') }}</td></tr>
+          {% endif %}
+        </tbody>
+      </table>
+    </div>
+  </div>
 </div>
 
 <div class="card">
@@ -385,6 +532,11 @@
     const el = typeof sel === 'string' ? document.querySelector(sel) : sel;
     if (el) el.textContent = val;
   }
+  function esc(s) {
+    return String(s == null ? '' : s)
+      .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+  }
   function badge(state) {
     if (state === 'ok') return '<span class="badge on">' + t('common.ok') + '</span>';
     if (state === 'disabled') return '<span class="badge off">' + t('common.off') + '</span>';
@@ -399,6 +551,7 @@
     const canvas = document.getElementById('cpu-cores-chart');
     if (!canvas || !canvas.getContext) return;
     const series = (hist && hist.cores) || [];
+    const temps = (hist && hist.temp) || [];
     const n = Math.max(1, nCores || (series[0] && series[0].length) || 1);
     const dpr = window.devicePixelRatio || 1;
     const cssW = canvas.clientWidth || 640;
@@ -413,10 +566,12 @@
     const padL = 28, padR = 6, padT = 8, padB = 6;
     const plotW = Math.max(1, w - padL - padR);
     const plotH = Math.max(1, h - padT - padB);
-    const muted = getComputedStyle(document.documentElement).getPropertyValue('--muted').trim() || '#8a99a8';
-    const line = getComputedStyle(document.documentElement).getPropertyValue('--line').trim() || '#273544';
+    const rootCs = getComputedStyle(document.documentElement);
+    const muted = rootCs.getPropertyValue('--muted').trim() || '#8a99a8';
+    const line = rootCs.getPropertyValue('--line').trim() || '#273544';
+    const tempColor = rootCs.getPropertyValue('--danger').trim() || '#e07078';
     ctx.clearRect(0, 0, w, h);
-    // Grid 0/50/100
+    // Grid 0/50/100 (% und °C)
     ctx.strokeStyle = line;
     ctx.lineWidth = 1;
     ctx.fillStyle = muted;
@@ -453,6 +608,25 @@
       }
       ctx.stroke();
     }
+    // Temperatur °C auf gleicher 0–100-Skala (rot)
+    let started = false;
+    ctx.beginPath();
+    ctx.strokeStyle = tempColor;
+    ctx.lineWidth = 2.2;
+    ctx.lineJoin = 'round';
+    for (let i = 0; i < maxPts; i++) {
+      const raw = temps[i];
+      if (raw == null || !Number.isFinite(Number(raw))) {
+        started = false;
+        continue;
+      }
+      const v = Math.max(0, Math.min(100, Number(raw)));
+      const x = padL + (maxPts <= 1 ? 0 : (i / (maxPts - 1)) * plotW);
+      const y = padT + plotH * (1 - v / 100);
+      if (!started) { ctx.moveTo(x, y); started = true; }
+      else ctx.lineTo(x, y);
+    }
+    if (started) ctx.stroke();
   }
   function applyDash(d) {
     if (!d) return;
@@ -460,6 +634,13 @@
     setText('[data-k="relays_line"]', d.relays_line || t('common.none'));
     setText('[data-k="recording_count"]', d.recording_count);
     setText('[data-k="disk_free_gb"]', d.disk_free_gb);
+    setText('[data-k="disk_total_gb"]', d.disk_total_gb);
+    const ramTile = document.querySelector('[data-betrieb-ram]');
+    if (ramTile) ramTile.hidden = !d.ram_present;
+    if (d.ram_present) {
+      setText('[data-k="ram_free_gb"]', d.ram_free_gb != null ? d.ram_free_gb : '—');
+      setText('[data-k="ram_total_gb"]', d.ram_total_gb != null ? d.ram_total_gb : '—');
+    }
     setText('[data-k="disk_total_gb"]', d.disk_total_gb);
     (function updateBetriebStorage() {
       const st = d.storage || {};
@@ -503,6 +684,21 @@
     }
     const sys = d.system || {};
     setText('[data-k="temp_c"]', sys.temp_c != null ? sys.temp_c : '—');
+    const tempChart = document.querySelector('[data-k="temp_chart"]');
+    if (tempChart) {
+      tempChart.textContent = sys.temp_c != null ? (sys.temp_c + '°C') : '—';
+    }
+    const fanEl = document.querySelector('[data-k="fan_line"]');
+    if (fanEl) {
+      if (sys.fan_present && sys.fan_rpm != null) {
+        fanEl.textContent = String(sys.fan_rpm) + ' ' + t('dash.fan_rpm_unit');
+      } else if (sys.fan_present) {
+        fanEl.textContent = '—';
+      } else {
+        fanEl.innerHTML = '<span class="muted">' + esc(t('dash.fan_none')) + '</span>';
+      }
+      if (sys.fan_label) fanEl.title = String(sys.fan_label);
+    }
     const loadPct = sys.load_pct || [];
     for (let i = 0; i < 3; i++) {
       const val = document.querySelector('[data-load-val="'+i+'"]');
@@ -589,8 +785,6 @@
       modelBits.push(String(tr.threads) + '×' + (tr.sorter ? '+VAD' : ''));
     }
     setText('[data-k="tr_model"]', modelBits.join(' · '));
-    const runList = Array.isArray(tr.running_stems) ? tr.running_stems.filter(Boolean) : [];
-    setText('[data-k="tr_running"]', runList.length ? runList.join('\n') : (tr.running_stem || '—'));
     const trc = tr.counts || {};
     const trRow = document.getElementById('dash-tr-counts');
     if (trRow) {
@@ -606,18 +800,96 @@
       trRow.querySelector('.tr-skipped').textContent = trc.skipped || 0;
       trRow.classList.toggle('q-backlog', !!(pend || runN));
     }
-    let lastLine = '—';
-    if (tr.last_stem) {
-      lastLine = t('dash.transcript_last') + ': ' + tr.last_stem + ' (' + (tr.last_status || '') + ')';
-      if (tr.last_text) lastLine += ' — ' + tr.last_text;
-      if (tr.last_error && tr.last_status === 'error') lastLine += ' · ' + tr.last_error;
+    const runJobs = Array.isArray(tr.running_jobs) ? tr.running_jobs : [];
+    const runTb = document.querySelector('#dash-tr-running tbody');
+    if (runTb) {
+      if (runJobs.length) {
+        runTb.innerHTML = runJobs.map(j => {
+          const pct = Math.max(0, Math.min(99, parseInt(j.pct, 10) || 0));
+          const relay = j.relay_name || j.relay || '—';
+          const isVad = (j.worker || '') === 'vad';
+          const wLabel = isVad ? t('dash.transcript_worker_vad') : t('dash.transcript_worker_whisper');
+          const wClass = isVad ? 'tr-worker-vad' : 'tr-worker-whisper';
+          const barClass = isVad ? ' tr-prog-vad' : '';
+          return '<tr>'
+            + '<td class="tr-worker-cell"><span class="badge ' + wClass + '" title="'
+            + esc(j.phase || (isVad ? 'vad' : 'whisper')) + '">' + esc(wLabel) + '</span></td>'
+            + '<td><code>' + esc(j.stem || '') + '</code></td>'
+            + '<td>' + esc(relay) + '</td>'
+            + '<td>' + esc(j.when || '—') + '</td>'
+            + '<td>' + esc(j.duration || '—') + '</td>'
+            + '<td class="tr-prog-cell"><div class="tr-prog" title="' + pct + '%">'
+            + '<div class="tr-prog-bar' + barClass + '" style="width:' + pct + '%"></div>'
+            + '<span class="tr-prog-label">' + pct + '%</span></div></td>'
+            + '</tr>';
+        }).join('');
+      } else {
+        runTb.innerHTML = '<tr class="tr-empty"><td colspan="6" class="muted">'
+          + esc(t('dash.transcript_active_empty')) + '</td></tr>';
+      }
     }
-    setText('[data-k="tr_last"]', lastLine);
+    const pendJobs = Array.isArray(tr.pending_jobs) ? tr.pending_jobs : [];
+    const pendTb = document.querySelector('#dash-tr-pending tbody');
+    if (pendTb) {
+      if (pendJobs.length) {
+        pendTb.innerHTML = pendJobs.map(j => {
+          const relay = j.relay_name || j.relay || '—';
+          const stem = j.stem || '';
+          const state = (j.pending_state || '') === 'vad_ok'
+            ? ('<span class="badge tr-state-vad">' + esc(t('dash.transcript_pending_vad_ok')) + '</span>')
+            : '—';
+          const playUrl = j.play_url || (stem ? ('/api/transcript/audio/' + encodeURIComponent(stem)) : '');
+          const playCell = playUrl
+            ? ('<button type="button" class="btn small secondary tr-play-btn" data-tr-play="'
+              + esc(playUrl) + '" data-stem="' + esc(stem) + '" title="'
+              + esc(t('dash.transcript_play')) + '">▶</button>')
+            : '—';
+          return '<tr data-stem="' + esc(stem) + '">'
+            + '<td class="tr-play-cell">' + playCell + '</td>'
+            + '<td><code>' + esc(stem) + '</code></td>'
+            + '<td class="tr-state-cell">' + state + '</td>'
+            + '<td>' + esc(relay) + '</td>'
+            + '<td>' + esc(j.when || '—') + '</td>'
+            + '<td>' + esc(j.duration || '—') + '</td>'
+            + '</tr>';
+        }).join('');
+      } else {
+        pendTb.innerHTML = '<tr class="tr-empty"><td colspan="6" class="muted">'
+          + esc(t('dash.transcript_queue_empty')) + '</td></tr>';
+      }
+    }
+    const errJobs = Array.isArray(tr.error_jobs) ? tr.error_jobs : [];
+    const errBox = document.getElementById('dash-tr-problems');
+    const errTb = document.querySelector('#dash-tr-errors tbody');
+    if (errBox) errBox.hidden = !errJobs.length;
+    if (errTb) {
+      if (errJobs.length) {
+        errTb.innerHTML = errJobs.map(j => {
+          const relay = j.relay_name || j.relay || '—';
+          const stem = j.stem || '';
+          return '<tr data-stem="' + esc(stem) + '">'
+            + '<td><code>' + esc(stem) + '</code></td>'
+            + '<td>' + esc(relay) + '</td>'
+            + '<td>' + esc(j.when || '—') + '</td>'
+            + '<td>' + esc(j.duration || '—') + '</td>'
+            + '<td class="tr-reason"><span class="badge off">' + esc(j.status || '') + '</span> '
+            + esc(j.error || '—') + '</td>'
+            + '<td class="tr-actions">'
+            + '<button type="button" class="btn small" data-tr-act="retry" data-stem="' + esc(stem) + '">'
+            + esc(t('dash.transcript_retry')) + '</button> '
+            + '<button type="button" class="btn small secondary" data-tr-act="done" data-stem="' + esc(stem) + '">'
+            + esc(t('dash.transcript_discard')) + '</button>'
+            + '</td></tr>';
+        }).join('');
+      } else {
+        errTb.innerHTML = '<tr class="tr-empty"><td colspan="6" class="muted">'
+          + esc(t('dash.transcript_problems_empty')) + '</td></tr>';
+      }
+    }
     if (d.heavy && d.stats) {
       setText('[data-k="stats_today"]', d.stats.today);
       setText('[data-k="last_recording"]', d.stats.last_recording || '—');
       const q = d.stats.queue || {};
-      const backlog = [];
       for (const t of ['usb','nas','ftp']) {
         const row = document.querySelector('tr[data-q="'+t+'"]');
         if (!row || !q[t]) continue;
@@ -627,22 +899,20 @@
         row.querySelector('.q-error').textContent = q[t].error;
         row.querySelector('.q-done').textContent = q[t].completed;
         row.classList.toggle('q-backlog', !!openN);
-        if (openN > 0) backlog.push(t.toUpperCase()+': '+openN);
-      }
-      const qw = document.getElementById('dash-queue-warn');
-      if (qw) {
-        if (backlog.length) {
-          qw.hidden = false;
-          qw.textContent = t('dash.backlog_prefix') + ' ' + backlog.join(', ');
-        } else {
-          qw.hidden = true;
-          qw.textContent = '';
-        }
       }
       const ul = document.getElementById('dash-errors');
       if (ul) ul.innerHTML = (d.stats.last_errors || []).map(e => '<li>'+e+'</li>').join('');
       const st = d.storage || {};
-      if (st.sd) setText('[data-k="sd_thresholds"]', st.sd.warn_gb+' / '+st.sd.stop_gb+' / '+st.sd.resume_gb+' GB');
+      const ramBox = document.querySelector('[data-storage-ram]');
+      if (ramBox) ramBox.hidden = !d.ram_present;
+      if (d.ram_present && st.ram) {
+        setText('[data-k="sd_thresholds"]', st.ram.warn_gb+' / '+st.ram.stop_gb+' / '+st.ram.resume_gb+' GB');
+        if (st.ram.free_gb != null && st.ram.total_gb != null) {
+          setText('[data-k="ram_line"]', st.ram.free_gb+' / '+st.ram.total_gb+' GB');
+        }
+      } else if (st.sd) {
+        setText('[data-k="sd_thresholds"]', st.sd.warn_gb+' / '+st.sd.stop_gb+' / '+st.sd.resume_gb+' GB');
+      }
       if (st.usb) {
         let usbLine = t('common.off');
         if (st.usb.enabled) {
@@ -663,6 +933,195 @@
       }
     }
     setText('#dash-age', t('dash.refreshed'));
+  }
+
+  async function trAction(action, stem, all, reason) {
+    const card = document.getElementById('dash-transcript');
+    const url = card && card.dataset.trAction;
+    if (!url || !csrfToken) return false;
+    const body = { csrf: csrfToken, action: action };
+    if (all) body.all = true;
+    else body.stem = stem;
+    if (reason) body.reason = reason;
+    const r = await fetch(url, {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok || !d.ok) {
+      alert((d && d.error) ? d.error : t('dash.transcript_action_fail'));
+      return false;
+    }
+    return true;
+  }
+
+  function trFmtTime(sec) {
+    const s = Math.max(0, Math.floor(Number(sec) || 0));
+    const m = Math.floor(s / 60);
+    const r = s % 60;
+    return m + ':' + String(r).padStart(2, '0');
+  }
+
+  function trAudioUiSync(forceSeek) {
+    const audio = document.getElementById('dash-tr-audio');
+    const toggle = document.getElementById('dash-tr-audio-toggle');
+    const seek = document.getElementById('dash-tr-audio-seek');
+    const curEl = document.getElementById('dash-tr-audio-cur');
+    const durEl = document.getElementById('dash-tr-audio-dur');
+    if (!audio) return;
+    const dur = Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration : 0;
+    const cur = Number.isFinite(audio.currentTime) ? audio.currentTime : 0;
+    if (toggle) toggle.textContent = audio.paused ? '▶' : '❚❚';
+    if (curEl) curEl.textContent = trFmtTime(cur);
+    if (durEl) durEl.textContent = trFmtTime(dur);
+    if (seek && (forceSeek || !seek.matches(':active'))) {
+      seek.value = String(dur > 0 ? Math.round((cur / dur) * 1000) : 0);
+      const pct = dur > 0 ? (cur / dur) * 100 : 0;
+      seek.style.background = 'linear-gradient(90deg, color-mix(in srgb, var(--ok) 80%, #5ad4ff) ' + pct + '%, color-mix(in srgb, var(--line) 75%, var(--status-bg)) ' + pct + '%)';
+    }
+  }
+
+  function trStopPreview() {
+    const audio = document.getElementById('dash-tr-audio');
+    const wrap = document.getElementById('dash-tr-audio-wrap');
+    const label = document.getElementById('dash-tr-audio-label');
+    if (audio) {
+      try { audio.pause(); } catch (_) {}
+      audio.removeAttribute('src');
+      try { audio.load(); } catch (_) {}
+    }
+    if (wrap) {
+      wrap.hidden = true;
+      wrap.setAttribute('data-stem', '');
+    }
+    if (label) label.textContent = '';
+    trAudioUiSync(true);
+    const card = document.getElementById('dash-transcript');
+    if (card) {
+      card.querySelectorAll('#dash-tr-pending tr.tr-playing').forEach((r) => r.classList.remove('tr-playing'));
+    }
+  }
+
+  (function trBindAudioUi() {
+    const audio = document.getElementById('dash-tr-audio');
+    const toggle = document.getElementById('dash-tr-audio-toggle');
+    const seek = document.getElementById('dash-tr-audio-seek');
+    if (!audio) return;
+    const sync = () => trAudioUiSync(false);
+    audio.addEventListener('timeupdate', sync);
+    audio.addEventListener('loadedmetadata', () => trAudioUiSync(true));
+    audio.addEventListener('durationchange', () => trAudioUiSync(true));
+    audio.addEventListener('play', sync);
+    audio.addEventListener('pause', sync);
+    audio.addEventListener('ended', sync);
+    if (toggle) {
+      toggle.addEventListener('click', async (ev) => {
+        ev.preventDefault();
+        if (!audio.src) return;
+        try {
+          if (audio.paused) await audio.play();
+          else audio.pause();
+        } catch (_) {}
+        trAudioUiSync(false);
+      });
+    }
+    if (seek) {
+      const seekTo = () => {
+        const dur = Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration : 0;
+        if (!dur) return;
+        audio.currentTime = (Number(seek.value) / 1000) * dur;
+        trAudioUiSync(true);
+      };
+      seek.addEventListener('input', seekTo);
+      seek.addEventListener('change', seekTo);
+    }
+    trAudioUiSync(true);
+  })();
+
+  const trCard = document.getElementById('dash-transcript');
+  if (trCard) {
+    trCard.addEventListener('click', async (ev) => {
+      const decideBtn = ev.target.closest('[data-tr-decide]');
+      if (decideBtn) {
+        ev.preventDefault();
+        const decide = decideBtn.getAttribute('data-tr-decide');
+        const wrap = document.getElementById('dash-tr-audio-wrap');
+        const stem = (wrap && wrap.getAttribute('data-stem')) || '';
+        if (decide === 'keep') {
+          trStopPreview();
+          return;
+        }
+        if (decide === 'junk') {
+          if (!stem) return;
+          decideBtn.disabled = true;
+          try {
+            const ok = await trAction('done', stem, false, 'Müll');
+            if (ok) {
+              trStopPreview();
+              tickDash._lastAt = 0;
+              await tickDash();
+            }
+          } finally {
+            decideBtn.disabled = false;
+          }
+        }
+        return;
+      }
+      const playBtn = ev.target.closest('[data-tr-play]');
+      if (playBtn) {
+        ev.preventDefault();
+        const url = playBtn.getAttribute('data-tr-play') || '';
+        const stem = playBtn.getAttribute('data-stem') || '';
+        const audio = document.getElementById('dash-tr-audio');
+        const wrap = document.getElementById('dash-tr-audio-wrap');
+        const label = document.getElementById('dash-tr-audio-label');
+        if (!audio || !url) return;
+        trCard.querySelectorAll('#dash-tr-pending tr.tr-playing').forEach((r) => r.classList.remove('tr-playing'));
+        const row = playBtn.closest('tr');
+        if (row) row.classList.add('tr-playing');
+        if (wrap) {
+          wrap.hidden = false;
+          wrap.setAttribute('data-stem', stem);
+        }
+        if (label) label.textContent = stem;
+        try {
+          audio.pause();
+          audio.src = url;
+          audio.load();
+          await audio.play();
+          trAudioUiSync(true);
+        } catch (err) {
+          if (label) label.textContent = stem + ' — ' + t('dash.transcript_play_missing');
+          trAudioUiSync(true);
+        }
+        return;
+      }
+      const btn = ev.target.closest('[data-tr-act], [data-tr-bulk]');
+      if (!btn || btn.disabled) return;
+      const bulk = btn.getAttribute('data-tr-bulk');
+      const act = bulk || btn.getAttribute('data-tr-act');
+      const stem = btn.getAttribute('data-stem') || '';
+      if (!act) return;
+      if (act === 'retry') {
+        const msg = bulk ? t('dash.transcript_confirm_retry_all') : t('dash.transcript_confirm_retry');
+        if (!confirm(msg)) return;
+      } else if (act === 'done') {
+        const msg = bulk ? t('dash.transcript_confirm_discard_all') : t('dash.transcript_confirm_discard');
+        if (!confirm(msg)) return;
+      } else return;
+      btn.disabled = true;
+      try {
+        const ok = await trAction(act, stem, !!bulk);
+        if (ok) {
+          tickDash._lastAt = 0;
+          await tickDash();
+        }
+      } finally {
+        btn.disabled = false;
+      }
+    });
   }
 
   async function tickDash() {

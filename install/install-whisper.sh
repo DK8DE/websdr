@@ -16,7 +16,12 @@ WEBSDR_HOME="${1:-${WEBSDR_HOME:-}}"
 REAL_USER="${2:-${REAL_USER:-${SUDO_USER:-}}}"
 WHISPER_TAG="${WHISPER_TAG:-b5907}"
 WHISPER_SRC_TAG="${WHISPER_SRC_TAG:-v1.9.6}"
+# Primärmodell für Default-Config (nur wenn transcript.model noch fehlt)
 MODEL_NAME="${WHISPER_MODEL:-base}"
+# Pflicht: tiny + base + small immer vorhanden (Modellwechsel ohne Download-Fehler)
+REQUIRED_MODELS="tiny base small"
+# Leerzeichen-getrennte Liste – Install/Update holen alle fehlenden Dateien
+WHISPER_MODELS="${WHISPER_MODELS:-$REQUIRED_MODELS}"
 FORCE="${WHISPER_FORCE:-0}"
 SKIP_MODEL="${WHISPER_SKIP_MODEL:-0}"
 
@@ -42,7 +47,6 @@ MODEL_DIR="$WEBSDR_HOME/models"
 CLI="$BIN_DIR/whisper-cli"
 WRAP="$BIN_DIR/whisper-cli.sh"
 MODEL_PATH="$MODEL_DIR/ggml-${MODEL_NAME}.bin"
-MODEL_URL="https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-${MODEL_NAME}.bin"
 VAD_NAME="${WHISPER_VAD_MODEL:-silero-v6.2.0}"
 VAD_PATH="$MODEL_DIR/ggml-${VAD_NAME}.bin"
 VAD_URL="https://huggingface.co/ggml-org/whisper-vad/resolve/main/ggml-${VAD_NAME}.bin"
@@ -96,9 +100,23 @@ changed = False
 if tr.get("binary") != wrap:
     tr["binary"] = wrap
     changed = True
-if tr.get("model_path") != model:
-    tr["model_path"] = model
+# Modellwahl des Users nicht überschreiben – nur Defaults ergänzen
+name = str(tr.get("model") or "").strip().lower()
+if name not in ("tiny", "base", "small", "medium"):
+    tr["model"] = Path(model).stem.replace("ggml-", "", 1) or "base"
+    name = tr["model"]
     changed = True
+want = str(Path(model).parent / f"ggml-{name}.bin")
+if not str(tr.get("model_path") or "").strip():
+    tr["model_path"] = want
+    changed = True
+else:
+    # Pfad an gewählten Namen koppeln, wenn Standard-ggml-* unter models/
+    cur = Path(str(tr.get("model_path"))).expanduser()
+    if cur.name.startswith("ggml-") and cur.parent.name == "models":
+        if cur.name != f"ggml-{name}.bin":
+            tr["model_path"] = want
+            changed = True
 vd = tr.setdefault("vad", {})
 if not isinstance(vd, dict):
     tr["vad"] = {}
@@ -113,14 +131,42 @@ for k, v in (
     if k not in vd:
         vd[k] = v
         changed = True
-if vd.get("model_path") != vad:
+if not str(vd.get("model_path") or "").strip():
     vd["model_path"] = vad
     changed = True
+elif Path(str(vd.get("model_path"))).expanduser().name.startswith("ggml-silero"):
+    if vd.get("model_path") != vad:
+        vd["model_path"] = vad
+        changed = True
 if changed:
     p.write_text(json.dumps(raw, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     print("Config: transcript.binary / model_path / vad gesetzt.")
 PY
   _own "$cfg"
+}
+
+_download_one_model() {
+  local name="$1"
+  local path="$MODEL_DIR/ggml-${name}.bin"
+  local url="https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-${name}.bin"
+  if [[ -f "$path" && "$FORCE" != "1" ]]; then
+    local sz
+    sz="$(stat -c%s "$path" 2>/dev/null || echo 0)"
+    if [[ "$sz" -gt 1000000 ]]; then
+      log "Modell vorhanden: $path"
+      return 0
+    fi
+  fi
+  log "Lade Modell ggml-${name}.bin …"
+  local tmp="${path}.part"
+  if command -v curl >/dev/null; then
+    curl -fL --retry 3 -o "$tmp" "$url"
+  else
+    wget -O "$tmp" "$url"
+  fi
+  mv -f "$tmp" "$path"
+  _own "$path"
+  log "Modell OK ggml-${name}.bin ($(stat -c%s "$path") Bytes)"
 }
 
 _download_model() {
@@ -129,24 +175,38 @@ _download_model() {
     return 0
   fi
   mkdir -p "$MODEL_DIR"
-  if [[ -f "$MODEL_PATH" && "$FORCE" != "1" ]]; then
-    local sz
-    sz="$(stat -c%s "$MODEL_PATH" 2>/dev/null || echo 0)"
-    if [[ "$sz" -gt 1000000 ]]; then
-      log "Modell vorhanden: $MODEL_PATH"
-      return 0
+  # Pflichtmodelle + ggf. Primär/Extra (Duplikate ok)
+  local seen="|"
+  local n
+  local failed=0
+  for n in $REQUIRED_MODELS $MODEL_NAME $WHISPER_MODELS; do
+    [[ -n "$n" ]] || continue
+    case "$seen" in
+      *"|$n|"*) continue ;;
+    esac
+    seen="${seen}${n}|"
+    if ! _download_one_model "$n"; then
+      log "FEHLER: Download ggml-${n}.bin fehlgeschlagen"
+      failed=1
     fi
-  fi
-  log "Lade Modell ggml-${MODEL_NAME}.bin …"
-  local tmp="${MODEL_PATH}.part"
-  if command -v curl >/dev/null; then
-    curl -fL --retry 3 -o "$tmp" "$MODEL_URL"
-  else
-    wget -O "$tmp" "$MODEL_URL"
-  fi
-  mv -f "$tmp" "$MODEL_PATH"
+  done
   _own "$MODEL_DIR"
-  log "Modell OK ($(stat -c%s "$MODEL_PATH") Bytes)"
+  # Verifizieren: tiny/base/small müssen da sein
+  local missing=0
+  for n in $REQUIRED_MODELS; do
+    local p="$MODEL_DIR/ggml-${n}.bin"
+    local sz
+    sz="$(stat -c%s "$p" 2>/dev/null || echo 0)"
+    if [[ ! -f "$p" || "$sz" -le 1000000 ]]; then
+      log "FEHLER: Pflichtmodell fehlt oder zu klein: $p"
+      missing=1
+    else
+      log "Pflichtmodell OK: ggml-${n}.bin ($sz Bytes)"
+    fi
+  done
+  if [[ "$failed" == "1" || "$missing" == "1" ]]; then
+    return 1
+  fi
 }
 
 _download_vad_model() {
@@ -290,6 +350,7 @@ if ! "$WRAP" -h >/dev/null 2>&1; then
   exit 1
 fi
 log "Fertig: $WRAP"
-log "Modell: $MODEL_PATH"
+log "Default-Config-Modell: $MODEL_PATH"
+log "Pflichtmodelle: $REQUIRED_MODELS"
 log "VAD: $VAD_PATH"
 exit 0

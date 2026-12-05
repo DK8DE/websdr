@@ -94,6 +94,7 @@ Der Installer richtet u. a. ein:
 - apt-Pakete (Python, RTL-SDR, HackRF/SoapySDR, …)
 - udev-Regeln und RTL-Kernel-Blacklist
 - Benutzergruppen, Mount-Punkte, journald-Limit
+- Swap dauerhaft aus; 1 GB-Ramdisk `/mnt/websdr-ram` als Aufnahme-Zwischenspeicher (SD-Schonung; undelivered Aufnahmen sind bei Reboot weg – USB/NAS/FTP sind die Ablage)
 - Python-venv unter `~/websdr/`
 - systemd-Dienste und sudoers
 - bei Bedarf `ftp.json` / `nas.json` aus den Beispielen

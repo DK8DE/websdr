@@ -6,6 +6,8 @@ from __future__ import annotations
 
 import logging
 import math
+import os
+import select
 import struct
 import subprocess
 import threading
@@ -452,9 +454,13 @@ class AlsaOutputSink:
             try:
                 import fcntl
 
-                fcntl.fcntl(self._aplay.stdin.fileno(), 1031, 4096)  # F_SETPIPE_SZ
+                fd = self._aplay.stdin.fileno()
+                fcntl.fcntl(fd, 1031, 4096)  # F_SETPIPE_SZ
+                # Nonblock: voller Pipe darf den Display-Prozess nicht ewig blockieren
+                flags = fcntl.fcntl(fd, fcntl.F_GETFL)
+                fcntl.fcntl(fd, fcntl.F_SETFL, flags | os.O_NONBLOCK)
             except Exception as e:  # pragma: no cover
-                log.debug("F_SETPIPE_SZ: %s", e)
+                log.debug("aplay stdin flags: %s", e)
             self._device = plug
             self._last_device_ok = True
             self._error = ""
@@ -552,8 +558,7 @@ class AlsaOutputSink:
             pcm = self._scale_pcm(pcm, volume, muted and not testing)
             try:
                 assert self._aplay is not None and self._aplay.stdin is not None
-                self._aplay.stdin.write(pcm)
-                self._aplay.stdin.flush()
+                self._write_aplay(pcm)
             except Exception as e:
                 log.warning("ALSA Schreibfehler (Hotplug?): %s", e)
                 self._error = str(e)
@@ -562,3 +567,27 @@ class AlsaOutputSink:
                 time.sleep(0.5)
 
         self._close_aplay()
+
+    def _write_aplay(self, pcm: bytes) -> None:
+        """Nonblocking schreiben; bei vollem Pipe kurz warten, sonst aplay neu."""
+        assert self._aplay is not None and self._aplay.stdin is not None
+        fd = self._aplay.stdin.fileno()
+        view = memoryview(pcm)
+        offset = 0
+        deadline = time.monotonic() + 0.35
+        while offset < len(view):
+            if self._stop.is_set():
+                return
+            try:
+                n = os.write(fd, view[offset:])
+                if n:
+                    offset += n
+                    continue
+            except BlockingIOError:
+                pass
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError("aplay stdin voll / blockiert")
+            ready, _, _ = select.select([], [fd], [], min(0.05, remaining))
+            if not ready:
+                raise TimeoutError("aplay stdin Timeout")

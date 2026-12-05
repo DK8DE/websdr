@@ -639,6 +639,79 @@ def api_dashboard():
     )
 
 
+@app.route("/api/transcript/action", methods=["POST"])
+@login_required
+def api_transcript_action():
+    """Fehler/Übersprungen: erneut einreihen oder als fertig verwerfen."""
+    import db as _db
+
+    loc = session.get("lang") or "de"
+    body = request.get_json(silent=True) or {}
+    token = body.get("csrf") or request.headers.get("X-CSRF-Token") or request.form.get("csrf")
+    if not check_csrf(session, token):
+        return jsonify({"ok": False, "error": i18n_t("flash.csrf", loc)}), 403
+    action = str(body.get("action") or "").strip().lower()
+    if action not in ("retry", "done"):
+        return jsonify({"ok": False, "error": "action"}), 400
+    do_all = bool(body.get("all"))
+    stems: list[str] = []
+    if do_all:
+        stems = _db.list_transcript_problem_stems(limit=200)
+    else:
+        stem = str(body.get("stem") or "").strip()
+        if not stem:
+            return jsonify({"ok": False, "error": "stem"}), 400
+        stems = [stem]
+    reason = str(body.get("reason") or "").strip()
+    if action == "done" and not reason:
+        reason = "manuell verworfen"
+    ok_n = 0
+    for stem in stems:
+        try:
+            if action == "retry":
+                if _db.requeue_transcript_job(stem):
+                    ok_n += 1
+            else:
+                if _db.discard_transcript_job(stem, reason=reason[:80]):
+                    ok_n += 1
+        except Exception as exc:  # noqa: BLE001
+            return jsonify({"ok": False, "error": str(exc)[:160], "done": ok_n}), 500
+    return jsonify({"ok": True, "action": action, "count": ok_n, "stems": stems[:20]})
+
+
+@app.route("/api/transcript/audio/<path:stem>")
+@login_required
+def api_transcript_audio(stem: str):
+    """MP3 einer Wartelisten-/Transkript-Aufnahme im Browser streamen (Range)."""
+    import mimetypes
+
+    import db as _db
+
+    stem = (stem or "").strip().strip("/")
+    if not stem or ".." in stem or stem.startswith("/") or "\\" in stem:
+        abort(404)
+    row = _db.get_recording(stem)
+    if row is None:
+        abort(404)
+    cfg = _cfg()
+    rec_root = cfg.recordings_dir
+    d = _db.locate_dir(rec_root, row)
+    mp3_name = Path(str(row["mp3"] or f"{stem}.mp3")).name
+    if not mp3_name or mp3_name in (".", ".."):
+        abort(404)
+    path = d / mp3_name
+    if not path.is_file():
+        abort(404)
+    mime = mimetypes.guess_type(path.name)[0] or "audio/mpeg"
+    return send_file(
+        path,
+        mimetype=mime,
+        conditional=True,
+        max_age=0,
+        download_name=path.name,
+    )
+
+
 # Entwicklungs-Pi-Presets (Gerätewahl setzt diese Werte)
 _SDR_COMMON_AUTO = {
     "hardware_offset_hz": 0.0,
@@ -2078,21 +2151,43 @@ def services_page():
     if not isinstance(notify_banner, dict):
         notify_banner = None
     storage_now = get_storage(load_config().raw)
+    _ram_present = False
+    try:
+        from dashboard_info import storage_snapshot as _store_snap
+
+        _ram_present = bool(
+            ((_store_snap(load_config()) or {}).get("ram") or {}).get("present")
+        )
+    except Exception:  # noqa: BLE001
+        _ram_present = False
     notify_fill_targets = bool(
         (storage_now.get("usb") or {}).get("enabled")
         or (storage_now.get("nas") or {}).get("enabled")
+        or _ram_present
     )
     from pathlib import Path as _Path
 
     from transcripts import transcript_cfg as _tr_cfg
 
     tr = _tr_cfg(load_config().raw)
+    from runtime_home import HOME as _models_home
+
+    _models_dir = _models_home / "models"
+    _model_files = {}
+    for _mn in ("tiny", "base", "small"):
+        _mp = _models_dir / f"ggml-{_mn}.bin"
+        try:
+            _ok = _mp.is_file() and _mp.stat().st_size > 1_000_000
+        except OSError:
+            _ok = False
+        _model_files[_mn] = {"path": str(_mp), "present": _ok}
     tr_view = {
         **tr,
         "model_present": _Path(tr.get("model_path") or "").expanduser().is_file(),
         "vad_model_present": _Path((tr.get("vad") or {}).get("model_path") or "")
         .expanduser()
         .is_file(),
+        "model_files": _model_files,
     }
     return render_template(
         "services.html",
@@ -2301,7 +2396,54 @@ def transcript_settings_save():
             flash(i18n_t("services.transcript_bf_err", loc, err=str(exc)[:120]), "err")
     else:
         mp = _Path(block["model_path"])
-        if not mp.is_file():
+        need_fetch = False
+        from runtime_home import HOME as _mh
+
+        for _mn in ("tiny", "base", "small"):
+            _p = _mh / "models" / f"ggml-{_mn}.bin"
+            try:
+                if not (_p.is_file() and _p.stat().st_size > 1_000_000):
+                    need_fetch = True
+                    break
+            except OSError:
+                need_fetch = True
+                break
+        if need_fetch:
+            script = _mh / "bin" / "install_whisper.sh"
+            if script.is_file():
+                flash(i18n_t("services.transcript_models_fetch", loc), "ok")
+                try:
+                    import os as _os
+
+                    _env = dict(_os.environ)
+                    _env["WEBSDR_HOME"] = str(_mh)
+                    _env["WHISPER_MODELS"] = "tiny base small"
+                    _user = (
+                        _env.get("USER")
+                        or _env.get("LOGNAME")
+                        or _env.get("SUDO_USER")
+                        or ""
+                    )
+                    if not _user:
+                        try:
+                            _user = _mh.owner()
+                        except Exception:  # noqa: BLE001
+                            _user = _mh.parent.name
+                    subprocess.Popen(
+                        ["bash", str(script), str(_mh), str(_user)],
+                        env=_env,
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                        start_new_session=True,
+                    )
+                except Exception:  # noqa: BLE001
+                    pass
+            if not mp.is_file():
+                flash(
+                    i18n_t("services.transcript_model_missing_flash", loc, path=str(mp)),
+                    "warn",
+                )
+        elif not mp.is_file():
             flash(i18n_t("services.transcript_model_missing_flash", loc, path=str(mp)), "warn")
         flash(i18n_t("services.transcript_saved", loc), "ok")
 
@@ -2336,6 +2478,8 @@ def notifications_save():
         ("daily_hour", "tg_daily_hour"),
         ("archive_warn_pct", "tg_archive_warn"),
         ("archive_error_pct", "tg_archive_error"),
+        ("fan_min_rpm", "tg_fan_min_rpm"),
+        ("fan_expect_temp_c", "tg_fan_expect_temp"),
     ):
         raw_val = request.form.get(form_key)
         if raw_val is None or str(raw_val).strip() == "":
@@ -2703,7 +2847,9 @@ def _apply_player_form(raw: dict, cfg, note, log) -> dict:
         apply_logo_uploads,
         colors_from_form,
         default_copyright,
-        normalize_ancestors,
+        embed_ancestors_from_sites,
+        normalize_embed_sites,
+        normalize_origin,
         normalize_theme,
         normalize_zoom_min,
     )
@@ -2721,13 +2867,29 @@ def _apply_player_form(raw: dict, cfg, note, log) -> dict:
     pl["hide_header"] = "player_hide_header" in request.form
     pl["hide_footer"] = "player_hide_footer" in request.form
     pl["marks_enabled"] = "player_marks_enabled" in request.form
+    pl["download_enabled"] = "player_download_enabled" in request.form
     pl["show_transcripts"] = "player_show_transcripts" in request.form
     pl["calendar_open"] = "player_calendar_open" in request.form
     pl["start_zoom_min"] = normalize_zoom_min(request.form.get("player_start_zoom"))
     pl["default_theme"] = normalize_theme(request.form.get("player_default_theme"))
     pl["publish_site"] = "player_publish_site" in request.form
     pl["publish_embeds"] = "player_publish_embeds" in request.form
-    pl["embed_ancestors"] = normalize_ancestors(request.form.get("player_embed_ancestors") or "*")
+    pl["embed_allow_all"] = "player_embed_allow_all" in request.form
+    pl["embed_allow_all_download"] = "player_embed_allow_all_download" in request.form
+    sites_in: list[dict] = []
+    raw_sites = (request.form.get("player_embed_sites_json") or "").strip()
+    if raw_sites:
+        try:
+            parsed = json.loads(raw_sites)
+            if isinstance(parsed, list):
+                sites_in = parsed
+        except Exception:  # noqa: BLE001
+            sites_in = []
+    pl["embed_sites"] = normalize_embed_sites(sites_in)
+    pl["embed_ancestors"] = embed_ancestors_from_sites(
+        allow_all=bool(pl["embed_allow_all"]),
+        sites=list(pl["embed_sites"]),
+    )
     pl["bg_transparent"] = "player_bg_transparent" in request.form
     pl["day_restore_enabled"] = "player_day_restore" in request.form
     if pl["day_restore_enabled"]:

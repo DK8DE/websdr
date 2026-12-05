@@ -174,6 +174,25 @@ def normalize_zoom_min(val: Any) -> int:
     return z if z in ZOOM_ALLOWED else 60
 
 
+def normalize_origin(val: Any) -> str:
+    """Basis-URL → https://host[:port] (ohne Pfad). Leer bei ungültig."""
+    ln = re.sub(r"[\x00-\x1f]", "", str(val or "").strip())
+    if not ln or ln == "*":
+        return ""
+    if "://" in ln:
+        m = re.match(r"^https?://([^/\s?#]+)", ln, re.I)
+        if not m:
+            return ""
+        host = m.group(1).lower()
+    else:
+        host = ln.lower().strip("/")
+        if "/" in host:
+            host = host.split("/", 1)[0]
+    if not re.match(r"^[a-z0-9.-]+(?::\d+)?$", host):
+        return ""
+    return f"https://{host}"
+
+
 def normalize_ancestors(val: Any) -> str:
     """
     Speichert '*' oder eine Zeile pro Domain (ohne Schema oder mit https://).
@@ -189,21 +208,76 @@ def normalize_ancestors(val: Any) -> str:
     for ln in lines:
         if not ln or ln == "*":
             continue
-        ln = re.sub(r"[\x00-\x1f]", "", ln)
-        # Host oder URL → https://host
-        if "://" in ln:
-            m = re.match(r"^https?://([^/\s]+)", ln, re.I)
-            if not m:
-                continue
-            host = m.group(1).lower()
-        else:
-            host = ln.lower().strip("/")
-        if not re.match(r"^[a-z0-9.-]+(?::\d+)?$", host):
-            continue
-        entry = f"https://{host}"
-        if entry not in clean:
+        entry = normalize_origin(ln)
+        if entry and entry not in clean:
             clean.append(entry)
     return "\n".join(clean) if clean else "*"
+
+
+def normalize_embed_sites(val: Any) -> list[dict[str, Any]]:
+    """Liste {origin, archive, live, download} – Origin nur Basis-URL."""
+    if not isinstance(val, list):
+        return []
+    out: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for raw in val:
+        if not isinstance(raw, dict):
+            continue
+        origin = normalize_origin(raw.get("origin") or raw.get("url") or "")
+        if not origin or origin in seen:
+            continue
+        seen.add(origin)
+        archive = bool(raw.get("archive", True))
+        live = bool(raw.get("live", False))
+        download = bool(raw.get("download", False)) and archive
+        out.append(
+            {
+                "origin": origin,
+                "archive": archive,
+                "live": live,
+                "download": download,
+            }
+        )
+    return out
+
+
+def migrate_ancestors_to_embed_sites(ancestors: Any) -> list[dict[str, Any]]:
+    """Alte embed_ancestors-Zeilen → Sites mit Archiv+Live+Download."""
+    anc = normalize_ancestors(ancestors)
+    if anc == "*":
+        return []
+    sites = []
+    for ln in anc.split("\n"):
+        origin = normalize_origin(ln)
+        if not origin:
+            continue
+        sites.append(
+            {
+                "origin": origin,
+                "archive": True,
+                "live": True,
+                "download": True,
+            }
+        )
+    return sites
+
+
+def embed_ancestors_from_sites(
+    *,
+    allow_all: bool,
+    sites: list[dict[str, Any]],
+) -> str:
+    """CSP frame-ancestors-String aus Allow-all / Site-Liste."""
+    if allow_all:
+        return "*"
+    hosts: list[str] = []
+    for s in sites:
+        if not (s.get("archive") or s.get("live")):
+            continue
+        o = str(s.get("origin") or "")
+        if o and o not in hosts:
+            hosts.append(o)
+    return "\n".join(hosts) if hosts else "*"
 
 
 def logo_files_present() -> dict[str, bool]:
@@ -243,9 +317,10 @@ def branding_from_player(player: dict[str, Any], raw: Optional[dict[str, Any]] =
         "bg_transparent": bool(player.get("bg_transparent")),
         "colors": normalize_colors(player.get("colors")),
         "day_restore_enabled": bool(player.get("day_restore_enabled")),
-        "day_restore_token": str(player.get("day_restore_token") or "")
-        if bool(player.get("day_restore_enabled"))
-        else "",
+        "download_enabled": bool(player.get("download_enabled", True)),
+        "embed_allow_all": bool(player.get("embed_allow_all", True)),
+        "embed_allow_all_download": bool(player.get("embed_allow_all_download", True)),
+        "embed_sites": normalize_embed_sites(player.get("embed_sites")),
         # Nur Flag für den Client – Hash nie in branding.json
         "access_password_enabled": bool(player.get("access_password_enabled"))
         and bool(str(player.get("access_password_hash") or "").strip()),
@@ -280,15 +355,22 @@ def branding_from_player(player: dict[str, Any], raw: Optional[dict[str, Any]] =
 
 
 def write_branding_json(player: dict[str, Any], raw: Optional[dict[str, Any]] = None) -> Path:
-    """Schreibt site/branding.json für den öffentlichen Player."""
+    """Schreibt site/data/branding.json für den öffentlichen Player."""
     data = branding_from_player(player, raw)
     call = str((raw or {}).get("station_callsign") or "").strip().upper()
     data["callsign"] = call
-    out = site_dir() / "branding.json"
+    site = site_dir()
+    out = site / "data" / "branding.json"
     out.parent.mkdir(parents=True, exist_ok=True)
     tmp = out.with_suffix(".tmp")
     tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     tmp.replace(out)
+    legacy = site / "branding.json"
+    if legacy.is_file():
+        try:
+            legacy.unlink()
+        except OSError:
+            pass
     return out
 
 
@@ -402,6 +484,29 @@ def apply_logo_uploads(
     return player, notes
 
 
+def write_embed_policy_php(player: dict[str, Any], site: Optional[Path] = None) -> Path:
+    """site/embed-policy.php – Allow-all / Sites für media.php und Live."""
+    site = site or site_dir()
+    site.mkdir(parents=True, exist_ok=True)
+    allow_all = bool(player.get("embed_allow_all", True))
+    allow_dl = bool(player.get("embed_allow_all_download", True))
+    sites = normalize_embed_sites(player.get("embed_sites"))
+    payload = json.dumps(sites, ensure_ascii=False, separators=(",", ":"))
+    payload = payload.replace("\\", "\\\\").replace("'", "\\'")
+    path = site / "embed-policy.php"
+    path.write_text(
+        "<?php\n"
+        "// Auto-generiert – nicht öffentlich abrufen (HTTP gesperrt)\n"
+        "declare(strict_types=1);\n"
+        f"define('WEBSDR_EMBED_ALLOW_ALL', {'true' if allow_all else 'false'});\n"
+        f"define('WEBSDR_EMBED_ALLOW_ALL_DOWNLOAD', {'true' if allow_dl else 'false'});\n"
+        f"define('WEBSDR_SITE_DOWNLOAD_ENABLED', {'true' if bool(player.get('download_enabled', True)) else 'false'});\n"
+        f"define('WEBSDR_EMBED_SITES_JSON', '{payload}');\n",
+        encoding="utf-8",
+    )
+    return path
+
+
 def apply_branding_to_site(player: dict[str, Any], raw: Optional[dict[str, Any]] = None) -> Path:
     """Branding-JSON + theme-colors.css + frame-ancestors + Player-Auth-Schutz."""
     path = write_branding_json(player, raw)
@@ -410,7 +515,17 @@ def apply_branding_to_site(player: dict[str, Any], raw: Optional[dict[str, Any]]
     except OSError:
         pass
     try:
-        update_htaccess_frame_ancestors(str(player.get("embed_ancestors") or "*"))
+        anc = embed_ancestors_from_sites(
+            allow_all=bool(player.get("embed_allow_all", True)),
+            sites=normalize_embed_sites(player.get("embed_sites")),
+        )
+        # Abwärtskompatibel auch embed_ancestors spiegeln
+        player["embed_ancestors"] = anc
+        update_htaccess_frame_ancestors(anc)
+    except OSError:
+        pass
+    try:
+        write_embed_policy_php(player)
     except OSError:
         pass
     try:

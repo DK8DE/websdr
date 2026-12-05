@@ -424,14 +424,58 @@ def register_recording(
     return stem
 
 
+def _recording_search_roots(rec_root: Path) -> list[Path]:
+    """Aufnahme-Wurzeln: aktuell (z. B. Ramdisk) plus Legacy-SD-Archive."""
+    roots: list[Path] = []
+    seen: set[str] = set()
+
+    def _add(p: Path) -> None:
+        try:
+            key = str(p.resolve()) if p.exists() else str(p)
+        except OSError:
+            key = str(p)
+        if key in seen:
+            return
+        seen.add(key)
+        roots.append(p)
+
+    _add(Path(rec_root))
+    # Legacy: Aufnahmen lagen unter ~/websdr|aufzeichnen/recordings
+    for name in ("websdr", "aufzeichnen"):
+        _add(Path.home() / name / "recordings")
+    _add(HOME / "recordings")
+    return roots
+
+
 def locate_dir(rec_root: Path, row: sqlite3.Row) -> Path:
-    """Verzeichnis der Aufnahme: rel_dir, sonst Alternative (flach ↔ Relais/Tag)."""
-    primary = rec_root / row["rel_dir"] if row["rel_dir"] else rec_root
-    if (primary / row["meta"]).is_file() or (primary / row["mp3"]).is_file():
-        return primary
-    alt = rec_root if row["rel_dir"] else rec_root / rel_dir_for(row["relay"], row["day"])
-    if (alt / row["meta"]).is_file() or (alt / row["mp3"]).is_file():
-        return alt
+    """Verzeichnis der Aufnahme: rel_dir, sonst Alternative (flach ↔ Relais/Tag).
+
+    Sucht auch in Legacy-Archiven, wenn recordings auf der Ramdisk liegen.
+    """
+    rel = str(row["rel_dir"] or "")
+    relay = str(row["relay"] or "")
+    day = str(row["day"] or "")
+    mp3_name = str(row["mp3"] or "")
+    meta_name = str(row["meta"] or "")
+
+    def _has(d: Path) -> bool:
+        try:
+            return (d / meta_name).is_file() or (d / mp3_name).is_file()
+        except OSError:
+            return False
+
+    for root in _recording_search_roots(rec_root):
+        primary = root / rel if rel else root
+        if _has(primary):
+            return primary
+        alt = root if rel else root / rel_dir_for(relay, day)
+        if alt != primary and _has(alt):
+            return alt
+        # Fallback Layout relay/day auch wenn rel_dir gesetzt aber Datei woanders
+        laid = root / rel_dir_for(relay, day)
+        if laid != primary and laid != alt and _has(laid):
+            return laid
+    primary = rec_root / rel if rel else rec_root
     return primary
 
 
@@ -491,25 +535,24 @@ def enqueue_transcript(
         return "skipped"
     now = utc_now()
     if skip_reason and not force:
-        get_conn().execute(
-            """INSERT INTO transcripts(stem,status,error,created_utc,updated_utc)
-               VALUES(?,?,?,?,?)
-               ON CONFLICT(stem) DO UPDATE SET
-                 status=excluded.status, error=excluded.error, updated_utc=excluded.updated_utc
-               WHERE transcripts.status NOT IN ('done','running')""",
-            (stem, "skipped", (skip_reason or "")[:500], now, now),
+        # Relais aus / VAD: als done ohne Text – nicht dauerhaft „übersprungen“
+        save_transcript_result(
+            stem,
+            text="",
+            segments=[],
+            lang="",
+            model=f"empty:{(skip_reason or '')[:40]}",
         )
-        return "skipped"
+        return "done"
     if not force and float(duration_s or 0) > 0 and float(duration_s) < float(min_duration_s):
-        get_conn().execute(
-            """INSERT INTO transcripts(stem,status,error,created_utc,updated_utc)
-               VALUES(?,?,?,?,?)
-               ON CONFLICT(stem) DO UPDATE SET
-                 status=excluded.status, error=excluded.error, updated_utc=excluded.updated_utc
-               WHERE transcripts.status NOT IN ('done','running')""",
-            (stem, "skipped", "zu kurz", now, now),
+        save_transcript_result(
+            stem,
+            text="",
+            segments=[],
+            lang="",
+            model="empty:zu kurz",
         )
-        return "skipped"
+        return "done"
     row = get_conn().execute(
         "SELECT status FROM transcripts WHERE stem=?", (stem,)
     ).fetchone()
@@ -539,6 +582,7 @@ def enqueue_transcript(
              END,
              error=CASE
                WHEN transcripts.status IN ('done','running','skipped') THEN transcripts.error
+               WHEN IFNULL(transcripts.error,'') LIKE 'Timeout%' THEN transcripts.error
                ELSE ''
              END,
              updated_utc=CASE
@@ -582,9 +626,10 @@ def claim_next_transcript(
         args: list[Any] = []
         if for_vad_sweep:
             # Sortierer: nur kurze, noch nicht VAD-geprüfte Clips
+            # (5-Min-Splits / lange QSOs bleiben außen vor → direkt Whisper)
             dur_sql = ""
             if max_duration_s is not None and float(max_duration_s) > 0:
-                dur_sql = " AND COALESCE(r.duration_s, 0) > 0 AND r.duration_s <= ?"
+                dur_sql = " AND COALESCE(r.duration_s, 0) > 0 AND r.duration_s < ?"
                 args.append(float(max_duration_s))
             row = c.execute(
                 f"""SELECT t.stem
@@ -606,7 +651,7 @@ def claim_next_transcript(
                 leave_sql = (
                     " AND ("
                     "IFNULL(t.error,'') LIKE 'vad:ok%' "
-                    "OR COALESCE(r.duration_s, 1e9) > ? "
+                    "OR COALESCE(r.duration_s, 1e9) >= ? "
                     "OR COALESCE(r.duration_s, 0) <= 0"
                     ")"
                 )
@@ -628,8 +673,14 @@ def claim_next_transcript(
         if not row:
             return None
         stem = row["stem"]
+        # Timeout-Zähler und vad:ok-Markierung erhalten (sonst Retry immer „(1)“)
         c.execute(
-            "UPDATE transcripts SET status='running', updated_utc=?, error='' WHERE stem=? AND status='pending'",
+            "UPDATE transcripts SET status='running', updated_utc=?, "
+            "error=CASE "
+            "  WHEN IFNULL(error,'') LIKE 'Timeout%' THEN error "
+            "  WHEN IFNULL(error,'') LIKE 'vad:ok%' THEN error "
+            "  ELSE '' END "
+            "WHERE stem=? AND status='pending'",
             (utc_now(), stem),
         )
         if c.execute("SELECT changes()").fetchone()[0] != 1:
@@ -786,6 +837,41 @@ def mark_transcript_error(stem: str, error: str) -> None:
     )
 
 
+def requeue_transcript_job(stem: str) -> bool:
+    """Manuell erneut einreihen (error/skipped/done → pending, Zähler zurück)."""
+    stem = str(stem or "").strip()
+    if not stem:
+        return False
+    enqueue_transcript(stem, force=True)
+    return True
+
+
+def discard_transcript_job(stem: str, reason: str = "manuell verworfen") -> bool:
+    """Als fertig ohne Text markieren – kein Retry/Backfill."""
+    stem = str(stem or "").strip()
+    if not stem:
+        return False
+    save_transcript_result(
+        stem,
+        text="",
+        segments=[],
+        lang="",
+        model=f"empty:{(reason or 'manuell verworfen')[:40]}",
+    )
+    return True
+
+
+def list_transcript_problem_stems(*, limit: int = 50) -> list[str]:
+    """Stems mit status error oder skipped (für Bulk-Aktionen)."""
+    lim = max(1, min(500, int(limit or 50)))
+    rows = get_conn().execute(
+        "SELECT stem FROM transcripts WHERE status IN ('error','skipped') "
+        "ORDER BY updated_utc DESC LIMIT ?",
+        (lim,),
+    ).fetchall()
+    return [str(r["stem"]) for r in rows if r["stem"]]
+
+
 def mark_transcript_skipped(stem: str, reason: str) -> None:
     """Als übersprungen markieren (kein Retry/Backfill-Zwang)."""
     get_conn().execute(
@@ -796,12 +882,13 @@ def mark_transcript_skipped(stem: str, reason: str) -> None:
 
 def mark_transcript_timeout(stem: str) -> str:
     """
-    Timeout zählen. Nach 3 Timeouts → skipped (nicht erneut Backfill).
-    Rückgabe: 'error' | 'skipped'
+    Timeout zählen. Versuch 1–2 → sofort wieder pending (Retry, Zähler in error).
+    Nach 3 Timeouts → skipped (kein Backfill-Retry).
+    Rückgabe: 'pending' | 'skipped'
     """
     stem = str(stem or "").strip()
     if not stem:
-        return "error"
+        return "pending"
     row = get_conn().execute(
         "SELECT error FROM transcripts WHERE stem=?", (stem,)
     ).fetchone()
@@ -818,11 +905,12 @@ def mark_transcript_timeout(stem: str) -> str:
             (f"Timeout ({n}×) – dauerhaft übersprungen", utc_now(), stem),
         )
         return "skipped"
+    # Sofort erneut einreihen – nicht als „Fehler“ liegen lassen bis zum nächsten Backfill
     get_conn().execute(
-        "UPDATE transcripts SET status='error', error=?, updated_utc=? WHERE stem=?",
+        "UPDATE transcripts SET status='pending', error=?, updated_utc=? WHERE stem=?",
         (f"Timeout ({n})", utc_now(), stem),
     )
-    return "error"
+    return "pending"
 
 
 def get_transcript(stem: str) -> Optional[sqlite3.Row]:

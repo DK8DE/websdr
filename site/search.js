@@ -39,6 +39,15 @@ function authQuery() {
   return tok ? ("auth=" + encodeURIComponent(tok)) : "";
 }
 
+function authHeaders(extra) {
+  const headers = Object.assign({}, extra || {});
+  if (!accessProtected()) return headers;
+  let tok = "";
+  try { tok = sessionStorage.getItem("websdr.player_auth") || ""; } catch (_) {}
+  if (tok) headers.Authorization = "Bearer " + tok;
+  return headers;
+}
+
 function searchApiUrl(params) {
   const qs = new URLSearchParams();
   if (params.q) qs.set("q", params.q);
@@ -371,8 +380,7 @@ function confirmRestoreDay(day) {
 
 async function requestDayRestore(relay, day) {
   const brand = (typeof window !== "undefined" && window.WEBSDR_BRANDING) || {};
-  const token = brand.day_restore_token || "";
-  if (!brand.day_restore_enabled || !token) {
+  if (!brand.day_restore_enabled) {
     setStatus(t("player.restore_off"));
     return;
   }
@@ -380,8 +388,8 @@ async function requestDayRestore(relay, day) {
   try {
     const res = await fetch("restore.php", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ relay, day, token }),
+      headers: authHeaders({ "Content-Type": "application/json" }),
+      body: JSON.stringify({ relay, day }),
       cache: "no-store",
       credentials: "same-origin",
     });

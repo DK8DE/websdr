@@ -376,14 +376,15 @@ def main() -> int:
                 )
                 with status_lock:
                     last_status_line[0] = line
-                if st.open:
+                # Hang: Session offen, aber ohne Träger → Stille (kein Rauschen)
+                if gated.size:
                     out_f = gated
                 else:
                     out_f = np.zeros_like(raw)
                 pcm = np.clip(out_f, -32767, 32767).astype(np.int16).tobytes()
                 data = process_pcm(
                     pcm,
-                    args.volume if st.open else 0.0,
+                    args.volume if gated.size else 0.0,
                     filter_state,
                     args.rate,
                 )

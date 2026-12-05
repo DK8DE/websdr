@@ -51,6 +51,15 @@ if [[ -f "$APP_HOME/upload_state.json" && ! -f "$APP_HOME/upload_state.json.pre-
 fi
 mkdir -p "$APP_HOME/db" "$APP_HOME/db_backups"
 
+# Swap aus + 1G-Ramdisk (/mnt/websdr-ram) – vor Dienst-Neustarts
+if [[ -x "$STAGING/bin/storage_ram_swap.sh" ]]; then
+  bash "$STAGING/bin/storage_ram_swap.sh" "$USER_NAME" || echo "WARNUNG: storage_ram_swap.sh fehlgeschlagen" >&2
+elif [[ -f "$STAGING/bin/storage_ram_swap.sh" ]]; then
+  bash "$STAGING/bin/storage_ram_swap.sh" "$USER_NAME" || echo "WARNUNG: storage_ram_swap.sh fehlgeschlagen" >&2
+elif [[ -f "$APP_HOME/bin/storage_ram_swap.sh" ]]; then
+  bash "$APP_HOME/bin/storage_ram_swap.sh" "$USER_NAME" || echo "WARNUNG: storage_ram_swap.sh fehlgeschlagen" >&2
+fi
+
 systemctl stop "${PREFIX}-multi-rx.service" "${PREFIX}-upload.service" || true
 systemctl stop "${PREFIX}-display.service" 2>/dev/null || true
 # Web kurz laufen lassen bis Replace fertig – dann restart
@@ -256,12 +265,20 @@ else:
         ("min_speech_ms", 250),
         ("sweep_batch", 20),
         ("sorter", True),
-        ("sorter_max_duration_s", 300.0),
+        ("sorter_max_duration_s", 90.0),
         ("model_path", str(p.parent / "models" / "ggml-silero-v6.2.0.bin")),
     ):
         if k not in vad:
             vad[k] = v
             changed = True
+    # Alt-Default 300 schloss 5-Min-Splits ein → VAD unnötig, runter auf 90
+    try:
+        _smax = float(vad.get("sorter_max_duration_s") or 0)
+    except (TypeError, ValueError):
+        _smax = 0.0
+    if _smax >= 240.0:
+        vad["sorter_max_duration_s"] = 90.0
+        changed = True
 bf = tr.setdefault("backfill", {})
 if not isinstance(bf, dict):
     tr["backfill"] = {"enabled": True, "batch_size": 30, "order": "newest"}
@@ -292,6 +309,9 @@ for k in ("rx", "services", "restarts", "daily", "storage", "db", "disk", "fill"
     if k not in ev:
         ev[k] = True
         changed = True
+if "fan" not in ev:
+    ev["fan"] = False
+    changed = True
 for k, v in (
     ("delay_min", 3),
     ("reminder_h", 6),
@@ -301,6 +321,8 @@ for k, v in (
     ("archive_warn_pct", 90),
     ("archive_error_pct", 98),
     ("daily_hour", 0),
+    ("fan_min_rpm", 200),
+    ("fan_expect_temp_c", 55),
 ):
     if k not in n:
         n[k] = v
@@ -319,6 +341,22 @@ if "interval_days" not in b:
     changed = True
 if "times" not in b or not isinstance(b.get("times"), list) or not b.get("times"):
     b["times"] = ["03:00"]
+    changed = True
+# Aufnahmen → 1G-Ramdisk (nur Legacy-Defaults umstellen)
+import re
+paths = raw.setdefault("paths", {})
+if not isinstance(paths, dict):
+    raw["paths"] = {}
+    paths = raw["paths"]
+    changed = True
+rec = str(paths.get("recordings") or "").strip()
+legacy = (
+    not rec
+    or rec in ("~/websdr/recordings", "~/aufzeichnen/recordings")
+    or bool(re.match(r"^/home/[^/]+/(websdr|aufzeichnen)/recordings/?$", rec))
+)
+if legacy and rec != "/mnt/websdr-ram":
+    paths["recordings"] = "/mnt/websdr-ram"
     changed = True
 if changed:
     p.write_text(json.dumps(raw, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
@@ -340,7 +378,9 @@ if [[ -n "$WHISPER_INSTALL" ]]; then
   # Skript dauerhaft unter bin/ ablegen (für manuelle Nachinstallation)
   install -m 755 "$WHISPER_INSTALL" "$APP_HOME/bin/install_whisper.sh" || true
   chown "${USER_NAME}:${USER_NAME}" "$APP_HOME/bin/install_whisper.sh" || true
+  # tiny/base/small immer nachziehen (Modellwechsel ohne fehlende .bin)
   WEBSDR_HOME="$APP_HOME" REAL_USER="$USER_NAME" \
+    WHISPER_MODELS="tiny base small" \
     bash "$APP_HOME/bin/install_whisper.sh" "$APP_HOME" "$USER_NAME" \
     || echo "Hinweis: whisper-Installation fehlgeschlagen."
 fi

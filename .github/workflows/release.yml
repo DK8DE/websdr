@@ -45,7 +45,7 @@ jobs:
           # Pflichtpfade für Install/Update (siehe install/FILES.md)
           for req in \
             VERSION requirements.txt config.example.json ftp.example.json nas.example.json \
-            install/install.sh install/install-websdr.sh \
+            install/install.sh install/install-websdr.sh install/install-whisper.sh \
             pi/websdr_update.py pi/websdr_update_apply.sh \
             pi/web_config/app.py site/index.html packaging/sudoers-websdr.in \
             packaging/systemd/websdr-web.service \

@@ -21,7 +21,7 @@ Diese Dateien müssen im Git und im Release-`tar.gz` liegen:
 | `pi/web_config/` | Config-UI |
 | `site/` | Player |
 | `install/install.sh` | Neuinstallation |
-| `install/install-whisper.sh` | whisper.cpp: Binary (armhf-Build / arm64+amd64-Prebuild), Wrapper, ggml-Modell |
+| `install/install-whisper.sh` | whisper.cpp: Binary (armhf-Build / arm64+amd64-Prebuild), Wrapper, ggml-Modelle `base`+`small`+`tiny` |
 | `install/install-websdr.sh` | Bootstrap (wget → Release laden → `install.sh`); Release-Artefakt gleicher Name |
 | `packaging/websdr-display-autodetect.sh` | Einmalige Display-Erkennung nach Install-Neustart |
 | `packaging/systemd/websdr-display-autodetect.service` | Oneshot-Unit dafür |
@@ -33,6 +33,8 @@ Diese Dateien müssen im Git und im Release-`tar.gz` liegen:
 | `pi/local_audio/` | ALSA Live-Wiedergabe |
 | `pi/live_publish.py` | Öffentlicher Live-Push (Pi → Webspace, nur ausgehend; Encoder `lame`) |
 | `pi/notify_telegram.py` | Telegram: Störungen, Auto-Neustarts, Tagesbericht (Mitternacht) |
+| `pi/fan_sensor.py` | Lüfter-Drehzahl (hwmon/`cooling_fan`, Pi-5-Active-Cooler) |
+| `pi/storage_ram_swap.sh` | Swap aus + 1G-tmpfs `/mnt/websdr-ram` für Aufnahmen (Install + Update) |
 | `pi/sd_notify.py` | systemd READY/WATCHDOG für Dauer-Dienste |
 | `packaging/systemd/websdr-*.service` | Units mit `Type=notify` + `WatchdogSec` (Install + Update) |
 | `site/live-ingest.php`, `site/live-stream.php`, `site/live/.htaccess` | Webspace-Seite des Live-Push (Annahme, Dauerstream, Schutz) |

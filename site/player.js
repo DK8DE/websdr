@@ -24,10 +24,46 @@ function isLocalPlayer() {
   return !!(typeof window !== "undefined" && window.WEBSDR_LOCAL_PLAYER);
 }
 
+function isEmbedPlayer() {
+  return !!(window.WEBSDR_RELAY || window.WEBSDR_LIVE_EMBED
+    || (document.documentElement && document.documentElement.classList.contains("embed-mode")));
+}
+
 function accessProtected() {
   if (isLocalPlayer()) return false;
   // Branding-Flag ODER Server-Status (login.php) – sonst leere Seite bei veraltetem branding.json
   return !!(brandOpt().access_password_enabled || window.__websdrAuthEnabled);
+}
+
+function parentOriginCanon() {
+  try {
+    const ref = document.referrer || "";
+    if (!ref) return "";
+    const u = new URL(ref);
+    const host = (u.hostname || "").toLowerCase();
+    if (!host) return "";
+    let port = u.port ? (":" + u.port) : "";
+    if (port === ":443" || port === ":80") port = "";
+    return "https://" + host + port;
+  } catch (_) {
+    return "";
+  }
+}
+
+/** Download-Recht: Site-Flag bzw. Embed-Domain. */
+function downloadAllowed() {
+  const b = brandOpt();
+  if (!isEmbedPlayer()) return b.download_enabled !== false;
+  if (b.embed_allow_all !== false) return b.embed_allow_all_download !== false;
+  const origin = parentOriginCanon().toLowerCase();
+  const sites = Array.isArray(b.embed_sites) ? b.embed_sites : [];
+  for (let i = 0; i < sites.length; i++) {
+    const s = sites[i] || {};
+    if (String(s.origin || "").toLowerCase() === origin) {
+      return !!(s.archive && s.download);
+    }
+  }
+  return false;
 }
 
 /** Auth-Token nur im Speicher (kein Cookie, keine Consent-Pflicht). */
@@ -316,6 +352,9 @@ function showLoginOverlay() {
           return;
         }
         if (j.token) setPlayerAuthToken(j.token);
+        if (window.WebsdrReloadBranding) {
+          try { await window.WebsdrReloadBranding(); } catch (_) {}
+        }
         overlay.remove();
         resolve(true);
       } catch (_) {
@@ -333,6 +372,8 @@ function showLoginOverlay() {
 
 async function ensurePlayerAccess() {
   if (isLocalPlayer()) return true;
+  // Embeds: kein Login – Freigabe über Domain-Liste / Origin
+  if (isEmbedPlayer()) return true;
   // Immer login.php fragen – auch wenn branding.json das Flag noch nicht hat
   const st = await authStatus();
   if (!st.enabled) return true;
@@ -764,8 +805,7 @@ class RelayPlayer {
 
   async requestDayRestore(day) {
     const brand = (typeof window !== "undefined" && window.WEBSDR_BRANDING) || {};
-    const token = brand.day_restore_token || "";
-    if (!brand.day_restore_enabled || !token) {
+    if (!brand.day_restore_enabled) {
       this.setInfo(t("player.restore_off"));
       return;
     }
@@ -774,7 +814,7 @@ class RelayPlayer {
       const res = await fetch("restore.php", fetchOpts({
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ relay: this.id, day, token }),
+        body: JSON.stringify({ relay: this.id, day }),
         cache: "no-store",
       }));
       const data = await res.json().catch(() => ({}));
@@ -1149,10 +1189,27 @@ class RelayPlayer {
   }
 
   download() {
+    if (!downloadAllowed()) return;
     const r = this.selected() || this.current;
     if (!r) return;
+    let href = r.mp3 || "";
+    // Download immer über media.php erzwingen (Recht serverseitig)
+    const path = String(href).replace(/^\.\//, "").replace(/^\/+/, "");
+    const eo = parentOriginCanon();
+    const eoQ = eo ? "&eo=" + encodeURIComponent(eo) : "";
+    if (path && path.indexOf("media.php") < 0) {
+      href = "media.php?f=" + encodeURIComponent(path) + "&download=1" + eoQ;
+      if (accessProtected() && _playerAuthToken) {
+        href += "&auth=" + encodeURIComponent(_playerAuthToken);
+      }
+    } else if (path.indexOf("media.php") === 0) {
+      href = path + (path.indexOf("?") >= 0 ? "&" : "?") + "download=1" + eoQ;
+      if (accessProtected() && _playerAuthToken && href.indexOf("auth=") < 0) {
+        href += "&auth=" + encodeURIComponent(_playerAuthToken);
+      }
+    }
     const a = document.createElement("a");
-    a.href = r.mp3;
+    a.href = href;
     a.download = r.file || `${r.id}.mp3`;
     document.body.appendChild(a);
     a.click();
@@ -1783,10 +1840,13 @@ async function main() {
   const box = document.getElementById("players");
   const tpl = document.getElementById("player-tpl");
   await ensurePlayerAccess();
-  if (window.__websdrNeedLogin) {
+  if (!isEmbedPlayer() && window.__websdrNeedLogin) {
     window.__websdrNeedLogin = false;
     await showLoginOverlay();
   }
+  try {
+    document.documentElement.classList.toggle("download-disabled", !downloadAllowed());
+  } catch (_) {}
   const idx = await fetchJson("data/relays.json");
   if (!idx || !Array.isArray(idx.relays)) {
     if (window.__websdrNeedLogin) {
@@ -2004,11 +2064,7 @@ function boot() {
   // Live-iframe: nur Auth, kein Archiv-Player
   const startLiveEmbed = () => {
     const run = async () => {
-      await ensurePlayerAccess();
-      if (window.__websdrNeedLogin) {
-        window.__websdrNeedLogin = false;
-        await showLoginOverlay();
-      }
+      // Live-Embed: kein Site-Login
       document.dispatchEvent(new Event("websdr:player-ready"));
     };
     if (window.WebsdrI18n && WebsdrI18n.whenReady) WebsdrI18n.whenReady(run);

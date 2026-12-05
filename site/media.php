@@ -20,27 +20,22 @@ if (is_file($config)) {
     require $config;
 }
 require_once __DIR__ . '/player-token.php';
+require_once __DIR__ . '/embed-access.php';
+websdr_load_embed_policy();
 
 $enabled = defined('WEBSDR_PLAYER_AUTH_ENABLED') && WEBSDR_PLAYER_AUTH_ENABLED
     && defined('WEBSDR_PLAYER_PASSWORD_HASH') && WEBSDR_PLAYER_PASSWORD_HASH !== '';
 
-if ($enabled) {
-    $tok = (string)($_GET['auth'] ?? '');
-    if ($tok === '') {
-        $hdr = $_SERVER['HTTP_AUTHORIZATION'] ?? '';
-        if (stripos($hdr, 'Bearer ') === 0) {
-            $tok = trim(substr($hdr, 7));
-        }
-    }
-    if (!websdr_check_token($tok)) {
-        http_response_code(401);
-        header('Content-Type: application/json; charset=utf-8');
-        websdr_security_headers();
-        header('Access-Control-Allow-Origin: *');
-        echo json_encode(['ok' => false, 'error' => 'auth'], JSON_UNESCAPED_UNICODE);
-        exit;
+$wantDownload = isset($_GET['download']) && (string)$_GET['download'] !== '' && (string)$_GET['download'] !== '0';
+
+$tok = (string)($_GET['auth'] ?? '');
+if ($tok === '') {
+    $hdr = $_SERVER['HTTP_AUTHORIZATION'] ?? '';
+    if (stripos($hdr, 'Bearer ') === 0) {
+        $tok = trim(substr($hdr, 7));
     }
 }
+$siteAuthed = $tok !== '' && websdr_check_token($tok);
 
 $rel = (string)($_GET['f'] ?? '');
 $rel = str_replace('\\', '/', $rel);
@@ -56,6 +51,49 @@ if (!preg_match('#^(data|rec|live)/[A-Za-z0-9._/-]+$#', $rel)) {
 if (!preg_match('/\.(json|mp3|wav|ogg)$/i', $rel)) {
     http_response_code(403);
     exit;
+}
+
+$isLive = (strpos($rel, 'live/') === 0);
+$isArchive = (strpos($rel, 'rec/') === 0) || (strpos($rel, 'data/') === 0);
+// Branding/Station: Live-Embed braucht live_enabled aus branding.json – auch ohne Archiv-Recht
+$isPublicMeta = ($rel === 'data/branding.json' || $rel === 'data/station.json');
+
+if ($enabled && !$siteAuthed) {
+    // Ohne Site-Token: Embed-Playback wenn Archiv/Live irgendwo freigegeben (CSP begrenzt framing)
+    $ok = false;
+    if ($isLive && websdr_embed_any_allows('live')) {
+        $ok = true;
+    } elseif ($isPublicMeta && (websdr_embed_any_allows('live') || websdr_embed_any_allows('archive'))) {
+        $ok = true;
+    } elseif ($isArchive && !$isPublicMeta && websdr_embed_any_allows('archive')) {
+        $ok = true;
+    }
+    if (!$ok) {
+        http_response_code(401);
+        header('Content-Type: application/json; charset=utf-8');
+        websdr_security_headers();
+        header('Access-Control-Allow-Origin: *');
+        echo json_encode(['ok' => false, 'error' => 'auth'], JSON_UNESCAPED_UNICODE);
+        exit;
+    }
+}
+
+// Download-Recht
+if ($wantDownload) {
+    $dlOk = false;
+    if ($siteAuthed) {
+        $dlOk = (bool)WEBSDR_SITE_DOWNLOAD_ENABLED;
+    } elseif ($isArchive) {
+        $eo = (string)($_GET['eo'] ?? '');
+        $dlOk = websdr_embed_parent_allows_download($eo);
+    }
+    if (!$dlOk) {
+        http_response_code(403);
+        header('Content-Type: application/json; charset=utf-8');
+        websdr_security_headers();
+        echo json_encode(['ok' => false, 'error' => 'download_denied'], JSON_UNESCAPED_UNICODE);
+        exit;
+    }
 }
 
 $base = realpath(__DIR__);
@@ -110,6 +148,12 @@ $length = $end - $start + 1;
 header('Accept-Ranges: bytes');
 header('Content-Type: ' . $mime);
 header('Content-Length: ' . $length);
+if ($wantDownload) {
+    $bn = basename($path);
+    header('Content-Disposition: attachment; filename="' . str_replace('"', '', $bn) . '"');
+} else {
+    header('Content-Disposition: inline');
+}
 websdr_security_headers();
 
 $fp = fopen($path, 'rb');

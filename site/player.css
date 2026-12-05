@@ -113,6 +113,9 @@ html.hide-site-head .site-head { display: none; }
 html.hide-site-footer .site-footer { display: none; }
 html.marks-disabled .marks-link,
 html.marks-disabled .btn-mark { display: none !important; }
+html.download-disabled .btn-dl { display: none !important; }
+html.embed-mode .marks-link,
+html.embed-mode .btn-mark { display: none !important; }
 html.transcripts-disabled .p-transcript { display: none !important; }
 html.search-disabled .search-link { display: none !important; }
 
@@ -936,6 +939,7 @@ html[data-theme="light"] body { color: var(--text); }
   border: 1px solid var(--line); border-radius: 8px; padding: .45rem .55rem .55rem;
   background: color-mix(in srgb, var(--help-bg) 80%, transparent);
 }
+.anal-panel[hidden] { display: none !important; }
 .anal-head {
   display: flex; flex-wrap: wrap; align-items: baseline; justify-content: flex-start;
   gap: .35rem .75rem; margin-bottom: .4rem;

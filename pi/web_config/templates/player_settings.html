@@ -105,6 +105,11 @@
       {{ _('storage.player_marks_enabled') }}
     </label>
     <label class="row-check">
+      <input type="checkbox" name="player_download_enabled" value="1" {% if player.download_enabled %}checked{% endif %}>
+      {{ _('storage.player_download_enabled') }}
+    </label>
+    <p class="muted">{{ _('storage.player_download_enabled_help') }}</p>
+    <label class="row-check">
       <input type="checkbox" name="player_show_transcripts" value="1" {% if player.show_transcripts %}checked{% endif %}>
       {{ _('storage.player_show_transcripts') }}
     </label>
@@ -302,10 +307,41 @@
       <input type="checkbox" name="player_colors_reset" value="1">
       {{ _('storage.player_colors_reset') }}
     </label>
-    <div>
-      <label for="player_embed_ancestors">{{ _('storage.player_embed_ancestors') }}</label>
-      <textarea id="player_embed_ancestors" name="player_embed_ancestors" rows="3" placeholder="*">{{ player.embed_ancestors if player.embed_ancestors != '*' else '' }}</textarea>
-      <p class="muted">{{ _('storage.player_embed_ancestors_help') }}</p>
+    <div class="embed-sites-block" id="embed-sites-block">
+      <h3 style="margin-top:1rem">{{ _('storage.player_embed_ancestors') }}</h3>
+      <p class="muted">{{ _('storage.player_embed_sites_help') }}</p>
+      <label class="row-check">
+        <input type="checkbox" name="player_embed_allow_all" id="player_embed_allow_all" value="1"
+               {% if player.embed_allow_all %}checked{% endif %}>
+        {{ _('storage.player_embed_allow_all') }}
+      </label>
+      <label class="row-check" id="embed-allow-all-dl-wrap" {% if not player.embed_allow_all %}hidden{% endif %}>
+        <input type="checkbox" name="player_embed_allow_all_download" value="1"
+               {% if player.embed_allow_all_download %}checked{% endif %}>
+        {{ _('storage.player_embed_allow_all_download') }}
+      </label>
+      <input type="hidden" name="player_embed_sites_json" id="player_embed_sites_json" value="">
+      <div id="embed-sites-list" {% if player.embed_allow_all %}hidden{% endif %}>
+        <div id="embed-sites-rows">
+        {% for s in player.embed_sites or [] %}
+        <div class="embed-site-row" data-origin="{{ s.origin }}" style="display:flex;flex-wrap:wrap;gap:.5rem;align-items:center;margin:.45rem 0;padding:.4rem .5rem;border:1px solid var(--line);border-radius:8px">
+          <code style="min-width:10rem">{{ s.origin }}</code>
+          <label class="row-check" style="margin:0"><input type="checkbox" class="es-archive" value="1" {% if s.archive %}checked{% endif %}> {{ _('storage.player_embed_site_archive') }}</label>
+          <label class="row-check" style="margin:0"><input type="checkbox" class="es-live" value="1" {% if s.live %}checked{% endif %}> {{ _('storage.player_embed_site_live') }}</label>
+          <label class="row-check" style="margin:0"><input type="checkbox" class="es-download" value="1" {% if s.download %}checked{% endif %}> {{ _('storage.player_embed_site_download') }}</label>
+          <button type="button" class="btn small danger embed-site-remove">{{ _('storage.player_embed_site_remove') }}</button>
+        </div>
+        {% endfor %}
+        </div>
+        <div style="display:flex;flex-wrap:wrap;gap:.4rem;margin-top:.5rem;align-items:end">
+          <div style="flex:1;min-width:12rem">
+            <label for="embed_site_add_url">{{ _('storage.player_embed_site_add') }}</label>
+            <input id="embed_site_add_url" type="url" placeholder="https://dk8.de" autocomplete="off">
+          </div>
+          <button type="button" class="btn secondary" id="embed-site-add-btn">{{ _('storage.player_embed_site_add_btn') }}</button>
+        </div>
+        <p class="muted">{{ _('storage.player_embed_site_add_help') }}</p>
+      </div>
     </div>
     <p class="muted">{{ _('storage.player_branding_ftp_help') }}</p>
     <div class="actions">
@@ -417,9 +453,100 @@
     }
   }
 
+  function normalizeOriginClient(raw) {
+    var s = String(raw || '').trim();
+    if (!s) return '';
+    if (!/^https?:\/\//i.test(s)) s = 'https://' + s;
+    try {
+      var u = new URL(s);
+      var host = (u.hostname || '').toLowerCase();
+      if (!host) return '';
+      var port = u.port ? (':' + u.port) : '';
+      return 'https://' + host + port;
+    } catch (_) {
+      return '';
+    }
+  }
+
+  function syncEmbedSitesJson() {
+    var hid = document.getElementById('player_embed_sites_json');
+    var rows = document.querySelectorAll('#embed-sites-rows .embed-site-row');
+    var sites = [];
+    rows.forEach(function (row) {
+      var origin = row.getAttribute('data-origin') || '';
+      if (!origin) return;
+      var archive = !!(row.querySelector('.es-archive') || {}).checked;
+      var live = !!(row.querySelector('.es-live') || {}).checked;
+      var download = archive && !!(row.querySelector('.es-download') || {}).checked;
+      sites.push({ origin: origin, archive: archive, live: live, download: download });
+    });
+    if (hid) hid.value = JSON.stringify(sites);
+  }
+
+  function bindEmbedSiteRow(row) {
+    var arch = row.querySelector('.es-archive');
+    var dl = row.querySelector('.es-download');
+    var syncDl = function () {
+      if (!dl || !arch) return;
+      dl.disabled = !arch.checked;
+      if (!arch.checked) dl.checked = false;
+    };
+    if (arch) arch.addEventListener('change', syncDl);
+    syncDl();
+    var rm = row.querySelector('.embed-site-remove');
+    if (rm) rm.addEventListener('click', function () { row.remove(); });
+  }
+
+  document.querySelectorAll('#embed-sites-rows .embed-site-row').forEach(bindEmbedSiteRow);
+
+  var allowAll = document.getElementById('player_embed_allow_all');
+  var listBox = document.getElementById('embed-sites-list');
+  var allowDlWrap = document.getElementById('embed-allow-all-dl-wrap');
+  function syncAllowAllUi() {
+    var on = !!(allowAll && allowAll.checked);
+    if (listBox) listBox.hidden = on;
+    if (allowDlWrap) allowDlWrap.hidden = !on;
+  }
+  if (allowAll) allowAll.addEventListener('change', syncAllowAllUi);
+  syncAllowAllUi();
+
+  var addBtn = document.getElementById('embed-site-add-btn');
+  if (addBtn) {
+    addBtn.addEventListener('click', function () {
+      var inp = document.getElementById('embed_site_add_url');
+      var origin = normalizeOriginClient(inp && inp.value);
+      if (!origin) return;
+      var box = document.getElementById('embed-sites-rows');
+      if (!box) return;
+      var exists = false;
+      box.querySelectorAll('.embed-site-row').forEach(function (r) {
+        if ((r.getAttribute('data-origin') || '') === origin) exists = true;
+      });
+      if (exists) { if (inp) inp.value = ''; return; }
+      var row = document.createElement('div');
+      row.className = 'embed-site-row';
+      row.setAttribute('data-origin', origin);
+      row.style.cssText = 'display:flex;flex-wrap:wrap;gap:.5rem;align-items:center;margin:.45rem 0;padding:.4rem .5rem;border:1px solid var(--line);border-radius:8px';
+      row.innerHTML = '<code style="min-width:10rem"></code>'
+        + '<label class="row-check" style="margin:0"><input type="checkbox" class="es-archive" value="1" checked> '
+        + t('storage.player_embed_site_archive') + '</label>'
+        + '<label class="row-check" style="margin:0"><input type="checkbox" class="es-live" value="1"> '
+        + t('storage.player_embed_site_live') + '</label>'
+        + '<label class="row-check" style="margin:0"><input type="checkbox" class="es-download" value="1"> '
+        + t('storage.player_embed_site_download') + '</label>'
+        + '<button type="button" class="btn small danger embed-site-remove">'
+        + t('storage.player_embed_site_remove') + '</button>';
+      row.querySelector('code').textContent = origin;
+      box.appendChild(row);
+      bindEmbedSiteRow(row);
+      if (inp) inp.value = '';
+    });
+  }
+
   document.querySelectorAll('form[data-ajax]').forEach(function (form) {
     form.addEventListener('submit', async function (ev) {
       ev.preventDefault();
+      syncEmbedSitesJson();
       const submitter = ev.submitter;
       const fd = new FormData(form);
       if (submitter && submitter.name) fd.set(submitter.name, submitter.value);

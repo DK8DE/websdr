@@ -140,13 +140,21 @@ def _upload_ftp_sidecar(
         return False
 
 
-def vad_sweep_once(cfg: dict, rec_root: Path, raw: dict | None = None) -> str:
+def vad_sweep_once(
+    cfg: dict,
+    rec_root: Path,
+    raw: dict | None = None,
+    *,
+    max_duration_s: float | None = None,
+) -> str:
     """
     Ein pending-Job nur mit schnellem VAD-Prefilter prüfen.
-    skip → skipped; speech → wieder pending; error → error.
+    skip → fertig leer; speech → pending+vad:ok; error → error.
     Rückgabe: skip|speech|error|empty
     """
-    stem = db.claim_next_transcript(for_vad_sweep=True)
+    stem = db.claim_next_transcript(
+        for_vad_sweep=True, max_duration_s=max_duration_s
+    )
     if not stem:
         return "empty"
     row = db.get_recording(stem)
@@ -175,17 +183,44 @@ def vad_sweep_once(cfg: dict, rec_root: Path, raw: dict | None = None) -> str:
             _refresh_index_and_deliver(d, stem, row, rec_root, raw)
             log.info("%s: VAD-Sweep Sidecar übernommen", stem)
             return "speech"
-    status, detail = vad_precheck_mp3(mp3, cfg)
+    log.info("%s: VAD-Sorter prüft …", stem)
+    status, detail = "error", "VAD abgebrochen"
+    try:
+        from transcripts import clear_transcript_progress, set_transcript_progress
+
+        try:
+            dur0 = float(row["duration_s"] or 0)
+        except Exception:
+            dur0 = 0.0
+        set_transcript_progress(
+            stem, 8, phase="silero", worker="vad", duration_s=dur0
+        )
+        status, detail = vad_precheck_mp3(mp3, cfg)
+    finally:
+        try:
+            from transcripts import clear_transcript_progress
+
+            clear_transcript_progress(stem)
+        except Exception:
+            pass
     if status == "skip":
-        db.mark_transcript_skipped(stem, detail)
-        log.info("%s: VAD-Sweep skip (%s)", stem, detail)
+        # Nicht dauerhaft „übersprungen“ – als fertig ohne Text, Queue bleibt leer
+        db.save_transcript_result(
+            stem,
+            text="",
+            segments=[],
+            lang=str(cfg.get("language") or "de"),
+            model=f"empty:{detail[:40]}",
+        )
+        log.info("%s: VAD-Sorter Müll/kein Sprache (%s)", stem, detail)
         return "skip"
     if status == "error":
         # Datei fehlt o.ä. – nicht ewig blockieren
         db.mark_transcript_error(stem, f"VAD: {detail}")
-        log.warning("%s: VAD-Sweep %s", stem, detail)
+        log.warning("%s: VAD-Sorter %s", stem, detail)
         return "error"
     db.release_transcript_vad_ok(stem)
+    log.info("%s: VAD-Sorter → Whisper (%s)", stem, detail)
     return "speech"
 
 
@@ -265,17 +300,45 @@ def process_stem(stem: str, cfg: dict, rec_root: Path, raw: dict | None = None) 
         dur_s = 0.0
     job_cfg = dict(cfg)
     job_cfg["_duration_s"] = dur_s
-    ok, text, segs, err_or_model = transcribe_mp3(mp3, job_cfg)
+    job_cfg["_progress_stem"] = stem
+    try:
+        from transcripts import clear_transcript_progress, set_transcript_progress
+
+        set_transcript_progress(
+            stem, 0, phase="start", worker="whisper", duration_s=dur_s
+        )
+        ok, text, segs, err_or_model = transcribe_mp3(mp3, job_cfg)
+    finally:
+        try:
+            from transcripts import clear_transcript_progress
+
+            clear_transcript_progress(stem)
+        except Exception:  # noqa: BLE001
+            pass
     info = str(err_or_model or "")
     if info.startswith("SKIP:"):
         reason = info[5:].strip() or "kein Sprache"
-        db.mark_transcript_skipped(stem, reason)
-        log.info("%s: übersprungen (%s)", stem, reason)
+        db.save_transcript_result(
+            stem,
+            text="",
+            segments=[],
+            lang=str(cfg.get("language") or "de"),
+            model=f"empty:{reason[:40]}",
+        )
+        write_sidecar(
+            out_sidecar,
+            stem=stem,
+            text="",
+            segments=[],
+            lang=str(cfg.get("language") or "de"),
+            model=f"empty:{reason[:40]}",
+        )
+        log.info("%s: fertig leer (%s)", stem, reason)
         return True
     if not ok:
         if info.startswith("Timeout"):
             st = db.mark_transcript_timeout(stem)
-            log.warning("%s: Timeout → %s", stem, st)
+            log.warning("%s: Timeout → %s (Retry bis 3×)", stem, st)
         else:
             db.mark_transcript_error(stem, err_or_model)
             log.warning("%s: %s", stem, err_or_model)
@@ -677,7 +740,7 @@ def main() -> int:
         and bool(vd_cfg.get("enabled", True))
         and bool(vd_cfg.get("sorter", True))
     )
-    sorter_max_dur = float(vd_cfg.get("sorter_max_duration_s") or 120)
+    sorter_max_dur = float(vd_cfg.get("sorter_max_duration_s") or 90)
     log.info(
         "parallele Jobs Basis=%d Max=%d dynamic=%s sorter=%s (whisper -t 1 je Job)",
         base_workers,
@@ -699,10 +762,10 @@ def main() -> int:
     stall_limit_s = 1200.0
 
     def _sorter_loop() -> None:
-        """4. Kern: kurze ungeprüfte Clips parallel aussortieren (Whisper-VAD-Skip)."""
+        """4. Kern: kurze Clips schnell per Silero/Gate aussortieren (kein full Whisper)."""
         nonlocal last_progress
         log.info(
-            "VAD-Sorter aktiv (≤%.0fs, parallel zu max %d Whisper)",
+            "VAD-Sorter aktiv (≤%.0fs, parallel zu max %d Whisper, nur Prefilter)",
             sorter_max_dur,
             max_workers,
         )
@@ -714,24 +777,18 @@ def main() -> int:
                     sorter_busy.clear()
                     sorter_stop.wait(3.0)
                     continue
-                stem = db.claim_next_transcript(
-                    for_vad_sweep=True, max_duration_s=sorter_max_dur
-                )
-                if not stem:
-                    sorter_busy.clear()
-                    sorter_stop.wait(idle_sleep)
-                    continue
                 sorter_busy.set()
-                log.info("VAD-Sorter claim %s (≤%.0fs)", stem, sorter_max_dur)
                 try:
-                    process_stem(stem, job_cfg, rec_root, raw)
+                    st = vad_sweep_once(
+                        job_cfg, rec_root, raw, max_duration_s=sorter_max_dur
+                    )
+                    if st == "empty":
+                        sorter_busy.clear()
+                        sorter_stop.wait(idle_sleep)
+                        continue
                     last_progress = time.time()
                 except Exception as exc:  # noqa: BLE001
-                    log.exception("VAD-Sorter %s: %s", stem, exc)
-                    try:
-                        db.mark_transcript_error(stem, str(exc)[:400])
-                    except Exception:
-                        pass
+                    log.exception("VAD-Sorter: %s", exc)
             except Exception as exc:  # noqa: BLE001
                 log.warning("VAD-Sorter Loop: %s", exc)
                 sorter_stop.wait(2.0)
@@ -825,12 +882,12 @@ def main() -> int:
                 now = time.time()
                 if now - last_stale_check > 60:
                     last_stale_check = now
-                    # Muss über Whisper-Timeout liegen, sonst Abbruch mitten im Job
-                    n_old = db.reset_stale_running_transcripts(max_age_s=2000)
+                    # Muss über Whisper-Timeout liegen (bis 60 Min), sonst Abbruch mitten im Job
+                    n_old = db.reset_stale_running_transcripts(max_age_s=3900)
                     if n_old:
                         log.warning("stale running → pending: %d", n_old)
-                    # Über Timeout (≤30 Min) → hart beenden
-                    _kill_orphan_whispers(min_age_s=1900)
+                    # Über Max-Timeout → hart beenden
+                    _kill_orphan_whispers(min_age_s=3700)
                     _cleanup_tmp()
 
                 counts = db.transcript_counts()
@@ -871,11 +928,12 @@ def main() -> int:
                 if args.once:
                     target = 1
                 if target != active_target or (now - last_slot_log) > 120:
-                    why = (
-                        "Aufnahme/Squelch"
-                        if busy
-                        else ("Warteschlange" if target > base_workers else "Basis")
-                    )
+                    if busy and target > base_workers:
+                        why = "Aufnahme/Squelch + Load ok"
+                    elif busy:
+                        why = "Aufnahme/Squelch"
+                    else:
+                        why = "Warteschlange" if target > base_workers else "Basis"
                     log.info(
                         "Slots Ziel=%d+sorter=%s (inflight=%d pending≈%d dynamic=%s %s)",
                         target,

@@ -134,6 +134,8 @@ html.embed-mode.bg-transparent .live-panel {
 }
 .live-anal-host { margin: 0 .15rem .15rem; }
 .live-anal-host[hidden] { display: none !important; }
+/* Im iframe: Analyse braucht Platz – Parent wächst über websdr-embed-height */
+html.embed-mode .live-anal-host:not([hidden]) { min-height: 12rem; }
 @media (max-width: 640px) {
   .live-head { align-items: flex-start; }
   .live-master {

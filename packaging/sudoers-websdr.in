@@ -65,7 +65,9 @@ Cmnd_Alias WEBSDR_MOUNT = \
 Cmnd_Alias WEBSDR_USB = \
   /sbin/mkfs.exfat, /usr/sbin/mkfs.exfat, \
   /sbin/blkid, /usr/sbin/blkid, /usr/bin/blkid, \
-  /bin/bash /home/__WEBSDR_USER__/websdr/bin/usb_fstab.sh *
+  /bin/bash /home/__WEBSDR_USER__/websdr/bin/usb_fstab.sh *, \
+  /bin/bash /home/__WEBSDR_USER__/websdr/bin/storage_ram_swap.sh *, \
+  /bin/bash /home/__WEBSDR_USER__/aufzeichnen/bin/storage_ram_swap.sh *
 
 Cmnd_Alias WEBSDR_NM = \
   /usr/bin/nmcli connection add *, \

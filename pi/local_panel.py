@@ -480,10 +480,16 @@ def main() -> int:
 
     try:
         while not panel._stop.is_set():
-            # Touchdisplay-Thread tot trotz enabled → hart neu
+            # Touchdisplay-Thread tot / SPI-Hang → Watchdog nicht mehr pingen → systemd restart
             disp = panel.display
             if disp is not None:
                 thr = getattr(disp, "_thread", None)
+                alive = thr is None or thr.is_alive()
+                healthy = True
+                try:
+                    healthy = bool(disp.healthy(max_blit_idle_s=max(25.0, wd_every * 2.5)))
+                except Exception:
+                    healthy = disp.ok and alive
                 if disp.ok and thr is not None and not thr.is_alive():
                     log.error("Touchdisplay-Thread gestorben – Neustart")
                     try:
@@ -494,7 +500,25 @@ def main() -> int:
                         pass
                     exit_code = 1
                     break
-            sd_watchdog()
+                if disp.ok and not healthy:
+                    log.error(
+                        "Touchdisplay hängt (kein SPI/Blit-Fortschritt) – Neustart"
+                    )
+                    try:
+                        from notify_telegram import alert_restart
+
+                        alert_restart(
+                            "display",
+                            "Touchdisplay SPI/Render ohne Fortschritt – Neustart.",
+                        )
+                    except Exception:
+                        pass
+                    exit_code = 1
+                    break
+                if healthy:
+                    sd_watchdog()
+            else:
+                sd_watchdog()
             time.sleep(wd_every)
     finally:
         sd_stopping()

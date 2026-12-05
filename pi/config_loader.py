@@ -240,7 +240,7 @@ class AppConfig:
 
     @property
     def recordings_dir(self) -> Path:
-        return expand_path(self.paths.get("recordings", "~/websdr/recordings"))
+        return expand_path(self.paths.get("recordings", "/mnt/websdr-ram"))
 
     def center_freq_for(self, rx: dict, channels: Optional[list[RelayChannel]] = None) -> float:
         mode = str(rx.get("center_freq_mode", "auto")).lower()

@@ -12,17 +12,17 @@ from typing import Any, Optional
 from runtime_home import HOME
 
 EMBED_NAME_RE = re.compile(r"^[A-Z0-9][A-Z0-9_-]*\.html$")
-ASSET_V = "66"
-ANAL_JS_V = "6"
+ASSET_V = "68"
+ANAL_JS_V = "7"
 LIVE_EMBED_NAME = "live.html"
 LIVE_ASSET = {
-    "player_css": "65",
-    "live_css": "29",
-    "player_js": "61",
+    "player_css": "68",
+    "live_css": "30",
+    "player_js": "64",
     "spectrum_js": "20",
-    "live_js": "62",
+    "live_js": "64",
     "anal_js": ANAL_JS_V,
-    "embed_resize": "4",
+    "embed_resize": "5",
 }
 
 LIVE_EMBED_HTML = """\
@@ -38,10 +38,10 @@ LIVE_EMBED_HTML = """\
 <link rel="stylesheet" href="theme-colors.css?v=1">
 <link rel="stylesheet" href="live.css?v={live_css}">
 <script>window.WEBSDR_LIVE_EMBED=true;</script>
-<script src="consent.js?v=1"></script>
+<script src="consent.js?v=2"></script>
 <script src="lang.js?v=3"></script>
 <script src="theme.js?v=4"></script>
-<script src="branding.js?v=5"></script>
+<script src="branding.js?v=8"></script>
 </head>
 <body>
 <section id="live-panel" class="live-panel" hidden></section>
@@ -66,10 +66,10 @@ EMBED_HTML = """\
 <link rel="stylesheet" href="player.css?v={v}">
 <link rel="stylesheet" href="theme-colors.css?v={v}">
 <script>window.WEBSDR_RELAY={relay_js};</script>
-<script src="consent.js?v=1"></script>
+<script src="consent.js?v=2"></script>
 <script src="lang.js?v=3"></script>
 <script src="theme.js?v=4"></script>
-<script src="branding.js?v=5"></script>
+<script src="branding.js?v=8"></script>
 </head>
 <body>
 <main id="players"><p class="loading" data-i18n="player.loading">Lade Relais …</p></main>
@@ -123,10 +123,6 @@ EMBED_HTML = """\
             <svg viewBox="0 0 24 24"><path d="M11 3h2v10l3.5-3.5 1.4 1.4L12 16.8l-5.9-5.9 1.4-1.4L11 13zM5 19h14v2H5z"/></svg>
             <span data-i18n="common.download">Download</span>
           </button>
-          <button type="button" class="btn btn-mark" data-i18n-title="player.mark_title" title="Aufnahme markieren" aria-pressed="false">
-            <svg viewBox="0 0 24 24"><path d="M6 3h12a1 1 0 0 1 1 1v17l-7-4-7 4V4a1 1 0 0 1 1-1z"/></svg>
-            <span class="mark-label" data-i18n="player.mark">Markieren</span>
-          </button>
           <button type="button" class="btn btn-anal" data-i18n-title="anal.toggle" data-i18n-aria="anal.toggle" title="Audioanalyse" aria-label="Audioanalyse" aria-pressed="false">
             <svg viewBox="0 0 24 24"><path d="M3 3h2v18H3zM8 10h2v11H8zM13 6h2v15h-2zM18 13h2v8h-2z"/></svg>
           </button>
@@ -147,7 +143,6 @@ EMBED_HTML = """\
   </section>
 </template>
 
-<script src="marks-store.js?v=2"></script>
 <script src="audio-analyzer.js?v={anal_js}"></script>
 <script src="player.js?v={v}"></script>
 <script src="embed-resize.js?v=1"></script>

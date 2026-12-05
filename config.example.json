@@ -29,7 +29,7 @@
   },
 
   "paths": {
-    "recordings": "~/websdr/recordings",
+    "recordings": "/mnt/websdr-ram",
     "logs": "~/websdr/logs",
     "index": "~/websdr/index"
   },
@@ -112,7 +112,7 @@
       "min_speech_ms": 250,
       "sweep_batch": 20,
       "sorter": true,
-      "sorter_max_duration_s": 300,
+      "sorter_max_duration_s": 90,
       "model_path": "~/websdr/models/ggml-silero-v6.2.0.bin"
     },
     "backfill": {
@@ -136,6 +136,10 @@
     "access_password_hash": "",
     "live_av_delay_s": 4,
     "marks_enabled": true,
+    "download_enabled": true,
+    "embed_allow_all": true,
+    "embed_allow_all_download": true,
+    "embed_sites": [],
     "show_transcripts": true
   },
 
@@ -214,7 +218,8 @@
       "fill": true,
       "temp": true,
       "audio": true,
-      "backup": true
+      "backup": true,
+      "fan": false
     },
     "delay_min": 3,
     "reminder_h": 6,
@@ -223,7 +228,9 @@
     "pending_min": 20,
     "archive_warn_pct": 90,
     "archive_error_pct": 98,
-    "daily_hour": 0
+    "daily_hour": 0,
+    "fan_min_rpm": 200,
+    "fan_expect_temp_c": 55
   },
 
   "relays": []

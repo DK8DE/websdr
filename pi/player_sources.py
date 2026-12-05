@@ -63,6 +63,7 @@ DEFAULT_PLAYER: dict[str, Any] = {
     "hide_header": False,
     "hide_footer": False,
     "marks_enabled": True,
+    "download_enabled": True,
     "show_transcripts": True,
     "calendar_open": False,
     "start_zoom_min": 60,
@@ -70,6 +71,9 @@ DEFAULT_PLAYER: dict[str, Any] = {
     "publish_site": True,
     "publish_embeds": True,
     "embed_ancestors": "*",
+    "embed_allow_all": True,
+    "embed_allow_all_download": True,
+    "embed_sites": [],
     "bg_transparent": False,
     "colors": {"dark": {}, "light": {}},
     "logo_v": 0,
@@ -99,8 +103,11 @@ DAY_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 def get_player_cfg(raw: dict[str, Any]) -> dict[str, Any]:
     from player_branding import (
         default_copyright,
+        embed_ancestors_from_sites,
+        migrate_ancestors_to_embed_sites,
         normalize_ancestors,
         normalize_colors,
+        normalize_embed_sites,
         normalize_theme,
         normalize_zoom_min,
     )
@@ -123,9 +130,11 @@ def get_player_cfg(raw: dict[str, Any]) -> dict[str, Any]:
     out["copyright"] = (copyright_ or default_copyright(raw))[:120]
     out["hide_header"] = bool(src.get("hide_header"))
     out["hide_footer"] = bool(src.get("hide_footer"))
-    # marks_enabled / show_transcripts: fehlendes Key = an; explizit False respektieren
+    # marks_enabled / show_transcripts / download: fehlendes Key = an; explizit False respektieren
     if "marks_enabled" in src:
         out["marks_enabled"] = bool(src["marks_enabled"])
+    if "download_enabled" in src:
+        out["download_enabled"] = bool(src["download_enabled"])
     if "show_transcripts" in src:
         out["show_transcripts"] = bool(src["show_transcripts"])
     out["calendar_open"] = bool(src.get("calendar_open"))
@@ -135,7 +144,24 @@ def get_player_cfg(raw: dict[str, Any]) -> dict[str, Any]:
         out["publish_site"] = bool(src["publish_site"])
     if "publish_embeds" in src:
         out["publish_embeds"] = bool(src["publish_embeds"])
-    out["embed_ancestors"] = normalize_ancestors(src.get("embed_ancestors", out["embed_ancestors"]))
+    # Embed-Domains: neu embed_sites; Migration aus embed_ancestors
+    if "embed_allow_all" in src:
+        out["embed_allow_all"] = bool(src["embed_allow_all"])
+    elif "embed_ancestors" in src:
+        anc0 = normalize_ancestors(src.get("embed_ancestors"))
+        out["embed_allow_all"] = anc0 == "*"
+    if "embed_allow_all_download" in src:
+        out["embed_allow_all_download"] = bool(src["embed_allow_all_download"])
+    if "embed_sites" in src:
+        out["embed_sites"] = normalize_embed_sites(src.get("embed_sites"))
+    elif "embed_ancestors" in src and not out["embed_allow_all"]:
+        out["embed_sites"] = migrate_ancestors_to_embed_sites(src.get("embed_ancestors"))
+    else:
+        out["embed_sites"] = normalize_embed_sites(src.get("embed_sites") or [])
+    out["embed_ancestors"] = embed_ancestors_from_sites(
+        allow_all=bool(out["embed_allow_all"]),
+        sites=list(out["embed_sites"] or []),
+    )
     out["bg_transparent"] = bool(src.get("bg_transparent"))
     out["colors"] = normalize_colors(src.get("colors"))
     try:

@@ -61,7 +61,7 @@ class SquelchStatus:
     open: bool
     hang_remaining_s: float = 0.0
     idle_level: float = 0.0
-    # True nur solange Nutzträger da ist (ohne Hang/Tail) – für Live-Mithören
+    # True nur bei Nutzträger; Hang/Tail: open=True, carrier=False (kein Audio)
     carrier: bool = False
 
 
@@ -217,13 +217,11 @@ class AudioSquelch:
             active = level > open_thr
             inactive = level < close_thr
             instant_active = instant > open_thr
-            instant_inactive = instant < close_thr
         else:
             # NFM/WFM: Quieting = leise → auf; Idle-Rauschen = laut → zu
             active = level < open_thr
             inactive = level > close_thr
             instant_active = instant < open_thr
-            instant_inactive = instant > close_thr
 
         if self.state == SquelchState.CLOSED:
             # Idle nachführen
@@ -247,9 +245,10 @@ class AudioSquelch:
                 self._open_pending_s = 0.0
         else:
             self._open_for += duration
-            if active and not instant_inactive:
+            # Hang nur über EMA: Instant-Spikes bei schwachem Signal nicht den Hang fressen
+            if active:
                 self._hang_left = self.config.hang_s + self.config.tail_s
-            elif inactive or instant_inactive:
+            elif inactive:
                 if self._open_for >= self.config.min_open_s:
                     self._hang_left -= duration
                     if self._hang_left <= 0:
@@ -258,6 +257,7 @@ class AudioSquelch:
                         self._open_pending_s = 0.0
                         event = "close"
             else:
+                # Hysterese-Zone zwischen open/close: langsam abzählen
                 if self._open_for >= self.config.min_open_s:
                     self._hang_left -= duration * 0.5
                     if self._hang_left <= 0:
@@ -267,9 +267,10 @@ class AudioSquelch:
                         event = "close"
 
         opened = self.state == SquelchState.OPEN
-        # Aufnahme nur bei klarem Nutzsignal; Hang/Tail hält open, aber carrier fällt sofort
-        pass_audio = opened and active and instant_active
-        gated = audio if pass_audio else audio[:0]
+        # carrier = klares Nutzsignal. Hang/Tail hält st.open (Datei bleibt offen,
+        # QSO kann weitergehen), gated liefert dort aber kein Idle-Rauschen.
+        carrier = bool(opened and active and instant_active)
+        gated = audio if carrier else audio[:0]
         status = SquelchStatus(
             state=self.state,
             level=level,
@@ -277,6 +278,6 @@ class AudioSquelch:
             open=opened,
             hang_remaining_s=max(0.0, self._hang_left),
             idle_level=self.idle_level,
-            carrier=bool(pass_audio),
+            carrier=carrier,
         )
         return gated, status, event

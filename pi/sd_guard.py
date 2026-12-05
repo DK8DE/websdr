@@ -32,6 +32,13 @@ DEFAULTS = {
     "resume_gb": 3.0,
     "check_interval_s": 30.0,
 }
+# 1G-tmpfs (/mnt/websdr-ram): absolute GB-Defaults würden dauerhaft stoppen
+RAMDISK_DEFAULTS = {
+    "warn_gb": 0.25,
+    "stop_gb": 0.10,
+    "resume_gb": 0.35,
+    "check_interval_s": 15.0,
+}
 
 
 @dataclass
@@ -78,6 +85,52 @@ def free_space_gb(path: Path) -> tuple[float, float]:
     path.mkdir(parents=True, exist_ok=True)
     u = shutil.disk_usage(str(path))
     return u.free / (1024**3), u.total / (1024**3)
+
+
+def _is_tmpfs(path: Path) -> bool:
+    """True wenn path auf tmpfs/ramfs liegt (Ramdisk-Aufnahmen)."""
+    try:
+        target = Path(path).resolve()
+    except OSError:
+        target = Path(path)
+    best = ""
+    fstype = ""
+    try:
+        for line in Path("/proc/mounts").read_text(encoding="utf-8", errors="replace").splitlines():
+            parts = line.split()
+            if len(parts) < 3:
+                continue
+            mnt, fs = parts[1], parts[2]
+            # Escape-Sequenzen in Mountpunkten (\040 → space)
+            mnt_plain = mnt.replace("\\040", " ").replace("\\011", "\t")
+            if str(target) == mnt_plain or str(target).startswith(mnt_plain.rstrip("/") + "/"):
+                if len(mnt_plain) >= len(best):
+                    best = mnt_plain
+                    fstype = fs
+    except OSError:
+        return False
+    return fstype in ("tmpfs", "ramfs")
+
+
+def thresholds_for_path(path: Path, cfg: dict[str, float]) -> dict[str, float]:
+    """Bei tmpfs kleinere Schwellen, außer Config weicht von SD-Defaults ab."""
+    out = dict(cfg)
+    if not _is_tmpfs(path):
+        return out
+    # Nutzer hat eigene Werte gesetzt → belassen
+    customized = any(
+        abs(float(out.get(k, DEFAULTS[k])) - float(DEFAULTS[k])) > 1e-6
+        for k in ("warn_gb", "stop_gb", "resume_gb")
+    )
+    if customized:
+        return out
+    for k, v in RAMDISK_DEFAULTS.items():
+        out[k] = v
+    if out["resume_gb"] < out["stop_gb"]:
+        out["resume_gb"] = out["stop_gb"]
+    if out["warn_gb"] < out["stop_gb"]:
+        out["warn_gb"] = out["stop_gb"]
+    return out
 
 
 def evaluate(
@@ -168,16 +221,17 @@ class SdGuard:
 
     def check(self, force: bool = False) -> SdGuardStatus:
         with self._lock:
+            cfg = thresholds_for_path(self.recordings_dir, self.cfg)
             now = time.time()
-            if not force and (now - self._last_check) < self.cfg["check_interval_s"]:
+            if not force and (now - self._last_check) < cfg["check_interval_s"]:
                 return self._status
             free, total = free_space_gb(self.recordings_dir)
-            st = evaluate(free, self.cfg, was_stopped=self._stopped)
+            st = evaluate(free, cfg, was_stopped=self._stopped)
             st.total_gb = round(total, 3)
             # Hysterese-Flag pflegen
             if st.state == "storage_stop":
                 self._stopped = True
-            elif st.recording_allowed and free >= self.cfg["resume_gb"]:
+            elif st.recording_allowed and free >= cfg["resume_gb"]:
                 self._stopped = False
             self._status = st
             self._last_check = now

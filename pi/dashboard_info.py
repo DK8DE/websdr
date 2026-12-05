@@ -21,7 +21,15 @@ from typing import Any, Optional
 
 from config_bundle import SOFTWARE_VERSION
 from player_sources import get_player_cfg
-from sd_guard import evaluate, free_space_gb, get_sd_guard_cfg, read_status as read_sd_status
+from runtime_home import HOME
+from sd_guard import (
+    evaluate,
+    free_space_gb,
+    get_sd_guard_cfg,
+    read_status as read_sd_status,
+    thresholds_for_path,
+    _is_tmpfs,
+)
 from services_ctl import all_statuses, restart_needed
 from storage_fs import is_mount_usable, target_root
 from storage_targets import (
@@ -32,7 +40,6 @@ from storage_targets import (
 from storage_usb import status_for_config
 from ttl_cache import TtlCache, ttl_cache
 
-from runtime_home import HOME  # noqa: E402
 STEM_DAY_RE = re.compile(r"_(\d{8})T")
 # Dateiname …_YYYYMMDDTHHMMSSZ.mp3 → neueste Aufnahme ohne st_mtime
 STEM_TS_RE = re.compile(r"_(\d{8}T\d{6})Z?")
@@ -140,8 +147,27 @@ def system_info() -> dict[str, Any]:
             return f"{h}h {m}min"
         return f"{m} min"
 
+    fan_present = False
+    fan_rpm: Optional[int] = None
+    fan_label = ""
+    try:
+        from fan_sensor import read_fan
+
+        fan = read_fan()
+        fan_present = bool(fan.get("present"))
+        try:
+            fan_rpm = int(fan["rpm"]) if fan.get("rpm") is not None else None
+        except (TypeError, ValueError):
+            fan_rpm = None
+        fan_label = str(fan.get("label") or "")
+    except Exception:
+        pass
+
     out: dict[str, Any] = {
         "temp_c": temp_c,
+        "fan_present": fan_present,
+        "fan_rpm": fan_rpm,
+        "fan_label": fan_label,
         "load": [load1, load5, load15],
         "load_pct": [_load_pct(load1), _load_pct(load5), _load_pct(load15)],
         "cpu_count": cpu_count,
@@ -278,12 +304,48 @@ def storage_snapshot(cfg) -> dict[str, Any]:
 
 def _storage_snapshot(cfg) -> dict[str, Any]:
     storage = get_storage(cfg.raw)
-    free_gb, total_gb = free_space_gb(
-        cfg.recordings_dir if cfg.recordings_dir.exists() else Path.home()
-    )
-    sd_cfg = get_sd_guard_cfg(cfg.raw)
+    # System-SD: Home/App-Verzeichnis (nicht die Ramdisk-Aufnahmen)
+    sd_path = Path(HOME) if Path(HOME).exists() else Path.home()
+    try:
+        sd_free, sd_total = free_space_gb(sd_path)
+    except OSError:
+        sd_free, sd_total = free_space_gb(Path.home())
+
+    rec_dir = cfg.recordings_dir if cfg.recordings_dir.exists() else sd_path
+    ram_present = _is_tmpfs(rec_dir)
+    base_cfg = get_sd_guard_cfg(cfg.raw)
     live = read_sd_status() or {}
-    sd_eval = evaluate(free_gb, sd_cfg, was_stopped=live.get("state") == "storage_stop")
+    was_stopped = live.get("state") == "storage_stop"
+
+    # Aufnahme-Wache: Ramdisk oder (Legacy) SD-Recordings-Pfad
+    guard_path = rec_dir
+    guard_free, guard_total = free_space_gb(guard_path)
+    guard_cfg = thresholds_for_path(guard_path, base_cfg)
+    guard_eval = evaluate(guard_free, guard_cfg, was_stopped=was_stopped)
+
+    # SD-Füllstand-Alarm (Telegram disk): echte SD mit SD-Schwellen
+    sd_eval = evaluate(sd_free, base_cfg, was_stopped=False)
+
+    ram_block: dict[str, Any] = {
+        "present": bool(ram_present),
+        "path": str(rec_dir) if ram_present else "",
+        "free_gb": None,
+        "total_gb": None,
+        "state": "normal",
+        "message": "",
+        "warn_gb": guard_cfg["warn_gb"],
+        "stop_gb": guard_cfg["stop_gb"],
+        "resume_gb": guard_cfg["resume_gb"],
+    }
+    if ram_present:
+        ram_block.update(
+            {
+                "free_gb": round(guard_free, 2),
+                "total_gb": round(guard_total, 2),
+                "state": guard_eval.state,
+                "message": guard_eval.message,
+            }
+        )
 
     usb_cfg = storage.get("usb") or {}
     usb_st = status_for_config(usb_cfg, include_disks=False)
@@ -315,16 +377,32 @@ def _storage_snapshot(cfg) -> dict[str, Any]:
             except OSError as exc:
                 nas_msg = f"Belegung nicht lesbar: {exc}"
 
+    # sd.state: bei Ramdisk die SD-Belegung (disk-Notify); Aufnahme-Stopp liegt unter ram.*
+    # Ohne Ramdisk bleibt die Wache auf sd (Legacy).
+    if ram_present:
+        sd_state, sd_msg = sd_eval.state, sd_eval.message
+        sd_warn, sd_stop, sd_resume = (
+            float(base_cfg["warn_gb"]),
+            float(base_cfg["stop_gb"]),
+            float(base_cfg["resume_gb"]),
+        )
+    else:
+        sd_state, sd_msg = guard_eval.state, guard_eval.message
+        sd_warn = float(guard_cfg["warn_gb"])
+        sd_stop = float(guard_cfg["stop_gb"])
+        sd_resume = float(guard_cfg["resume_gb"])
+
     return {
         "sd": {
-            "free_gb": round(free_gb, 1),
-            "total_gb": round(total_gb, 1),
-            "state": sd_eval.state,
-            "message": sd_eval.message,
-            "warn_gb": sd_cfg["warn_gb"],
-            "stop_gb": sd_cfg["stop_gb"],
-            "resume_gb": sd_cfg["resume_gb"],
+            "free_gb": round(sd_free, 1),
+            "total_gb": round(sd_total, 1),
+            "state": sd_state,
+            "message": sd_msg,
+            "warn_gb": sd_warn,
+            "stop_gb": sd_stop,
+            "resume_gb": sd_resume,
         },
+        "ram": ram_block,
         "usb": {
             "enabled": bool(usb_cfg.get("enabled")),
             "usable": bool(usb_st.get("mounted")),
@@ -771,6 +849,101 @@ def recording_stats(cfg, *, heavy: bool) -> dict[str, Any]:
     )
 
 
+def _fmt_duration_s(seconds: float) -> str:
+    try:
+        s = max(0, int(round(float(seconds or 0))))
+    except (TypeError, ValueError):
+        s = 0
+    m, sec = divmod(s, 60)
+    if m >= 60:
+        h, m = divmod(m, 60)
+        return f"{h}:{m:02d}:{sec:02d}"
+    return f"{m}:{sec:02d}"
+
+
+def _fmt_local_when(start_utc: str = "", stem: str = "") -> str:
+    """Aufnahmezeit lokal: TT.MM.JJJJ HH:MM:SS."""
+    local_tz = datetime.now().astimezone().tzinfo or timezone.utc
+    dt: Optional[datetime] = None
+    raw = (start_utc or "").strip()
+    if raw:
+        try:
+            dt = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+        except ValueError:
+            try:
+                dt = datetime.strptime(raw[:19], "%Y-%m-%dT%H:%M:%S").replace(tzinfo=timezone.utc)
+            except ValueError:
+                dt = None
+    if dt is None and stem:
+        iso = _ts_from_stem(stem)
+        if iso:
+            try:
+                dt = datetime.fromisoformat(iso.replace("Z", "+00:00"))
+            except ValueError:
+                dt = None
+    if dt is None:
+        return "—"
+    return dt.astimezone(local_tz).strftime("%d.%m.%Y %H:%M:%S")
+
+
+def _transcript_job_row(
+    stem: str,
+    rec: Any,
+    *,
+    pct: Optional[int] = None,
+    updated_utc: str = "",
+    status: str = "",
+    error: str = "",
+    worker: str = "",
+    phase: str = "",
+    pending_state: str = "",
+) -> dict[str, Any]:
+    relay = ""
+    relay_name = ""
+    day = ""
+    start_utc = ""
+    dur = 0.0
+    if rec is not None:
+        try:
+            relay = str(rec["relay"] or "")
+            relay_name = str(rec["relay_name"] or "") or relay
+            day = str(rec["day"] or "")
+            start_utc = str(rec["start_utc"] or "")
+            dur = float(rec["duration_s"] or 0)
+        except Exception:
+            pass
+    from urllib.parse import quote
+
+    when = _fmt_local_when(start_utc, stem)
+    worker_s = str(worker or "").strip().lower()
+    phase_s = str(phase or "").strip().lower()
+    if worker_s not in ("vad", "whisper"):
+        if phase_s in ("vad", "vad-sorter", "silero", "gate"):
+            worker_s = "vad"
+        elif phase_s or worker_s:
+            worker_s = "whisper"
+        else:
+            worker_s = ""
+    return {
+        "stem": stem,
+        "relay": relay,
+        "relay_name": relay_name or relay or "—",
+        "day": day,
+        "start_utc": start_utc,
+        "when": when,
+        "duration_s": dur,
+        "duration": _fmt_duration_s(dur),
+        "pct": pct,
+        "updated_utc": updated_utc or "",
+        "status": status or "",
+        "error": (error or "")[:200],
+        "worker": worker_s,
+        "phase": str(phase or "")[:24],
+        "pending_state": str(pending_state or "")[:24],
+        "play_url": f"/api/transcript/audio/{quote(stem, safe='')}" if stem else "",
+    }
+
+
 def transcript_status(cfg) -> dict[str, Any]:
     """Warteschlange / Fortschritt der lokalen Transkripte fürs Dashboard."""
     from transcripts import transcript_cfg
@@ -793,6 +966,9 @@ def transcript_status(cfg) -> dict[str, Any]:
         },
         "running_stem": "",
         "running_stems": [],
+        "running_jobs": [],
+        "pending_jobs": [],
+        "error_jobs": [],
         "last_stem": "",
         "last_status": "",
         "last_text": "",
@@ -847,23 +1023,120 @@ def transcript_status(cfg) -> dict[str, Any]:
         out["slots_target"] = max(1, min(4, int(target)))
         out["sorter"] = bool(sorter)
         out["rx_busy"] = bool(busy)
-        row = db.get_conn().execute(
-            "SELECT stem, status, text, error, updated_utc FROM transcripts "
-            "ORDER BY updated_utc DESC LIMIT 1"
-        ).fetchone()
-        if row:
-            out["last_stem"] = str(row["stem"] or "")
-            out["last_status"] = str(row["status"] or "")
-            out["last_text"] = str(row["text"] or "")[:120]
-            out["last_error"] = str(row["error"] or "")[:160]
-            out["last_updated"] = str(row["updated_utc"] or "")
+        from transcripts import get_transcript_progress
+
         runs = db.get_conn().execute(
-            "SELECT stem FROM transcripts WHERE status='running' "
-            "ORDER BY updated_utc DESC LIMIT 8"
+            "SELECT stem, updated_utc FROM transcripts WHERE status='running' "
+            "ORDER BY updated_utc ASC LIMIT 8"
         ).fetchall()
-        stems = [str(r["stem"] or "") for r in runs if r["stem"]]
-        out["running_stems"] = stems
-        out["running_stem"] = " · ".join(stems)
+        jobs: list[dict[str, Any]] = []
+        labels: list[str] = []
+        for r in runs:
+            stem = str(r["stem"] or "")
+            if not stem:
+                continue
+            rec = db.get_recording(stem)
+            prog = get_transcript_progress(stem)
+            pct_w: Optional[int] = None
+            try:
+                if prog.get("pct") is not None:
+                    pct_w = max(0, min(99, int(prog.get("pct"))))
+            except (TypeError, ValueError):
+                pct_w = None
+            try:
+                dur = float(prog.get("duration_s") or 0)
+            except (TypeError, ValueError):
+                dur = 0.0
+            if dur <= 0 and rec is not None:
+                try:
+                    dur = float(rec["duration_s"] or 0)
+                except Exception:
+                    dur = 0.0
+            expect = max(120.0, 240.0 + dur * 8.0)
+            pct_t: Optional[int] = None
+            try:
+                u = str(r["updated_utc"] or "")
+                t0 = datetime.strptime(u[:19], "%Y-%m-%dT%H:%M:%S").replace(
+                    tzinfo=timezone.utc
+                )
+                elapsed = (datetime.now(timezone.utc) - t0).total_seconds()
+                pct_t = max(1, min(95, int(100.0 * elapsed / expect)))
+            except Exception:
+                pct_t = None
+            if pct_w is not None and pct_t is not None:
+                pct = max(pct_w, pct_t)
+            else:
+                pct = pct_w if pct_w is not None else pct_t
+            phase = str(prog.get("phase") or "")
+            worker = str(prog.get("worker") or "")
+            if not worker:
+                worker = (
+                    "vad"
+                    if phase.lower() in ("vad", "vad-sorter", "silero", "gate")
+                    else "whisper"
+                )
+            # VAD-Sorter: Zeit-Schätzung nicht wie Whisper hochzählen
+            if worker == "vad" and pct_w is not None:
+                pct = pct_w
+            elif worker == "vad":
+                pct = 10
+            row_j = _transcript_job_row(
+                stem,
+                rec,
+                pct=pct,
+                updated_utc=str(r["updated_utc"] or ""),
+                worker=worker,
+                phase=phase,
+            )
+            jobs.append(row_j)
+            wlab = "VAD" if worker == "vad" else "Whisper"
+            labels.append(
+                f"{stem}  {wlab} {pct}%" if pct is not None else f"{stem}  {wlab}"
+            )
+        out["running_jobs"] = jobs
+        out["running_stems"] = labels
+        out["running_stem"] = " · ".join(labels)
+
+        pending_rows = db.get_conn().execute(
+            "SELECT stem, updated_utc, error FROM transcripts WHERE status='pending' "
+            "ORDER BY updated_utc ASC LIMIT 40"
+        ).fetchall()
+        pending_jobs: list[dict[str, Any]] = []
+        for r in pending_rows:
+            stem = str(r["stem"] or "")
+            if not stem:
+                continue
+            err = str(r["error"] or "")
+            pending_jobs.append(
+                _transcript_job_row(
+                    stem,
+                    db.get_recording(stem),
+                    updated_utc=str(r["updated_utc"] or ""),
+                    pending_state="vad_ok" if err.startswith("vad:ok") else "",
+                )
+            )
+        out["pending_jobs"] = pending_jobs
+
+        err_rows = db.get_conn().execute(
+            "SELECT stem, status, error, updated_utc FROM transcripts "
+            "WHERE status IN ('error','skipped') "
+            "ORDER BY updated_utc DESC LIMIT 40"
+        ).fetchall()
+        error_jobs: list[dict[str, Any]] = []
+        for r in err_rows:
+            stem = str(r["stem"] or "")
+            if not stem:
+                continue
+            error_jobs.append(
+                _transcript_job_row(
+                    stem,
+                    db.get_recording(stem),
+                    updated_utc=str(r["updated_utc"] or ""),
+                    status=str(r["status"] or ""),
+                    error=str(r["error"] or ""),
+                )
+            )
+        out["error_jobs"] = error_jobs
     except Exception as exc:  # noqa: BLE001
         out["last_error"] = str(exc)[:160]
     return out
@@ -1031,8 +1304,20 @@ def build_dashboard(cfg, *, heavy: bool = True) -> dict[str, Any]:
         "recording_count": stats["total"],
         "disk_free_gb": store["sd"]["free_gb"],
         "disk_total_gb": store["sd"]["total_gb"],
-        "sd_state": store["sd"]["state"],
-        "sd_message": store["sd"]["message"],
+        "ram_present": bool((store.get("ram") or {}).get("present")),
+        "ram_free_gb": (store.get("ram") or {}).get("free_gb"),
+        "ram_total_gb": (store.get("ram") or {}).get("total_gb"),
+        # Aufnahme-Wache: Ramdisk wenn aktiv, sonst SD/Recordings
+        "sd_state": (
+            (store.get("ram") or {}).get("state")
+            if (store.get("ram") or {}).get("present")
+            else store["sd"]["state"]
+        ),
+        "sd_message": (
+            (store.get("ram") or {}).get("message")
+            if (store.get("ram") or {}).get("present")
+            else store["sd"]["message"]
+        ),
         "center_mhz": center / 1e6 if center else 0.0,
         "sample_rate_ks": cfg.sample_rate_hz / 1e3 if cfg.channels else 0.0,
         "bandwidth_warnings": cfg.validate_bandwidth() if cfg.enabled_relays else [],

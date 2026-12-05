@@ -13,10 +13,19 @@ from typing import Any, Optional
 
 _LOCK = threading.Lock()
 _PREV: Optional[list[tuple[int, int]]] = None  # (idle, total) je Kern
-_HISTORY: list[dict[str, Any]] = []  # {t, cores: [pct,...]}
+_HISTORY: list[dict[str, Any]] = []  # {t, cores: [pct,...], temp: float|None}
 _MAX_POINTS = 90  # @2s ≈ 3 min
 _INTERVAL_S = 2.0
 _STARTED = False
+
+
+def _read_temp_c() -> Optional[float]:
+    """SoC-Temperatur °C (0–100-Skala wie CPU-%)."""
+    try:
+        milli = int(open("/sys/class/thermal/thermal_zone0/temp", "r", encoding="ascii").read().strip())
+        return round(milli / 1000.0, 1)
+    except (OSError, ValueError):
+        return None
 
 
 def _read_core_times() -> list[tuple[int, int]]:
@@ -62,7 +71,7 @@ def _tick() -> None:
             else:
                 busy = max(0.0, min(100.0, (1.0 - (d_idle / d_total)) * 100.0))
                 cores.append(round(busy, 1))
-        _HISTORY.append({"t": time.time(), "cores": cores})
+        _HISTORY.append({"t": time.time(), "cores": cores, "temp": _read_temp_c()})
         if len(_HISTORY) > _MAX_POINTS:
             del _HISTORY[: len(_HISTORY) - _MAX_POINTS]
 
@@ -117,13 +126,19 @@ def snapshot() -> dict[str, Any]:
         now = now[:n]
     series = []
     times = []
+    temps: list[Optional[float]] = []
     for row in hist:
         times.append(round(float(row["t"]), 1))
         c = list(row.get("cores") or [])
         if len(c) < n:
             c = c + [0.0] * (n - len(c))
         series.append(c[:n])
+        tv = row.get("temp")
+        try:
+            temps.append(float(tv) if tv is not None else None)
+        except (TypeError, ValueError):
+            temps.append(None)
     return {
         "cpu_cores": now,
-        "cpu_history": {"t": times, "cores": series},
+        "cpu_history": {"t": times, "cores": series, "temp": temps},
     }
