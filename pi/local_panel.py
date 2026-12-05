@@ -61,6 +61,7 @@ class LocalPanel:
         self._persist_timer: Optional[threading.Timer] = None
         self._persist_lock = threading.Lock()
         self._pending_runtime: Optional[dict[str, Any]] = None
+        self._stopped = False
 
     def load(self) -> dict[str, Any]:
         cfg = load_config(self.config_path)
@@ -403,8 +404,11 @@ class LocalPanel:
         t.start()
 
     def stop(self) -> None:
-        self._stop.set()
+        """Einmalig beenden. Zweitruf (Signal + finally) darf die Mithören-Liste nicht leeren."""
         with self._persist_lock:
+            if self._stopped:
+                return
+            self._stopped = True
             if self._persist_timer is not None:
                 try:
                     self._persist_timer.cancel()
@@ -413,11 +417,14 @@ class LocalPanel:
                 self._persist_timer = None
             pending = self._pending_runtime
             self._pending_runtime = None
+        self._stop.set()
+        # Zuerst Zustand sichern – danach leert shutdown() die Liste nur im RAM.
+        # Ohne Idempotenz würde ein zweites stop() die leere Liste auf Disk schreiben
+        # (SIGTERM-Handler + finally nach sys.exit) und Mithören nach Neustart verlieren.
         try:
             self._write_runtime_state(pending if pending is not None else self.audio.status())
         except Exception:
             pass
-        # Danach keine Persistenz mehr: shutdown leert die Liste nur im RAM
         self.audio._persist_suppress = True
         if self._httpd:
             try:
@@ -472,8 +479,10 @@ def main() -> int:
     def _shutdown(signum: int, _frame: Any) -> None:
         log.info("Signal %s – beende Local-Panel", signum)
         sd_stopping()
+        # Nur stop setzen/aufräumen – kein sys.exit hier.
+        # Sonst läuft finally → stop() ein zweites Mal und würde nach
+        # audio.shutdown() eine leere Mithören-Liste speichern.
         panel.stop()
-        sys.exit(0)
 
     signal.signal(signal.SIGTERM, _shutdown)
     signal.signal(signal.SIGINT, _shutdown)

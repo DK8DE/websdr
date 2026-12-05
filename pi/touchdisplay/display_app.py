@@ -325,7 +325,17 @@ class DisplayApp:
             data["display_page"] = page
             data["display_wf_page"] = int(self._wf_page)
             data["display_player_page"] = int(self._player_page)
-            # Audio-Felder nicht verlieren
+            # Kurz vor dem Schreiben erneut lesen: Audio-Persistenz kann parallel
+            # monitored_relays/Mute/Volume aktualisiert haben – nicht überschreiben.
+            if path.is_file():
+                try:
+                    fresh = json.loads(path.read_text(encoding="utf-8"))
+                    if isinstance(fresh, dict):
+                        for key in ("monitored_relays", "muted", "volume"):
+                            if key in fresh:
+                                data[key] = fresh[key]
+                except Exception:
+                    pass
             data.setdefault("monitored_relays", data.get("monitored_relays") or [])
             data.setdefault("muted", bool(data.get("muted")))
             data.setdefault("volume", int(data.get("volume", 50)) if "volume" in data else 50)
