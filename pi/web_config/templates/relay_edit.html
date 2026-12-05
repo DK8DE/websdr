@@ -56,7 +56,11 @@
         </div>
         <div class="row-check">
           <input id="transcript" name="transcript" type="checkbox" {% if relay.transcript %}checked{% endif %}>
-          <label for="transcript">{{ _('relay_edit.transcript') }}</label>
+          <label for="transcript">{{ _('relay_edit.transcript_out') }}</label>
+        </div>
+        <div class="row-check">
+          <input id="transcript_input" name="transcript_input" type="checkbox" {% if relay.transcript_input %}checked{% endif %}>
+          <label for="transcript_input">{{ _('relay_edit.transcript_in') }}</label>
         </div>
         <p class="muted">{{ _('relay_edit.transcript_help') }}</p>
 

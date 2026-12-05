@@ -345,7 +345,7 @@ List of channels; **New** opens the editor.
 | **Comment** | Free text |
 | **Enabled** | Channel is received |
 | **Record** | On squelch open, write an MP3 (needs a storage target) |
-| **Create transcript** | After recording, text via whisper.cpp (scrolling caption in the player). Default: on; global service under Services |
+| **Transcript output** / **Transcript input** | Text via whisper.cpp (scrolling caption in the player). Output on by default, input off (usually the same QSO); global service under Services |
 
 ### Input (optional)
 
@@ -544,7 +544,7 @@ Below the form: **Embed (iframe)** – one snippet per active relay (`RELAY.html
 
 ### Transcripts (optional)
 
-Worker under **Services** (chapter 11); per relay under **Relays → Edit** checkbox **Create transcript**. Text as scrolling caption in the player; online search via FTP SQLite (magnifier). Windows pre-pass: [archiv-transkript-windows.md](archiv-transkript-windows.md).
+Worker under **Services** (chapter 11); per relay under **Relays → Edit** separate checkboxes **Transcript output** and **Transcript input** (input off by default). Text as scrolling caption in the player; online search via FTP SQLite (magnifier). Windows pre-pass: [archiv-transkript-windows.md](archiv-transkript-windows.md).
 
 ---
 

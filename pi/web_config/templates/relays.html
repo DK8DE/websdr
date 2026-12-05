@@ -31,7 +31,10 @@
           <div class="relay-badges">
             {% if r.enabled %}<span class="badge on">{{ _('common.enabled') }}</span>{% else %}<span class="badge off">{{ _('common.off') }}</span>{% endif %}
             {% if r.record %}<span class="badge on">{{ _('relays.badge_rec') }}</span>{% endif %}
-            {% if r.transcript %}<span class="badge on">{{ _('relays.badge_tr') }}</span>{% else %}<span class="badge off">{{ _('relays.badge_tr_off') }}</span>{% endif %}
+            {% if r.transcript and r.transcript_input %}<span class="badge on">{{ _('relays.badge_tr_both') }}</span>
+            {% elif r.transcript %}<span class="badge on">{{ _('relays.badge_tr_out') }}</span>
+            {% elif r.transcript_input %}<span class="badge on">{{ _('relays.badge_tr_in') }}</span>
+            {% else %}<span class="badge off">{{ _('relays.badge_tr_off') }}</span>{% endif %}
           </div>
         </div>
         <a class="btn small secondary" href="{{ url_for('relay_edit', relay_id=r.id) }}">{{ _('common.edit') }}</a>

@@ -447,20 +447,27 @@ def desired_transcript_slots(
 
 
 def relay_wants_transcript(raw: Optional[dict[str, Any]], relay_id: str) -> bool:
-    """Pro-Relais-Schalter (Default an). -in → Eltern-Relais."""
+    """Pro Relais: Ausgabe (`transcript`) und Eingabe (`transcript_input`) getrennt.
+
+    Default: Ausgabe an, Eingabe aus (Eingabe ist meist dasselbe Gespräch).
+    """
     rid = str(relay_id or "").strip()
-    if rid.endswith("-in"):
-        rid = rid[:-3]
-    if not rid or not isinstance(raw, dict):
-        return RELAY_TRANSCRIPT_DEFAULT
+    is_input = rid.endswith("-in")
+    parent = rid[:-3] if is_input else rid
+    if not parent or not isinstance(raw, dict):
+        return False if is_input else RELAY_TRANSCRIPT_DEFAULT
     for entry in raw.get("relays") or []:
         if not isinstance(entry, dict):
             continue
-        if str(entry.get("id") or "") == rid:
-            if "transcript" not in entry:
-                return RELAY_TRANSCRIPT_DEFAULT
-            return bool(entry.get("transcript"))
-    return RELAY_TRANSCRIPT_DEFAULT
+        if str(entry.get("id") or "") != parent:
+            continue
+        if is_input:
+            # Explizit speichern; fehlt der Key → aus (nicht mehr vom Ausgabe-Haken erben)
+            return bool(entry.get("transcript_input", False))
+        if "transcript" not in entry:
+            return RELAY_TRANSCRIPT_DEFAULT
+        return bool(entry.get("transcript"))
+    return False if is_input else RELAY_TRANSCRIPT_DEFAULT
 
 
 def sidecar_path(mp3_or_dir: Path, stem: str) -> Path:

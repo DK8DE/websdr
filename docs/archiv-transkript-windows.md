@@ -12,9 +12,28 @@ Unter `d:\Aufzeichnen\tools\`:
 |------|--------|
 | `tools/bin/ffmpeg.exe` | Audio → WAV |
 | `tools/bin/whisper-cli.exe` (+ DLLs) | whisper.cpp |
-| `tools/models/ggml-base.bin` | Modell *base* |
+| `tools/models/ggml-{tiny,base,small}.bin` | whisper.cpp-Modelle |
 
-## Lauf auf dem Share
+## PC-GUI (PySide6, empfohlen)
+
+Offene Jobs vom Pi (älteste zuerst) abarbeiten und per API in die DB schreiben.
+
+```powershell
+cd d:\Aufzeichnen
+python -m pip install -r tools\transcript_gui\requirements.txt
+python -m tools.transcript_gui.main
+```
+
+Einstellungen (minimal, unter `%APPDATA%\Aufzeichnen\transcript_gui.json`):
+
+- **IP**, **Pi-Benutzer**, **Passwort** → Button *Verbinden & Speicher ermitteln*
+- Speicher: **NAS bevorzugt**, sonst USB/HDD (per SSH aus `config.json` + Mount-Check); Audio per **SFTP**
+- Warteschlange/Claim/Complete über SSH-CLI (`transcript_remote_cli.py`) – kein Web-Passwort nötig
+- Engine/Modell in der Hauptleiste: faster-whisper (Default) oder whisper.cpp; Modell **small**/base/tiny
+
+Hinweis CUDA: ggf. passendes CTranslate2/CUDA-Wheel installieren; ohne GPU läuft faster-whisper auf CPU (int8).
+
+## Lauf auf dem Share (CLI ohne GUI)
 
 ```powershell
 $env:PYTHONPATH = "d:\Aufzeichnen\pi"
@@ -69,5 +88,6 @@ Unterbrechung ist unkritisch: vorhandene Sidecars werden übersprungen (Resume).
 
 ## Abgrenzung
 
-- Vom PC wird **keine** `websdr.db` beschrieben.
-- Player-Laufschrift bleibt JSON-Index + Sidecar-Fetch.
+- CLI `transcribe_archive.py` schreibt nur Sidecars aufs Share (keine DB).
+- Die **PC-GUI** schreibt über die Pi-API (`/api/transcript/remote/*`) in die DB.
+- Player-Laufschrift: Sidecar + Index / Search-SQLite.

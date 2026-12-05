@@ -707,6 +707,73 @@ def peek_pending_transcript_count() -> int:
     return int(row["n"] if row else 0)
 
 
+def list_pending_transcripts_oldest(limit: int = 200) -> list[dict[str, Any]]:
+    """Offene Transkript-Jobs, älteste zuerst (für PC-GUI / Remote-API)."""
+    lim = max(1, min(2000, int(limit or 200)))
+    rows = get_conn().execute(
+        """SELECT t.stem, t.status, t.error, t.created_utc, t.updated_utc,
+                  r.relay, r.relay_name, r.day, r.duration_s, r.start_utc, r.mp3, r.rel_dir
+           FROM transcripts t
+           LEFT JOIN recordings r ON r.stem = t.stem
+           WHERE t.status='pending'
+           ORDER BY
+             COALESCE(NULLIF(r.start_utc,''), t.created_utc) ASC,
+             t.created_utc ASC
+           LIMIT ?""",
+        (lim,),
+    ).fetchall()
+    out: list[dict[str, Any]] = []
+    for row in rows:
+        out.append(
+            {
+                "stem": str(row["stem"] or ""),
+                "status": str(row["status"] or ""),
+                "error": str(row["error"] or ""),
+                "created_utc": str(row["created_utc"] or ""),
+                "updated_utc": str(row["updated_utc"] or ""),
+                "relay": str(row["relay"] or ""),
+                "relay_name": str(row["relay_name"] or ""),
+                "day": str(row["day"] or ""),
+                "duration_s": float(row["duration_s"] or 0),
+                "start_utc": str(row["start_utc"] or ""),
+                "mp3": str(row["mp3"] or ""),
+                "rel_dir": str(row["rel_dir"] or ""),
+            }
+        )
+    return out
+
+
+def claim_transcript_stem(stem: str) -> bool:
+    """Einen konkreten pending-Job atomar auf running setzen."""
+    stem = str(stem or "").strip()
+    if not stem:
+        return False
+    with tx() as c:
+        c.execute(
+            "UPDATE transcripts SET status='running', updated_utc=?, "
+            "error=CASE "
+            "  WHEN IFNULL(error,'') LIKE 'Timeout%' THEN error "
+            "  WHEN IFNULL(error,'') LIKE 'vad:ok%' THEN error "
+            "  ELSE '' END "
+            "WHERE stem=? AND status='pending'",
+            (utc_now(), stem),
+        )
+        return int(c.execute("SELECT changes()").fetchone()[0]) == 1
+
+
+def release_transcript_pending(stem: str, *, error: str = "") -> bool:
+    """running → pending (z. B. Remote-Fail mit Retry)."""
+    stem = str(stem or "").strip()
+    if not stem:
+        return False
+    get_conn().execute(
+        "UPDATE transcripts SET status='pending', error=?, updated_utc=? "
+        "WHERE stem=? AND status='running'",
+        ((error or "")[:500], utc_now(), stem),
+    )
+    return True
+
+
 def rebuild_transcripts_fts(conn: Optional[sqlite3.Connection] = None) -> int:
     """
     transcripts_fts neu anlegen (remove_diacritics) und aus done-Transkripten füllen.
@@ -1231,13 +1298,29 @@ def expired_rows(remote_cutoff_day: str, req: list[str], limit: int = 2000) -> l
 # ------------------------------------------------------------------ Statistik
 
 def recording_stats(today: str) -> dict[str, Any]:
+    """Gesamtzahlen fürs Dashboard: Katalog + Archiv (USB/NAS), nicht nur tmpfs/local_present."""
     c = get_conn()
-    total = int(c.execute("SELECT COUNT(*) FROM recordings WHERE local_present=1").fetchone()[0])
+    # Gesamtkatalog (auch nach Ablage auf USB/NAS, local_present=0)
+    total = int(c.execute("SELECT COUNT(*) FROM recordings").fetchone()[0])
     today_n = int(
-        c.execute("SELECT COUNT(*) FROM recordings WHERE day=? AND local_present=1", (today,)).fetchone()[0]
+        c.execute("SELECT COUNT(*) FROM recordings WHERE day=?", (today,)).fetchone()[0]
     )
+    # Ältere Bestände können nur in archive_files stehen – dann das Maximum nehmen
+    try:
+        arch_total = int(c.execute("SELECT COUNT(DISTINCT name) FROM archive_files").fetchone()[0])
+        if arch_total > total:
+            total = arch_total
+        arch_today = int(
+            c.execute(
+                "SELECT COUNT(DISTINCT name) FROM archive_files WHERE day=?", (today,)
+            ).fetchone()[0]
+        )
+        if arch_today > today_n:
+            today_n = arch_today
+    except Exception:
+        pass
     last = c.execute(
-        "SELECT mp3,start_utc FROM recordings WHERE local_present=1 ORDER BY start_utc DESC LIMIT 1"
+        "SELECT mp3,start_utc FROM recordings ORDER BY start_utc DESC LIMIT 1"
     ).fetchone()
     return {
         "total": total,

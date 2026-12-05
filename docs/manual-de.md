@@ -345,7 +345,7 @@ Liste aller Kanäle; **Neu** öffnet die Bearbeitung.
 | **Kommentar** | Freitext |
 | Haken **Aktiv** | Kanal wird empfangen |
 | Haken **Aufzeichnen** | Bei Squelch-Open wird eine MP3 geschrieben (braucht Speicherziel) |
-| Haken **Transkript erstellen** | Nach der Aufnahme Text per whisper.cpp (Laufschrift im Player). Standard: an; globaler Dienst unter Dienste |
+| Haken **Transkript Ausgabe** / **Transkript Eingabe** | Text per whisper.cpp (Laufschrift im Player). Ausgabe standardmäßig an, Eingabe aus (meist dasselbe Gespräch); globaler Dienst unter Dienste |
 
 ### Eingabe (optional)
 
@@ -544,7 +544,7 @@ Unter dem Formular: **Einbinden (iframe)** – je aktivem Relais ein Snippet (`R
 
 ### Transkripte (optional)
 
-Worker unter **Dienste** (Kapitel 11); pro Relais unter **Relais → Bearbeiten** Haken **Transkript erstellen**. Text als Laufschrift im Player; Online-Suche über FTP-SQLite (Lupe). Windows-Vorab: [archiv-transkript-windows.md](archiv-transkript-windows.md).
+Worker unter **Dienste** (Kapitel 11); pro Relais unter **Relais → Bearbeiten** getrennte Haken **Transkript Ausgabe** und **Transkript Eingabe** (Eingabe standardmäßig aus). Text als Laufschrift im Player; Online-Suche über FTP-SQLite (Lupe). Windows-Vorab: [archiv-transkript-windows.md](archiv-transkript-windows.md).
 
 ---
 

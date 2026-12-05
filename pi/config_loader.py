@@ -89,8 +89,9 @@ class RelayChannel:
     modulation: str = "nfm"
     # RF-Kanalbreite (0 = Default je Modulation)
     bandwidth_hz: float = 0.0
-    # Batch-Transkript für dieses Relais (Default an)
+    # Batch-Transkript Ausgabe (Default an) / Eingabe (Default aus)
     transcript: bool = True
+    transcript_input: bool = False
 
     def input_channel(self) -> "RelayChannel":
         """Eingabe-Kanal: gleiche Behandlung wie die Ausgabe, nur andere QRG."""
@@ -108,7 +109,8 @@ class RelayChannel:
             receiver=self.receiver,
             modulation=self.modulation,
             bandwidth_hz=self.bandwidth_hz,
-            transcript=self.transcript,
+            transcript=self.transcript_input,
+            transcript_input=False,
         )
 
 
@@ -338,6 +340,7 @@ def load_config(path: Optional[Path] = None) -> AppConfig:
                 modulation=_norm_mod(entry.get("modulation")),
                 bandwidth_hz=float(entry.get("bandwidth_hz") or 0),
                 transcript=bool(entry.get("transcript", True)),
+                transcript_input=bool(entry.get("transcript_input", False)),
             )
         )
 

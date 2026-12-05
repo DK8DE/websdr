@@ -405,6 +405,7 @@ def _defaults_relay(cfg) -> dict:
         "frequency_hz": 145_700_000.0,
         "record": True,
         "transcript": True,
+        "transcript_input": False,
         "comment": "",
         "receiver": cfg.default_receiver_id,
         "modulation": "nfm",
@@ -427,6 +428,7 @@ def _relay_view(entry: dict, defaults: dict) -> dict:
         "frequency_hz": float(entry.get("frequency_hz", 0)),
         "record": bool(entry.get("record", True)),
         "transcript": bool(entry.get("transcript", True)),
+        "transcript_input": bool(entry.get("transcript_input", False)),
         "comment": entry.get("comment", ""),
         "receiver": str(entry.get("receiver") or "").strip(),
         "modulation": _norm_mod_ui(entry.get("modulation")),
@@ -710,6 +712,200 @@ def api_transcript_audio(stem: str):
         max_age=0,
         download_name=path.name,
     )
+
+
+def _remote_transcript_auth():
+    """JSON-401 statt Redirect für die PC-GUI."""
+    if not session.get("user"):
+        return jsonify({"ok": False, "error": "auth"}), 401
+    if must_change_password():
+        return jsonify({"ok": False, "error": "password_change_required"}), 403
+    return None
+
+
+def _remote_transcript_csrf_ok(body: dict | None = None) -> bool:
+    token = ""
+    if isinstance(body, dict):
+        token = str(body.get("csrf") or "")
+    if not token:
+        token = str(request.headers.get("X-CSRF-Token") or request.form.get("csrf") or "")
+    return bool(check_csrf(session, token))
+
+
+@app.route("/api/transcript/remote/login", methods=["POST"])
+def api_transcript_remote_login():
+    """Session-Login für PC-Transkript-GUI (JSON)."""
+    body = request.get_json(silent=True) or {}
+    user = str(body.get("username") or request.form.get("username") or "")
+    pw = str(body.get("password") or request.form.get("password") or "")
+    if not verify_login(user, pw):
+        return jsonify({"ok": False, "error": "login_failed"}), 401
+    session["user"] = user
+    return jsonify(
+        {
+            "ok": True,
+            "user": user,
+            "csrf": ensure_csrf(session),
+            "must_change_password": bool(must_change_password()),
+        }
+    )
+
+
+@app.route("/api/transcript/remote/queue")
+def api_transcript_remote_queue():
+    """Offene Transkript-Jobs, älteste zuerst."""
+    denied = _remote_transcript_auth()
+    if denied is not None:
+        return denied
+    import db as _db
+
+    try:
+        limit = int(request.args.get("limit") or 200)
+    except (TypeError, ValueError):
+        limit = 200
+    jobs = _db.list_pending_transcripts_oldest(limit)
+    return jsonify(
+        {
+            "ok": True,
+            "count": len(jobs),
+            "jobs": jobs,
+            "csrf": ensure_csrf(session),
+        }
+    )
+
+
+@app.route("/api/transcript/remote/claim", methods=["POST"])
+def api_transcript_remote_claim():
+    denied = _remote_transcript_auth()
+    if denied is not None:
+        return denied
+    import db as _db
+
+    body = request.get_json(silent=True) or {}
+    if not _remote_transcript_csrf_ok(body):
+        return jsonify({"ok": False, "error": "csrf"}), 403
+    stem = str(body.get("stem") or "").strip()
+    if not stem:
+        return jsonify({"ok": False, "error": "stem"}), 400
+    if not _db.claim_transcript_stem(stem):
+        return jsonify({"ok": False, "error": "not_pending", "stem": stem}), 409
+    row = _db.get_recording(stem)
+    job = {"stem": stem}
+    if row is not None:
+        job.update(
+            {
+                "relay": str(row["relay"] or ""),
+                "relay_name": str(row["relay_name"] or ""),
+                "day": str(row["day"] or ""),
+                "duration_s": float(row["duration_s"] or 0),
+                "start_utc": str(row["start_utc"] or ""),
+                "mp3": str(row["mp3"] or ""),
+                "rel_dir": str(row["rel_dir"] or ""),
+            }
+        )
+    return jsonify({"ok": True, "job": job, "csrf": ensure_csrf(session)})
+
+
+@app.route("/api/transcript/remote/complete", methods=["POST"])
+def api_transcript_remote_complete():
+    denied = _remote_transcript_auth()
+    if denied is not None:
+        return denied
+    import db as _db
+    from transcripts import sidecar_path, write_sidecar
+
+    body = request.get_json(silent=True) or {}
+    if not _remote_transcript_csrf_ok(body):
+        return jsonify({"ok": False, "error": "csrf"}), 403
+    stem = str(body.get("stem") or "").strip()
+    if not stem:
+        return jsonify({"ok": False, "error": "stem"}), 400
+    text = str(body.get("text") or "")
+    lang = str(body.get("lang") or "de")
+    model = str(body.get("model") or "")[:80]
+    segs_in = body.get("segments") or []
+    segments: list[dict] = []
+    if isinstance(segs_in, list):
+        for seg in segs_in:
+            if not isinstance(seg, dict):
+                continue
+            t = str(seg.get("text") or "").strip()
+            if not t:
+                continue
+            try:
+                start_s = float(seg.get("start_s") if seg.get("start_s") is not None else seg.get("start") or 0)
+            except (TypeError, ValueError):
+                start_s = 0.0
+            try:
+                end_s = float(seg.get("end_s") if seg.get("end_s") is not None else seg.get("end") or start_s)
+            except (TypeError, ValueError):
+                end_s = start_s
+            segments.append({"start_s": start_s, "end_s": end_s, "text": t})
+    try:
+        _db.save_transcript_result(
+            stem, text=text, segments=segments, lang=lang, model=model
+        )
+    except Exception as exc:  # noqa: BLE001
+        return jsonify({"ok": False, "error": str(exc)[:200]}), 500
+    sidecar_written = False
+    try:
+        row = _db.get_recording(stem)
+        if row is not None:
+            cfg = _cfg()
+            d = _db.locate_dir(cfg.recordings_dir, row)
+            mp3_name = Path(str(row["mp3"] or f"{stem}.mp3")).name
+            mp3 = d / mp3_name
+            side = sidecar_path(d if not mp3.is_file() else mp3, stem)
+            write_sidecar(
+                side,
+                stem=stem,
+                text=text,
+                segments=segments,
+                lang=lang,
+                model=model,
+            )
+            sidecar_written = True
+    except Exception as exc:  # noqa: BLE001
+        get_logger("WEB").warning("remote complete sidecar: %s", exc)
+    try:
+        from transcript_search_export import mark_search_export_dirty
+
+        mark_search_export_dirty()
+    except Exception:
+        pass
+    return jsonify(
+        {
+            "ok": True,
+            "stem": stem,
+            "sidecar": sidecar_written,
+            "csrf": ensure_csrf(session),
+        }
+    )
+
+
+@app.route("/api/transcript/remote/fail", methods=["POST"])
+def api_transcript_remote_fail():
+    denied = _remote_transcript_auth()
+    if denied is not None:
+        return denied
+    import db as _db
+
+    body = request.get_json(silent=True) or {}
+    if not _remote_transcript_csrf_ok(body):
+        return jsonify({"ok": False, "error": "csrf"}), 403
+    stem = str(body.get("stem") or "").strip()
+    if not stem:
+        return jsonify({"ok": False, "error": "stem"}), 400
+    err = str(body.get("error") or "remote fail")[:500]
+    requeue = bool(body.get("requeue"))
+    try:
+        if requeue:
+            _db.requeue_transcript_job(stem)
+        else:
+            _db.mark_transcript_error(stem, err)
+    except Exception as exc:  # noqa: BLE001
+        return jsonify({"ok": False, "error": str(exc)[:200]}), 500
+    return jsonify({"ok": True, "stem": stem, "requeue": requeue, "csrf": ensure_csrf(session)})
 
 
 # Entwicklungs-Pi-Presets (Gerätewahl setzt diese Werte)
@@ -1394,6 +1590,7 @@ def _save_relay(cfg, relay_id: str | None, is_new: bool):
         "frequency_hz": int(mhz * 1e6),
         "record": "record" in request.form,
         "transcript": "transcript" in request.form,
+        "transcript_input": "transcript_input" in request.form,
         "comment": request.form.get("comment") or "",
         "receiver": (request.form.get("receiver") or "").strip(),
         "modulation": _norm_mod_ui(request.form.get("modulation")),

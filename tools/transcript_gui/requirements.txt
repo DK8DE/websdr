@@ -1,0 +1,11 @@
+PySide6>=6.6
+requests>=2.31
+paramiko>=3.4
+faster-whisper>=1.0
+numpy>=1.24
+# CUDA 12 Runtime/cuBLAS für GPU (Windows); ohne Toolkit-Installer nutzbar
+nvidia-cublas-cu12>=12.4
+nvidia-cuda-runtime-cu12>=12.4
+nvidia-cuda-nvrtc-cu12>=12.4
+# Hinweis: Audio für faster-whisper wird per bundled ffmpeg geladen (tools/bin),
+# nicht über PyAV — vermeidet av.open(metadata_errors=...) mit PyAV 19+.
