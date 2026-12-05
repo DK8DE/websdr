@@ -110,5 +110,13 @@
   "eng.fw_missing": "faster-whisper ist nicht installiert (pip install faster-whisper)",
   "eng.cli_missing": "whisper-cli fehlt unter {path}",
   "eng.model_missing": "Modell fehlt: {path}",
-  "eng.cpp_fail": "whisper.cpp Fehler"
+  "eng.cpp_fail": "whisper.cpp Fehler",
+  "eng.fetch_start": "Lade fehlende Transkript-Komponenten …",
+  "eng.fetch_release": "Suche whisper.cpp Release …",
+  "eng.fetch_release_fail": "whisper.cpp Releases konnten nicht geladen werden",
+  "eng.fetch_asset_missing": "Kein passendes whisper-cli Archiv gefunden",
+  "eng.fetch_download": "Download {name} …",
+  "eng.fetch_extract": "Entpacke whisper-cli …",
+  "eng.fetch_cli_not_in_archive": "whisper-cli nicht im Archiv",
+  "eng.fetch_fail": "Nachzug fehlgeschlagen: {err}"
 }

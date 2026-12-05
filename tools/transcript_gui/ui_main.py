@@ -32,7 +32,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from .engines import check_engine_ready, detect_device, faster_whisper_available
+from .engines import detect_device, ensure_engine_ready, faster_whisper_available
 from .i18n import set_locale, t
 from .settings import load_settings, save_settings
 from .ssh_bridge import connect_and_discover
@@ -682,14 +682,27 @@ class MainWindow(QMainWindow):
             return
         eng = self.engine_box.currentData()
         model = self.model_box.currentData()
-        err = check_engine_ready(eng, model, str(self.settings.get("device") or "auto"))
+        device = str(self.settings.get("device") or "auto")
+        # Fehlende Parts (whisper-cli/Modelle) automatisch nachziehen
+        if not silent and eng == "whisper_cpp":
+            self._append_log(t("eng.fetch_start"))
+        err = ensure_engine_ready(
+            eng, model, device, fetch=True, progress=self._append_log
+        )
         if err:
             if silent:
                 self._append_log(t("main.auto_stopped", err=err))
                 return
-            fw_missing = "faster-whisper" in err.lower() or "nicht installiert" in err.lower() or "not installed" in err.lower()
+            fw_missing = (
+                "faster-whisper" in err.lower()
+                or "nicht installiert" in err.lower()
+                or "not installed" in err.lower()
+            )
             if eng == "faster_whisper" and fw_missing:
-                alt = check_engine_ready("whisper_cpp", model, "auto")
+                self._append_log(t("eng.fetch_start"))
+                alt = ensure_engine_ready(
+                    "whisper_cpp", model, "auto", fetch=True, progress=self._append_log
+                )
                 if not alt:
                     ret = QMessageBox.question(
                         self,

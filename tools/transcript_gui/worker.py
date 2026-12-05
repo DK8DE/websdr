@@ -12,7 +12,7 @@ from typing import Any, Optional
 
 from PySide6.QtCore import QObject, QThread, Signal
 
-from .engines import check_engine_ready, transcribe
+from .engines import ensure_engine_ready, transcribe
 from .i18n import t
 from .ssh_bridge import SshBridge, SshBridgeError, connect_and_discover
 
@@ -100,7 +100,9 @@ class TranscriptWorker(QObject):
         engine = str(s.get("engine") or "faster_whisper")
         model = str(s.get("model") or "small")
         device = str(s.get("device") or "auto")
-        ready = check_engine_ready(engine, model, device)
+        ready = ensure_engine_ready(
+            engine, model, device, fetch=True, progress=lambda m: self.log.emit(str(m))
+        )
         if ready:
             self.error.emit(ready)
             return

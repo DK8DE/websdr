@@ -43,7 +43,7 @@ CUDA: pip-Pakete `nvidia-cublas-cu12` / `nvidia-cuda-runtime-cu12` (siehe `requi
 - Windows-GUI `Aufzeichnen-Transcript-<ver>-windows-x64.tar.gz` (Slim, unter 2 GiB)
 - Linux-GUI `Aufzeichnen-Transcript-<ver>-linux-x64.tar.gz` (Slim, unter 2 GiB)
 
-Slim-Builds sind bewusst minimal: nur ffmpeg + faster-whisper + GUI (kein CUDA, kein whisper.cpp, kein vorab geladener Modellcache). Das spart Download-Volumen und bleibt unter dem GitHub-Limit von 2 GiB. Modelle lädt faster-whisper beim ersten Lauf.
+Slim-Builds sind bewusst minimal: nur ffmpeg + faster-whisper + GUI (kein CUDA, kein whisper.cpp, kein vorab geladener Modellcache, kein PyAV – Audio über ffmpeg). Das spart Download-Volumen und bleibt unter dem GitHub-Limit von 2 GiB. Modelle lädt faster-whisper beim ersten Lauf. Engine whisper.cpp zieht `whisper-cli` und ggml-Modelle bei Bedarf automatisch nach.
 
 Workflow: [`.github/workflows/release.yml`](../.github/workflows/release.yml) (auch manuell per *workflow_dispatch*, dann nur Artefakte ohne Release, sofern kein Tag).
 

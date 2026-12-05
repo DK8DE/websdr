@@ -22,6 +22,8 @@ Oberfläche: System / Deutsch / English.
 
 Beim **ersten** Transkript lädt faster-whisper das gewählte Modell (tiny/base/small) von HuggingFace nach `hf_cache/` (einmalig Internet). Danach offline nutzbar.
 
+Engine **whisper.cpp**: falls `whisper-cli`/ggml-Modell fehlen, werden sie beim Start automatisch von GitHub/HuggingFace nach `bin/` bzw. `models/` neben der EXE geladen.
+
 whisper.cpp ist in diesem Slim-Paket nicht mitgeliefert (lokaler Full-Build möglich).
 
 ## GPU

@@ -39,6 +39,7 @@ hiddenimports = [
     "tools.transcript_gui.settings",
     "tools.transcript_gui.i18n",
     "tools.transcript_gui.paths",
+    "tools.transcript_gui.runtime_fetch",
     "paramiko",
     "cryptography",
     "nacl",

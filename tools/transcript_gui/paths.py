@@ -31,25 +31,51 @@ def resource_root() -> Path:
     return Path(__file__).resolve().parent.parent
 
 
-def bin_dir() -> Path:
-    root = resource_root()
+def writable_bin_dir() -> Path:
+    """Schreibbarer bin-Ordner neben der EXE (Runtime-Nachzug)."""
+    d = app_dir() / "bin"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def bin_search_dirs() -> list[Path]:
+    """Reihenfolge: Nachzug neben EXE, dann Bundle, dann Dev-tools/bin."""
+    dirs: list[Path] = []
     if is_frozen():
-        return root / "bin"
-    # Dev: Linux-Binaries optional unter tools/bin/linux
-    if os.name != "nt":
-        linux = root / "bin" / "linux"
-        if linux.is_dir():
-            return linux
-    return root / "bin"
+        dirs.append(app_dir() / "bin")
+        dirs.append(meipass() / "bin")
+    else:
+        root = resource_root()
+        if os.name != "nt":
+            linux = root / "bin" / "linux"
+            if linux.is_dir():
+                dirs.append(linux)
+        dirs.append(root / "bin")
+    # dedupe
+    seen: set[str] = set()
+    out: list[Path] = []
+    for d in dirs:
+        key = str(d)
+        if key not in seen:
+            seen.add(key)
+            out.append(d)
+    return out
+
+
+def bin_dir() -> Path:
+    """Primärer bin-Pfad (Anzeige/Fehlermeldungen): Nachzug falls frozen, sonst Dev."""
+    if is_frozen():
+        return writable_bin_dir()
+    dirs = bin_search_dirs()
+    return dirs[0] if dirs else resource_root() / "bin"
 
 
 def models_dir() -> Path:
     if is_frozen():
-        # Modelle neben EXE (groß, updatebar) oder im Bundle
+        # Modelle neben EXE (schreibbar / nachziehbar), sonst Bundle
         beside = app_dir() / "models"
-        if beside.is_dir():
-            return beside
-        return meipass() / "models"
+        beside.mkdir(parents=True, exist_ok=True)
+        return beside
     return resource_root() / "models"
 
 

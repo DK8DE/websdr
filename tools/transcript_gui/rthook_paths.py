@@ -1,12 +1,45 @@
-# Runtime hook: HF-Cache und CUDA-Pfade vor App-Start setzen.
+# Runtime hook: HF-Cache, CUDA-Pfade, PyAV-Stub vor App-Start setzen.
 from __future__ import annotations
 
 import os
 import sys
+import types
 from pathlib import Path
 
 
+def _install_av_stub() -> None:
+    """Slim-Bundles ohne PyAV: faster-whisper importiert av beim Laden."""
+    if "av" in sys.modules:
+        return
+    try:
+        import av  # noqa: F401
+
+        return
+    except Exception:
+        pass
+    av = types.ModuleType("av")
+    audio = types.ModuleType("av.audio")
+    resampler = types.ModuleType("av.audio.resampler")
+
+    class AudioResampler:  # pragma: no cover
+        def __init__(self, *args, **kwargs):
+            raise RuntimeError("PyAV nicht gebündelt")
+
+    resampler.AudioResampler = AudioResampler
+    audio.resampler = resampler
+
+    def _open(*args, **kwargs):  # pragma: no cover
+        raise RuntimeError("PyAV nicht gebündelt")
+
+    av.open = _open  # type: ignore[attr-defined]
+    av.audio = audio  # type: ignore[attr-defined]
+    sys.modules["av"] = av
+    sys.modules["av.audio"] = audio
+    sys.modules["av.audio.resampler"] = resampler
+
+
 def _boot() -> None:
+    _install_av_stub()
     if not getattr(sys, "frozen", False):
         return
     app = Path(sys.executable).resolve().parent
@@ -17,7 +50,7 @@ def _boot() -> None:
     os.environ.setdefault("HUGGINGFACE_HUB_CACHE", str(hf / "hub"))
     os.environ.setdefault("HF_HUB_DISABLE_SYMLINKS_WARNING", "1")
 
-    # nvidia/*/bin aus Bundle auf PATH / LD_LIBRARY_PATH
+    # nvidia/*/bin + bin (Bundle + neben EXE) auf PATH
     prepend: list[str] = []
     for root in (app / "nvidia", meipass / "nvidia"):
         if not root.is_dir():
@@ -29,9 +62,9 @@ def _boot() -> None:
         flat = root / "bin"
         if flat.is_dir():
             prepend.append(str(flat))
-    bin_dir = meipass / "bin"
-    if bin_dir.is_dir():
-        prepend.append(str(bin_dir))
+    for bin_dir in (app / "bin", meipass / "bin"):
+        if bin_dir.is_dir():
+            prepend.append(str(bin_dir))
     if prepend:
         if os.name == "nt":
             os.environ["PATH"] = os.pathsep.join(prepend + [os.environ.get("PATH", "")])

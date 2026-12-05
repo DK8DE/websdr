@@ -14,6 +14,7 @@ from typing import Any, Optional
 from .i18n import t
 from .paths import (
     bin_dir,
+    bin_search_dirs,
     ensure_runtime_env,
     models_dir,
     nvidia_bundle_dirs,
@@ -95,18 +96,56 @@ def ensure_cuda_dll_path() -> None:
     _CUDA_DLL_PATHS_DONE = True
 
 
+def ensure_av_stub() -> None:
+    """Slim-EXE ohne PyAV: Package-Import von faster-whisper braucht trotzdem ``av``."""
+    if "av" in sys.modules:
+        return
+    try:
+        import av  # noqa: F401
+
+        return
+    except Exception:
+        pass
+    import types
+
+    av = types.ModuleType("av")
+    audio = types.ModuleType("av.audio")
+    resampler = types.ModuleType("av.audio.resampler")
+
+    class AudioResampler:  # pragma: no cover
+        def __init__(self, *args, **kwargs):
+            raise RuntimeError("PyAV nicht gebündelt")
+
+    resampler.AudioResampler = AudioResampler
+    audio.resampler = resampler
+
+    def _open(*args, **kwargs):  # pragma: no cover
+        raise RuntimeError("PyAV nicht gebündelt")
+
+    av.open = _open  # type: ignore[attr-defined]
+    av.audio = audio  # type: ignore[attr-defined]
+    sys.modules["av"] = av
+    sys.modules["av.audio"] = audio
+    sys.modules["av.audio.resampler"] = resampler
+
+
 def ensure_tools_path() -> None:
     ensure_runtime_env()
-    b = bin_dir()
-    bin_s = str(b)
+    ensure_av_stub()
     path = os.environ.get("PATH") or ""
-    if bin_s not in path.split(os.pathsep):
-        os.environ["PATH"] = bin_s + os.pathsep + path
-    try:
-        if hasattr(os, "add_dll_directory") and b.is_dir():
-            os.add_dll_directory(str(b))
-    except OSError:
-        pass
+    parts = path.split(os.pathsep) if path else []
+    prepend: list[str] = []
+    for b in bin_search_dirs():
+        bin_s = str(b)
+        if bin_s not in parts and bin_s not in prepend:
+            prepend.append(bin_s)
+        try:
+            if hasattr(os, "add_dll_directory") and b.is_dir():
+                os.add_dll_directory(bin_s)
+        except OSError:
+            pass
+    if prepend:
+        os.environ["PATH"] = os.pathsep.join(prepend + parts)
     ensure_cuda_dll_path()
     pi = pi_code_dir()
     if pi.is_dir() and str(pi) not in sys.path:
@@ -115,14 +154,15 @@ def ensure_tools_path() -> None:
 
 def _ffmpeg_bin() -> str:
     ensure_tools_path()
-    b = bin_dir()
-    local = b / ("ffmpeg.exe" if os.name == "nt" else "ffmpeg")
-    if local.is_file():
-        return str(local)
+    name = "ffmpeg.exe" if os.name == "nt" else "ffmpeg"
+    for b in bin_search_dirs():
+        local = b / name
+        if local.is_file():
+            return str(local)
     found = shutil.which("ffmpeg")
     if found:
         return found
-    raise RuntimeError(t("eng.ffmpeg_missing", path=str(b)))
+    raise RuntimeError(t("eng.ffmpeg_missing", path=str(bin_dir())))
 
 
 def load_audio_f32_mono(path: Path, sample_rate: int = _FW_SAMPLE_RATE):
@@ -157,12 +197,23 @@ def load_audio_f32_mono(path: Path, sample_rate: int = _FW_SAMPLE_RATE):
 
 
 def faster_whisper_available() -> bool:
+    ensure_av_stub()
     try:
         import faster_whisper  # noqa: F401
 
         return True
     except Exception:
         return False
+
+
+def faster_whisper_import_error() -> str:
+    ensure_av_stub()
+    try:
+        import faster_whisper  # noqa: F401
+
+        return ""
+    except Exception as exc:  # noqa: BLE001
+        return f"{type(exc).__name__}: {exc}"
 
 
 _CUDA_USABLE: bool | None = None
@@ -240,25 +291,60 @@ def ggml_model_path(model: str) -> Path:
 
 
 def _whisper_cli() -> Path:
-    b = bin_dir()
-    cli = b / ("whisper-cli.exe" if os.name == "nt" else "whisper-cli")
-    if cli.is_file():
-        return cli
-    alt = b / "whisper-cli"
-    if alt.is_file():
-        return alt
-    return cli
+    from .runtime_fetch import find_whisper_cli
+
+    found = find_whisper_cli()
+    if found is not None:
+        return found
+    return bin_dir() / ("whisper-cli.exe" if os.name == "nt" else "whisper-cli")
+
+
+def ensure_engine_ready(
+    engine: str,
+    model: str,
+    device: str = "auto",
+    *,
+    fetch: bool = True,
+    progress=None,
+) -> str:
+    """Fehlende Runtime-Teile ggf. nachladen. Leerer String = OK."""
+    model = (model or "small").lower()
+    if model not in MODELS:
+        return t("eng.unknown_model", model=model)
+    engine = (engine or "faster_whisper").lower()
+    ensure_tools_path()
+    if engine == "faster_whisper":
+        if not faster_whisper_available():
+            detail = faster_whisper_import_error()
+            base = t("eng.fw_missing")
+            return f"{base}" + (f"\n{detail}" if detail else "")
+        try:
+            detect_device(device)
+        except Exception as exc:  # noqa: BLE001
+            return str(exc)
+        return ""
+    # whisper.cpp: CLI + Modell automatisch nachziehen
+    if fetch:
+        try:
+            from .runtime_fetch import ensure_whisper_cpp_runtime
+
+            ensure_whisper_cpp_runtime(model, progress)
+        except Exception as exc:  # noqa: BLE001
+            return t("eng.fetch_fail", err=str(exc))
+    return check_engine_ready(engine, model, device)
 
 
 def check_engine_ready(engine: str, model: str, device: str = "auto") -> str:
-    """Leerer String = OK, sonst Fehlermeldung."""
+    """Leerer String = OK, sonst Fehlermeldung (ohne Download)."""
     model = (model or "small").lower()
     if model not in MODELS:
         return t("eng.unknown_model", model=model)
     engine = (engine or "faster_whisper").lower()
     if engine == "faster_whisper":
         if not faster_whisper_available():
-            return t("eng.fw_missing")
+            detail = faster_whisper_import_error()
+            base = t("eng.fw_missing")
+            return f"{base}" + (f"\n{detail}" if detail else "")
         try:
             detect_device(device)
         except Exception as exc:  # noqa: BLE001
@@ -290,7 +376,8 @@ def _segments_from_fw(segments_iter) -> tuple[str, list[dict[str, Any]]]:
 
 
 def _load_fw_model(model: str, dev: str, ctype: str, threads: int):
-    from faster_whisper import WhisperModel
+    ensure_av_stub()
+    from faster_whisper.transcribe import WhisperModel
 
     return WhisperModel(
         model,
@@ -399,7 +486,7 @@ def transcribe(
     threads: int = 4,
 ) -> tuple[bool, str, list[dict[str, Any]], str]:
     eng = (engine or "faster_whisper").lower()
-    err = check_engine_ready(eng, model, device)
+    err = ensure_engine_ready(eng, model, device, fetch=True)
     if err:
         return False, "", [], err
     if eng == "whisper_cpp":
