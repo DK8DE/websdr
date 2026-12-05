@@ -96,26 +96,79 @@ def hf_home_dir() -> Path:
     return d
 
 
-def nvidia_bundle_dirs() -> list[Path]:
-    """CUDA-DLLs im Bundle (neben EXE oder unter _MEIPASS/nvidia)."""
+def _nvidia_bin_dirs_under(root: Path) -> list[Path]:
     dirs: list[Path] = []
-    candidates = []
+    if not root.is_dir():
+        return dirs
+    for sub in ("cublas", "cuda_runtime", "cuda_nvrtc", "cudnn"):
+        bin_d = root / sub / "bin"
+        if bin_d.is_dir():
+            dirs.append(bin_d)
+    flat = root / "bin"
+    if flat.is_dir():
+        dirs.append(flat)
+    return dirs
+
+
+def discover_system_nvidia_roots() -> list[Path]:
+    """nvidia-Paketordner außerhalb des Bundles (pip / lokale Python-Installs)."""
+    roots: list[Path] = []
+    candidates: list[Path] = []
+    # lokale pip-Pakete neben üblichen Python-Installationen
+    local = Path.home() / "AppData" / "Local" / "Programs" / "Python"
+    if local.is_dir():
+        for py in sorted(local.glob("Python3*"), reverse=True):
+            candidates.append(py / "Lib" / "site-packages" / "nvidia")
+    for base in (
+        Path(r"C:\Python312\Lib\site-packages\nvidia"),
+        Path(r"C:\Python311\Lib\site-packages\nvidia"),
+        Path("/usr/lib/python3/dist-packages/nvidia"),
+    ):
+        candidates.append(base)
+    try:
+        import site
+
+        for p in list(site.getsitepackages()) + [site.getusersitepackages()]:
+            candidates.append(Path(p) / "nvidia")
+    except Exception:
+        pass
+    seen: set[str] = set()
+    for c in candidates:
+        try:
+            key = str(c.resolve()) if c.exists() else str(c)
+        except OSError:
+            key = str(c)
+        if key in seen:
+            continue
+        seen.add(key)
+        if (c / "cublas" / "bin").is_dir() or (c / "cuda_runtime" / "bin").is_dir():
+            roots.append(c)
+    return roots
+
+
+def nvidia_bundle_dirs() -> list[Path]:
+    """CUDA-DLLs: Bundle, neben EXE, pip/system."""
+    dirs: list[Path] = []
+    candidates: list[Path] = []
     if is_frozen():
         candidates.extend([app_dir() / "nvidia", meipass() / "nvidia"])
     else:
         candidates.append(resource_root() / "nvidia")
+    candidates.extend(discover_system_nvidia_roots())
+    seen: set[str] = set()
     for root in candidates:
-        if not root.is_dir():
-            continue
-        for sub in ("cublas", "cuda_runtime", "cuda_nvrtc", "cudnn"):
-            bin_d = root / sub / "bin"
-            if bin_d.is_dir():
-                dirs.append(bin_d)
-            # flache Kopie: nvidia/bin
-        flat = root / "bin"
-        if flat.is_dir():
-            dirs.append(flat)
+        for d in _nvidia_bin_dirs_under(root):
+            key = str(d)
+            if key not in seen:
+                seen.add(key)
+                dirs.append(d)
     return dirs
+
+
+def writable_nvidia_root() -> Path:
+    d = app_dir() / "nvidia"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
 
 
 def ensure_runtime_env() -> None:

@@ -14,7 +14,14 @@ from pathlib import Path
 from typing import Callable, Optional
 
 from .i18n import t
-from .paths import app_dir, bin_search_dirs, is_frozen, models_dir, writable_bin_dir
+from .paths import (
+    app_dir,
+    bin_search_dirs,
+    discover_system_nvidia_roots,
+    models_dir,
+    writable_bin_dir,
+    writable_nvidia_root,
+)
 
 ProgressCb = Optional[Callable[[str], None]]
 
@@ -197,3 +204,120 @@ def ensure_whisper_cpp_runtime(model: str, cb: ProgressCb = None) -> None:
     """whisper-cli + ggml-Modell nachziehen (Internet)."""
     ensure_whisper_cli(cb)
     ensure_ggml_model(model, cb)
+
+
+_CUDA_WHEELS = (
+    "nvidia-cublas-cu12",
+    "nvidia-cuda-runtime-cu12",
+    "nvidia-cuda-nvrtc-cu12",
+)
+
+
+def _link_or_copy_nvidia(src_root: Path, dest_root: Path, cb: ProgressCb = None) -> bool:
+    """System-nvidia nach app/nvidia spiegeln (Junction/Symlink, sonst Kopie der bin/)."""
+    if not (src_root / "cublas" / "bin").is_dir():
+        return False
+    dest_root.parent.mkdir(parents=True, exist_ok=True)
+    if dest_root.exists() or dest_root.is_symlink():
+        # schon vorhanden – prüfen ob cublas drin
+        if (dest_root / "cublas" / "bin" / "cublas64_12.dll").is_file() or (
+            dest_root / "cublas" / "bin" / "libcublas.so.12"
+        ).is_file():
+            return True
+    _log(cb, t("eng.fetch_cuda_link"))
+    try:
+        if os.name == "nt":
+            # Directory Junction (kein Admin nötig)
+            import subprocess
+
+            subprocess.run(
+                ["cmd", "/c", "mklink", "/J", str(dest_root), str(src_root)],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            return (dest_root / "cublas" / "bin").is_dir()
+        dest_root.symlink_to(src_root, target_is_directory=True)
+        return True
+    except Exception:
+        pass
+    # Fallback: nur benötigte bin-Ordner kopieren (groß!)
+    _log(cb, t("eng.fetch_cuda_copy"))
+    for sub in ("cublas", "cuda_runtime", "cuda_nvrtc"):
+        src_bin = src_root / sub / "bin"
+        if not src_bin.is_dir():
+            continue
+        dst_bin = dest_root / sub / "bin"
+        dst_bin.mkdir(parents=True, exist_ok=True)
+        for f in src_bin.iterdir():
+            if f.is_file():
+                shutil.copy2(f, dst_bin / f.name)
+    return (dest_root / "cublas" / "bin").is_dir()
+
+
+def _pip_download_cuda_wheels(dest_root: Path, cb: ProgressCb = None) -> None:
+    """CUDA-DLLs via pip download (Wheels) nach nvidia/*/bin entpacken."""
+    import subprocess
+    import sys
+
+    tmp = Path(tempfile.mkdtemp(prefix="aufzeichnen_cuda_"))
+    try:
+        _log(cb, t("eng.fetch_cuda_pip"))
+        cmd = [
+            sys.executable,
+            "-m",
+            "pip",
+            "download",
+            "--only-binary=:all:",
+            "--dest",
+            str(tmp),
+            *_CUDA_WHEELS,
+        ]
+        # Frozen EXE: sys.executable ist die GUI – pip fehlt. Dann python vom PATH.
+        if getattr(sys, "frozen", False):
+            py = shutil.which("python") or shutil.which("py")
+            if not py:
+                raise RuntimeError(t("eng.fetch_cuda_no_pip"))
+            cmd[0] = py
+            if Path(py).name.lower() == "py":
+                cmd = [py, "-3", "-m", "pip", "download", "--only-binary=:all:", "--dest", str(tmp), *_CUDA_WHEELS]
+        proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
+        if proc.returncode != 0:
+            raise RuntimeError((proc.stderr or proc.stdout or t("eng.fetch_cuda_pip_fail"))[:400])
+        # Wheels sind zip: nvidia/.../bin/*.dll
+        for wheel in tmp.glob("*.whl"):
+            _log(cb, t("eng.fetch_extract") + f" {wheel.name}")
+            with zipfile.ZipFile(wheel, "r") as zf:
+                for name in zf.namelist():
+                    # nvidia/cublas/bin/cublas64_12.dll
+                    parts = Path(name).parts
+                    if len(parts) < 4:
+                        continue
+                    if parts[0] != "nvidia" or parts[2] != "bin":
+                        continue
+                    if not parts[-1] or name.endswith("/"):
+                        continue
+                    target = dest_root.joinpath(*parts[1:])
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    with zf.open(name) as src, open(target, "wb") as out:
+                        shutil.copyfileobj(src, out)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def ensure_cuda_libs(cb: ProgressCb = None) -> bool:
+    """cuBLAS/cudart bereitstellen (System-Link oder pip-Download). True wenn Ordner da."""
+    dest = writable_nvidia_root()
+    if (dest / "cublas" / "bin" / "cublas64_12.dll").is_file() or (
+        dest / "cublas" / "bin" / "libcublas.so.12"
+    ).is_file():
+        return True
+    for src in discover_system_nvidia_roots():
+        if _link_or_copy_nvidia(src, dest, cb):
+            return True
+    try:
+        _pip_download_cuda_wheels(dest, cb)
+    except Exception as exc:  # noqa: BLE001
+        _log(cb, t("eng.fetch_fail", err=str(exc)))
+        return False
+    return (dest / "cublas" / "bin").is_dir()

@@ -246,6 +246,22 @@ def _cublas_loadable() -> bool:
     return False
 
 
+def reset_cuda_cache() -> None:
+    global _CUDA_USABLE, _CUDA_DLL_PATHS_DONE
+    _CUDA_USABLE = None
+    _CUDA_DLL_PATHS_DONE = False
+
+
+def cuda_device_present() -> bool:
+    ensure_cuda_dll_path()
+    try:
+        import ctranslate2
+
+        return int(getattr(ctranslate2, "get_cuda_device_count", lambda: 0)() or 0) >= 1
+    except Exception:
+        return False
+
+
 def cuda_runtime_usable() -> bool:
     """GPU + CTranslate2 + cuBLAS (für Inference nötig). Ergebnis wird gecacht."""
     global _CUDA_USABLE
@@ -254,9 +270,7 @@ def cuda_runtime_usable() -> bool:
     ensure_cuda_dll_path()
     ok = False
     try:
-        import ctranslate2
-
-        if int(getattr(ctranslate2, "get_cuda_device_count", lambda: 0)() or 0) < 1:
+        if not cuda_device_present():
             ok = False
         elif not _cublas_loadable():
             ok = False
@@ -266,6 +280,25 @@ def cuda_runtime_usable() -> bool:
         ok = False
     _CUDA_USABLE = ok
     return ok
+
+
+def ensure_cuda_for_device(preferred: str = "auto", progress=None) -> None:
+    """Bei auto/cuda fehlende cuBLAS-DLLs nachziehen (System-Link oder Download)."""
+    pref = (preferred or "auto").lower()
+    if pref == "cpu":
+        return
+    if cuda_runtime_usable():
+        return
+    if not cuda_device_present():
+        return
+    try:
+        from .runtime_fetch import ensure_cuda_libs
+
+        if ensure_cuda_libs(progress):
+            reset_cuda_cache()
+            ensure_cuda_dll_path()
+    except Exception:
+        pass
 
 
 def detect_device(preferred: str = "auto") -> tuple[str, str]:
@@ -318,6 +351,8 @@ def ensure_engine_ready(
             detail = faster_whisper_import_error()
             base = t("eng.fw_missing")
             return f"{base}" + (f"\n{detail}" if detail else "")
+        if fetch:
+            ensure_cuda_for_device(device, progress)
         try:
             detect_device(device)
         except Exception as exc:  # noqa: BLE001

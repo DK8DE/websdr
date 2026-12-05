@@ -2,9 +2,9 @@
   "app.title": "Aufzeichnen – PC-Transkript",
   "app.name": "Aufzeichnen Transcript GUI",
 
-  "engine.fw_full": "faster-whisper — GPU/schnell (empfohlen)",
+  "engine.fw_full": "faster-whisper — empfohlen (GPU wenn verfügbar)",
   "engine.cpp_full": "whisper.cpp — wie auf dem Pi",
-  "engine.fw_compact": "faster-whisper (GPU)",
+  "engine.fw_compact": "faster-whisper",
   "engine.cpp_compact": "whisper.cpp (Pi)",
   "model.small_full": "small — beste Qualität (langsamer)",
   "model.base_full": "base — Kompromiss",
@@ -118,5 +118,10 @@
   "eng.fetch_download": "Download {name} …",
   "eng.fetch_extract": "Entpacke whisper-cli …",
   "eng.fetch_cli_not_in_archive": "whisper-cli nicht im Archiv",
-  "eng.fetch_fail": "Nachzug fehlgeschlagen: {err}"
+  "eng.fetch_fail": "Nachzug fehlgeschlagen: {err}",
+  "eng.fetch_cuda_link": "CUDA-Bibliotheken von lokaler Python-Installation verknüpfen …",
+  "eng.fetch_cuda_copy": "CUDA-DLLs kopieren (groß, einmalig) …",
+  "eng.fetch_cuda_pip": "CUDA-Pakete per pip laden (einmalig, ~1 GB) …",
+  "eng.fetch_cuda_no_pip": "Kein Python/pip zum CUDA-Nachzug gefunden",
+  "eng.fetch_cuda_pip_fail": "pip download der CUDA-Pakete fehlgeschlagen"
 }
