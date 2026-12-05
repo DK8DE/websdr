@@ -923,7 +923,9 @@ html[data-theme="light"] body { color: var(--text); }
   padding-left: 100%;
   color: var(--text, #e8eef4);
   font-size: .85rem;
-  animation: p-tr-marquee 36s linear infinite;
+  /* Dauer per JS an Textlänge (animationDuration); Fallback 24s */
+  animation: p-tr-marquee 24s linear infinite;
+  will-change: transform;
 }
 @keyframes p-tr-marquee {
   from { transform: translateX(0); }

@@ -13,6 +13,7 @@ from typing import Any, Optional
 from PySide6.QtCore import QObject, QThread, Signal
 
 from .engines import check_engine_ready, transcribe
+from .i18n import t
 from .ssh_bridge import SshBridge, SshBridgeError, connect_and_discover
 
 
@@ -58,7 +59,7 @@ class TranscriptWorker(QObject):
             label = f"{info.get('target')}: {info.get('rec_root')}"
             self._settings["storage_label"] = label
             self.storage_updated.emit(dict(info))
-            self.log.emit(f"Speicher: {label}")
+            self.log.emit(t("worker.storage", label=label))
         assert self._bridge is not None
         if not self._bridge.rec_root and str(s.get("ssh_recordings_root") or ""):
             self._bridge.rec_root = str(s.get("ssh_recordings_root") or "")
@@ -106,7 +107,7 @@ class TranscriptWorker(QObject):
         try:
             bridge = self._ensure_bridge(rediscover=not bool(s.get("ssh_recordings_root")))
         except Exception as exc:  # noqa: BLE001
-            self.error.emit(f"SSH: {exc}")
+            self.error.emit(t("worker.ssh", msg=exc))
             return
 
         self._work_dir.mkdir(parents=True, exist_ok=True)
@@ -120,7 +121,7 @@ class TranscriptWorker(QObject):
             jobs = list(data.get("jobs") or [])
             self.queue_updated.emit(jobs)
             if not jobs:
-                self.log.emit("Warteschlange leer.")
+                self.log.emit(t("worker.queue_empty"))
                 break
             if self._stop:
                 break
@@ -133,7 +134,7 @@ class TranscriptWorker(QObject):
                 job = claimed.get("job") or job
             except SshBridgeError as exc:
                 if "not_pending" in str(exc):
-                    self.log.emit(f"{stem}: bereits vergeben, überspringe")
+                    self.log.emit(t("worker.skip_taken", stem=stem))
                     continue
                 self.error.emit(str(exc))
                 break
@@ -143,11 +144,19 @@ class TranscriptWorker(QObject):
                     bridge.fail(stem, "stop", requeue=True)
                 except Exception:  # noqa: BLE001
                     pass
-                self.log.emit(f"{stem}: Stop – wieder in Queue")
+                self.log.emit(t("worker.stop_requeue", stem=stem))
                 break
 
             self.job_started.emit(stem)
-            self.log.emit(f"Starte {stem} ({engine}/{model}) ← {bridge.storage_target}")
+            self.log.emit(
+                t(
+                    "worker.start",
+                    stem=stem,
+                    engine=engine,
+                    model=model,
+                    target=bridge.storage_target,
+                )
+            )
             tmp_dir = self._work_dir / stem
             ok = False
             msg = ""
@@ -178,28 +187,29 @@ class TranscriptWorker(QObject):
                 ok = True
                 msg = model_id
                 done_n += 1
-                self.log.emit(f"Fertig {stem} ({model_id}, {len(segs)} Segmente)")
+                self.log.emit(
+                    t("worker.done", stem=stem, model=model_id, n=len(segs))
+                )
             except InterruptedError:
                 err_n += 0
                 msg = "stop"
-                self.log.emit(f"{stem}: Stop – wieder in Queue")
+                self.log.emit(t("worker.stop_requeue", stem=stem))
                 try:
                     bridge.fail(stem, "stop", requeue=True)
                 except Exception as fail_exc:  # noqa: BLE001
-                    self.log.emit(f"Fail-CLI: {fail_exc}")
+                    self.log.emit(t("worker.fail_cli", msg=fail_exc))
                 break
             except Exception as exc:  # noqa: BLE001
                 err_n += 1
                 msg = str(exc)
-                self.log.emit(f"Fehler {stem}: {msg}")
-                # Bekannte Env-/Decode-Fehler wieder einreihen (kein dauerhafter Content-Fehler)
+                self.log.emit(t("worker.err", stem=stem, msg=msg))
                 requeue = "metadata_errors" in msg or "ffmpeg" in msg.lower()
                 if self._stop:
                     requeue = True
                 try:
                     bridge.fail(stem, msg[:400], requeue=requeue)
                 except Exception as fail_exc:  # noqa: BLE001
-                    self.log.emit(f"Fail-CLI: {fail_exc}")
+                    self.log.emit(t("worker.fail_cli", msg=fail_exc))
             finally:
                 try:
                     shutil.rmtree(tmp_dir, ignore_errors=True)
@@ -207,7 +217,7 @@ class TranscriptWorker(QObject):
                     pass
                 self.job_finished.emit(stem, ok, msg)
 
-        self.log.emit(f"Batch Ende: ok={done_n} fehler={err_n}")
+        self.log.emit(t("worker.batch_end", ok=done_n, err=err_n))
 
 
 class WorkerThread(QThread):

@@ -174,7 +174,16 @@
   <h2>{{ _('storage.sd_h') }}</h2>
   <p class="muted">{{ _('storage.sd_help') }}</p>
   <p id="sd-status-line" class="{% if sd.status.state == 'storage_stop' %}flash err{% elif sd.status.state == 'warn' %}flash warn{% else %}muted{% endif %}">
-    {{ _('storage.sd_current') }} <span id="sd-free">{{ '%.1f'|format(sd.free_gb) }}</span> {{ _('storage.sd_gb_free') }} <span id="sd-msg">{{ sd.status.message }}</span>
+    {{ _('storage.sd_current') }} <span id="sd-free">{{ '%.1f'|format(sd.free_gb) }}</span>
+    {% if sd.total_gb %}/ <span id="sd-total">{{ '%.1f'|format(sd.total_gb) }}</span>{% endif %}
+    {{ _('storage.sd_gb_free') }} <span id="sd-msg">{{ sd.status.message }}</span>
+  </p>
+  <p id="sd-ramdisk-note" class="muted"{% if not sd.ramdisk %} hidden{% endif %}>
+    {{ _('storage.sd_ramdisk_note',
+         path=sd.path,
+         warn='%.2f'|format(sd.effective.warn_gb),
+         stop='%.2f'|format(sd.effective.stop_gb),
+         resume='%.2f'|format(sd.effective.resume_gb)) }}
   </p>
   <form method="post" data-ajax="1">
     <input type="hidden" name="section" value="sd_guard">
@@ -192,8 +201,9 @@
         <input id="check_interval_s" name="check_interval_s" type="number" step="1" min="5" value="{{ sd.cfg.check_interval_s|int }}">
       </div>
     </div>
-    <div class="actions">
-      <button class="btn" type="submit" name="action" value="save_sd">{{ _('storage.save_sd') }}</button>
+    <p class="muted">{{ _('storage.sd_cfg_help') }}</p>
+    <div class="actions" style="justify-content:flex-end">
+      <button class="btn" type="submit" name="action" value="save_sd">{{ _('common.save') }}</button>
     </div>
   </form>
 </div>
@@ -326,13 +336,29 @@
     }
     if (data.sd) {
       const free = document.getElementById('sd-free');
+      const total = document.getElementById('sd-total');
       const msg = document.getElementById('sd-msg');
       const line = document.getElementById('sd-status-line');
+      const note = document.getElementById('sd-ramdisk-note');
       if (free) free.textContent = Number(data.sd.free_gb).toFixed(1);
+      if (total && data.sd.total_gb != null) total.textContent = Number(data.sd.total_gb).toFixed(1);
       if (msg && data.sd.status) msg.textContent = data.sd.status.message || '';
       if (line && data.sd.status) {
         const st = data.sd.status.state;
         line.className = st === 'storage_stop' ? 'flash err' : st === 'warn' ? 'flash warn' : 'muted';
+      }
+      if (note) {
+        const on = !!data.sd.ramdisk;
+        note.hidden = !on;
+        if (on && data.sd.effective) {
+          const eff = data.sd.effective;
+          note.textContent = t('storage.sd_ramdisk_note', {
+            path: data.sd.path || '',
+            warn: Number(eff.warn_gb).toFixed(2),
+            stop: Number(eff.stop_gb).toFixed(2),
+            resume: Number(eff.resume_gb).toFixed(2),
+          });
+        }
       }
     }
     // Format-Form an USB-Felder anbinden

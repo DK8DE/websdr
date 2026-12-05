@@ -54,15 +54,18 @@
           <input id="record" name="record" type="checkbox" {% if relay.record %}checked{% endif %}>
           <label for="record">{{ _('relays.record') }}</label>
         </div>
-        <div class="row-check">
+        <h2 style="font-size:1rem; margin-top:1.25rem">{{ _('relay_edit.transcript_h') }}</h2>
+        <p class="muted">{{ _('relay_edit.transcript_help') }}</p>
+        <div class="row-check tr-toggle">
           <input id="transcript" name="transcript" type="checkbox" {% if relay.transcript %}checked{% endif %}>
           <label for="transcript">{{ _('relay_edit.transcript_out') }}</label>
+          <span class="tr-state" data-on="{{ _('common.on')|upper }}" data-off="{{ _('common.off')|upper }}" aria-hidden="true"></span>
         </div>
-        <div class="row-check">
+        <div class="row-check tr-toggle">
           <input id="transcript_input" name="transcript_input" type="checkbox" {% if relay.transcript_input %}checked{% endif %}>
           <label for="transcript_input">{{ _('relay_edit.transcript_in') }}</label>
+          <span class="tr-state" data-on="{{ _('common.on')|upper }}" data-off="{{ _('common.off')|upper }}" aria-hidden="true"></span>
         </div>
-        <p class="muted">{{ _('relay_edit.transcript_help') }}</p>
 
         <h2 style="font-size:1rem; margin-top:1.25rem">{{ _('relay_edit.input_h') }}</h2>
         <div class="row-check">

@@ -90,10 +90,12 @@ from storage_nas import (  # noqa: E402
     test_nas,
 )
 from sd_guard import (  # noqa: E402
+    _is_tmpfs,
     evaluate,
     free_space_gb,
     get_sd_guard_cfg,
     read_status as read_sd_status,
+    thresholds_for_path,
 )
 from sd_notify import WatchdogPinger  # noqa: E402
 from sd_notify import ready as sd_ready  # noqa: E402
@@ -867,17 +869,20 @@ def api_transcript_remote_complete():
             sidecar_written = True
     except Exception as exc:  # noqa: BLE001
         get_logger("WEB").warning("remote complete sidecar: %s", exc)
+    deliver = {}
     try:
-        from transcript_search_export import mark_search_export_dirty
+        from transcript_worker import finalize_remote_transcript
 
-        mark_search_export_dirty()
-    except Exception:
-        pass
+        deliver = finalize_remote_transcript(stem)
+    except Exception as exc:  # noqa: BLE001
+        get_logger("WEB").warning("remote complete deliver: %s", exc)
+        deliver = {"ok": False, "error": str(exc)[:160]}
     return jsonify(
         {
             "ok": True,
             "stem": stem,
             "sidecar": sidecar_written,
+            "deliver": deliver,
             "csrf": ensure_csrf(session),
         }
     )
@@ -1699,6 +1704,7 @@ def _embed_relay_rows(cfg, player: dict) -> list[dict]:
             continue
         rid = str(r.id)
         fname = embed_filename(rid)
+        stream_url = f"{base}/live-stream.php?relay={rid}" if base else ""
         rows.append(
             {
                 "id": rid,
@@ -1706,6 +1712,7 @@ def _embed_relay_rows(cfg, player: dict) -> list[dict]:
                 "file": fname,
                 "snippet": iframe_snippet(base, rid),
                 "preview_url": f"{base}/{fname}" if base else "",
+                "stream_url": stream_url,
             }
         )
     return rows
@@ -3745,6 +3752,26 @@ def api_display_audio_control():
     return jsonify(_panel_call("POST", "/control", body))
 
 
+def _storage_sd_view(cfg) -> dict[str, Any]:
+    """Status der Aufnahme-Speicherwache (Ramdisk-Schwellen wenn tmpfs)."""
+    base_cfg = get_sd_guard_cfg(cfg.raw)
+    path = cfg.recordings_dir if cfg.recordings_dir.exists() else Path.home()
+    free_gb, total_gb = free_space_gb(path)
+    eff_cfg = thresholds_for_path(path, base_cfg)
+    live = read_sd_status() or {}
+    status = evaluate(free_gb, eff_cfg, was_stopped=live.get("state") == "storage_stop")
+    ramdisk = _is_tmpfs(path)
+    return {
+        "cfg": base_cfg,
+        "effective": eff_cfg,
+        "free_gb": free_gb,
+        "total_gb": total_gb,
+        "ramdisk": ramdisk,
+        "path": str(path),
+        "status": status,
+    }
+
+
 @app.route("/storage", methods=["GET", "POST"])
 @app.route("/ftp", methods=["GET", "POST"])
 @login_required
@@ -3765,14 +3792,7 @@ def ftp_settings():
         cfg_now = _cfg()
         storage_now = get_storage(cfg_now.raw)
         ret_now = cfg_now.raw.get("retention") or {}
-        sd_cfg_now = get_sd_guard_cfg(cfg_now.raw)
-        free_now, _ = free_space_gb(
-            cfg_now.recordings_dir if cfg_now.recordings_dir.exists() else Path.home()
-        )
-        live_now = read_sd_status() or {}
-        sd_status_now = evaluate(
-            free_now, sd_cfg_now, was_stopped=live_now.get("state") == "storage_stop"
-        )
+        sd_now = _storage_sd_view(cfg_now)
         # Nach Format/Mount immer frische lsblk-Daten (neue UUID in der Dropdown-Liste)
         usb_st = status_for_config(storage_now["usb"], fresh=True)
         player_now = get_player_cfg(cfg_now.raw)
@@ -3790,11 +3810,15 @@ def ftp_settings():
                 "remote_max_files": int(ret_now.get("remote_max_files", 50000)),
             },
             "sd": {
-                "cfg": sd_cfg_now,
-                "free_gb": free_now,
+                "cfg": sd_now["cfg"],
+                "effective": sd_now["effective"],
+                "free_gb": sd_now["free_gb"],
+                "total_gb": sd_now["total_gb"],
+                "ramdisk": sd_now["ramdisk"],
+                "path": sd_now["path"],
                 "status": {
-                    "state": sd_status_now.state,
-                    "message": sd_status_now.message,
+                    "state": sd_now["status"].state,
+                    "message": sd_now["status"].message,
                 },
             },
             "player": player_now,
@@ -4154,10 +4178,6 @@ def ftp_settings():
     cfg = _cfg()
     storage = get_storage(cfg.raw)
     ret = cfg.raw.get("retention") or {}
-    sd_cfg = get_sd_guard_cfg(cfg.raw)
-    free_gb, _total = free_space_gb(cfg.recordings_dir if cfg.recordings_dir.exists() else Path.home())
-    live_sd = read_sd_status() or {}
-    sd_status = evaluate(free_gb, sd_cfg, was_stopped=live_sd.get("state") == "storage_stop")
     return render_template(
         "ftp.html",
         ftp=public_view(),
@@ -4169,7 +4189,7 @@ def ftp_settings():
             "remote_days": int(ret.get("remote_days", 60)),
             "remote_max_files": int(ret.get("remote_max_files", 50000)),
         },
-        sd={"cfg": sd_cfg, "free_gb": free_gb, "status": sd_status},
+        sd=_storage_sd_view(cfg),
         player=get_player_cfg(cfg.raw),
         test_result=test_result,
         test_ok=test_ok,

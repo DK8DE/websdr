@@ -524,7 +524,7 @@ Voraussetzungen: **HTTPS-Basis-URL**, FTP/Webspace mit **PHP**, Live eingeschalt
 | Statuszeile | Ob der Pi frische `live/status.json` liefert |
 | MP3-Stream-Link je Kanal | Dauerstream für VLC/Apps – Hoster muss lange PHP-Laufzeiten erlauben |
 
-**Besucher (volle Seite):** Gerade aktiv · Mithören · Mix · Spektrum/Wasserfall. Typische Verzögerung 2–4 s. Mit Kennwort: Live auf der vollen Seite erst nach Login. Kalender = Heatmap (mehr Aufnahmen → kräftigere Farbe).
+**Besucher (volle Seite):** Gerade aktiv · Mithören · Mix · Spektrum/Wasserfall. Typische Verzögerung 2–4 s. Freigegebene Live-Kanäle und der MP3-Dauerstream sind ohne Login nutzbar; Archiv/Markiert bleiben mit Kennwort geschützt. Kalender = Heatmap (mehr Aufnahmen → kräftigere Farbe).
 
 ### Live einbinden (iframe)
 
@@ -544,7 +544,7 @@ Unter dem Formular: **Einbinden (iframe)** – je aktivem Relais ein Snippet (`R
 
 ### Transkripte (optional)
 
-Worker unter **Dienste** (Kapitel 11); pro Relais unter **Relais → Bearbeiten** getrennte Haken **Transkript Ausgabe** und **Transkript Eingabe** (Eingabe standardmäßig aus). Text als Laufschrift im Player; Online-Suche über FTP-SQLite (Lupe). Windows-Vorab: [archiv-transkript-windows.md](archiv-transkript-windows.md).
+Worker unter **Dienste** (Kapitel 11); pro Relais unter **Relais → Bearbeiten** getrennte Haken **Transkript Ausgabe** und **Transkript Eingabe** (Eingabe standardmäßig aus). Text als Laufschrift im Player; Online-Suche über FTP-SQLite (Lupe). Windows-/Linux-PC-GUI und Fertigpaket: [archiv-transkript-windows.md](archiv-transkript-windows.md).
 
 ---
 

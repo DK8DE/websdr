@@ -524,7 +524,7 @@ Requirements: **HTTPS base URL**, FTP/web space with **PHP**, live enabled, at l
 | Status line | Whether the Pi serves fresh `live/status.json` |
 | MP3 stream link per channel | Continuous stream for VLC/apps – host must allow long PHP runtimes |
 
-**Visitors (full site):** Active now · Listen · Mix · Spectrum/waterfall. Typical delay 2–4 s. With a password: live on the full site only after login. Calendar = heat map (more recordings → stronger colour).
+**Visitors (full site):** Active now · Listen · Mix · Spectrum/waterfall. Typical delay 2–4 s. Allowed live channels and the MP3 continuous stream work without login; archive/marks stay password-protected. Calendar = heat map (more recordings → stronger colour).
 
 ### Embed live (iframe)
 
@@ -544,7 +544,7 @@ Below the form: **Embed (iframe)** – one snippet per active relay (`RELAY.html
 
 ### Transcripts (optional)
 
-Worker under **Services** (chapter 11); per relay under **Relays → Edit** separate checkboxes **Transcript output** and **Transcript input** (input off by default). Text as scrolling caption in the player; online search via FTP SQLite (magnifier). Windows pre-pass: [archiv-transkript-windows.md](archiv-transkript-windows.md).
+Worker under **Services** (chapter 11); per relay under **Relays → Edit** separate checkboxes **Transcript output** and **Transcript input** (input off by default). Text as scrolling caption in the player; online search via FTP SQLite (magnifier). Windows/Linux PC GUI and self-contained package: [archiv-transkript-windows.md](archiv-transkript-windows.md).
 
 ---
 

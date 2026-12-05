@@ -18,23 +18,14 @@ if (!defined('WEBSDR_LIVE_ENABLED') || !WEBSDR_LIVE_ENABLED) {
     http_response_code(503);
     exit('live disabled');
 }
-$pa = __DIR__ . '/player-auth.php';
-if (is_file($pa)) {
-    require_once $pa;
-}
-if (defined('WEBSDR_PLAYER_AUTH_ENABLED') && WEBSDR_PLAYER_AUTH_ENABLED) {
-    require_once __DIR__ . '/player-token.php';
-    $t = (string)($_GET['auth'] ?? '');
-    if (!websdr_check_token($t)) {
-        http_response_code(401);
-        exit('auth');
-    }
-}
+// Site-Kennwort gilt für Archiv/Player-UI – nicht für öffentliche Live-Dauerstreams.
+// Freigegebene Kanäle (WEBSDR_LIVE_RELAYS) sind bewusst ohne Login nutzbar (VLC, Radio-Apps).
 $allowed = array_values(array_filter(explode(',', defined('WEBSDR_LIVE_RELAYS') ? (string)WEBSDR_LIVE_RELAYS : '')));
 $relay = (string)($_GET['relay'] ?? '');
 if (!preg_match('/^[A-Za-z0-9_-]{1,64}$/', $relay) || !in_array($relay, $allowed, true)) {
     http_response_code(404);
-    exit('relay');
+    header('Content-Type: text/plain; charset=utf-8');
+    exit('relay not allowed');
 }
 $maxStreams = defined('WEBSDR_LIVE_STREAM_MAX') ? max(1, (int)WEBSDR_LIVE_STREAM_MAX) : 4;
 $dir = __DIR__ . '/live';

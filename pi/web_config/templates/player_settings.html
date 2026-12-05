@@ -3,11 +3,12 @@
 {% block body %}
 <div id="storage-feedback" class="storage-feedback" aria-live="polite"></div>
 
-<div class="card" data-storage-section="player">
-  <h2>{{ _('storage.webplayer') }}</h2>
-  <p class="muted">{{ _('storage.player_desc') }} {{ _('storage.player_help') }}</p>
-  <form method="post" data-ajax="1" enctype="multipart/form-data">
-    <input type="hidden" name="section" value="player">
+<form method="post" data-ajax="1" enctype="multipart/form-data" data-storage-section="player">
+  <input type="hidden" name="section" value="player">
+
+  <div class="card">
+    <h2>{{ _('storage.webplayer') }}</h2>
+    <p class="muted">{{ _('storage.player_desc') }} {{ _('storage.player_help') }}</p>
     <label class="row-check">
       <input type="checkbox" name="player_enabled" value="1" {% if player.enabled %}checked{% endif %}>
       {{ _('storage.player_enable') }}
@@ -132,22 +133,41 @@
     </label>
     <p class="muted">{{ _('storage.player_day_restore_help') }}</p>
     <p class="muted">{{ _('storage.player_day_restore_https') }}</p>
+    <div class="actions" style="justify-content:flex-end">
+      <button class="btn" type="submit" name="action" value="save_player">{{ _('common.save') }}</button>
+    </div>
+  </div>
 
-    <h3 style="margin-top:1.2rem">{{ _('storage.player_live_h') }}</h3>
+  <div class="card">
+    <h2>{{ _('storage.player_live_h') }}</h2>
     <p class="muted">{{ _('storage.player_live_help') }}</p>
     <label class="row-check">
       <input type="checkbox" name="player_live_enabled" value="1" {% if player.live_public_enabled %}checked{% endif %}>
       {{ _('storage.player_live_enable') }}
     </label>
-    <p class="muted" style="margin-bottom:.2rem">{{ _('storage.player_live_channels') }}</p>
-    {% for er in embed_relays %}
-    <label class="row-check">
-      <input type="checkbox" name="player_live_relay" value="{{ er.id }}" {% if er.id in player.live_public_relays %}checked{% endif %}>
-      {{ er.name }} <span class="muted">({{ er.id }})</span>
-      {% if player.public_https_base %}<a class="muted" href="{{ player.public_https_base }}/live-stream.php?relay={{ er.id }}" target="_blank" rel="noopener" title="{{ _('storage.player_live_stream_url') }}">MP3-Stream</a>{% endif %}
-    </label>
-    {% endfor %}
-    <label class="row-check">
+    <p class="muted channel-pick-caption">{{ _('storage.player_live_channels') }}</p>
+    <ul class="channel-pick-list" id="live-public-channels">
+      {% for er in embed_relays %}
+      <li class="channel-pick">
+        <label class="channel-pick-main">
+          <input type="checkbox" name="player_live_relay" value="{{ er.id }}" {% if er.id in player.live_public_relays %}checked{% endif %}>
+          <span class="channel-pick-body">
+            <span class="channel-pick-title">{{ er.name }}</span>
+            <span class="channel-pick-meta">
+              <code>{{ er.id }}</code>
+            </span>
+          </span>
+        </label>
+        {% if er.stream_url %}
+        <a class="btn small secondary channel-pick-action"
+           href="{{ er.stream_url }}"
+           target="_blank" rel="noopener"
+           title="{{ _('storage.player_live_stream_url') }}">MP3</a>
+        {% endif %}
+      </li>
+      {% endfor %}
+    </ul>
+    <label class="row-check" style="margin-top:.65rem">
       <input type="checkbox" name="player_live_spectrum" value="1" {% if player.live_spectrum_enabled %}checked{% endif %}>
       {{ _('storage.player_live_spectrum') }}
     </label>
@@ -200,39 +220,49 @@
         .catch(function(){ el.textContent = {{ _('storage.player_live_status_none')|tojson }}; });
     })();
     </script>
+    <div class="actions" style="justify-content:flex-end">
+      <button class="btn" type="submit" name="action" value="save_player">{{ _('common.save') }}</button>
+    </div>
+  </div>
 
-    <h3 style="margin-top:1.2rem">{{ _('storage.player_live_embed_h') }}</h3>
+  <div class="card">
+    <h2>{{ _('storage.player_live_embed_h') }}</h2>
     <p class="muted">{{ _('storage.player_live_embed_help') }}</p>
-    <p class="muted" style="margin-bottom:.2rem">{{ _('storage.player_live_embed_channels') }}</p>
+    <p class="muted channel-pick-caption">{{ _('storage.player_live_embed_channels') }}</p>
     <div id="live-embed-channels">
       {% if live_embed_channels %}
-      {% for ch in live_embed_channels %}
-      <label class="row-check">
-        <input type="checkbox" name="player_live_embed_relay" value="{{ ch.id }}" {% if ch.checked %}checked{% endif %}>
-        {{ ch.name }}
-        <span class="muted">({{ _('storage.player_live_embed_kind_out') if ch.kind == 'out' else _('storage.player_live_embed_kind_in') }} · {{ ch.id }})</span>
-      </label>
-      {% endfor %}
+      <ul class="channel-pick-list">
+        {% for ch in live_embed_channels %}
+        <li class="channel-pick {% if ch.kind == 'in' %}is-input{% else %}is-output{% endif %}">
+          <label class="channel-pick-main">
+            <input type="checkbox" name="player_live_embed_relay" value="{{ ch.id }}" {% if ch.checked %}checked{% endif %}>
+            <span class="channel-pick-body">
+              <span class="channel-pick-title">{{ ch.name }}</span>
+              <span class="channel-pick-meta">
+                <span class="badge {% if ch.kind == 'in' %}off{% else %}on{% endif %}">
+                  {{ _('storage.player_live_embed_kind_out') if ch.kind == 'out' else _('storage.player_live_embed_kind_in') }}
+                </span>
+                <code>{{ ch.id }}</code>
+              </span>
+            </span>
+          </label>
+        </li>
+        {% endfor %}
+      </ul>
       {% else %}
       <p class="muted">{{ _('storage.player_live_embed_channels_none') }}</p>
       {% endif %}
     </div>
-    <div id="live-embed-box">
-      {% if live_embed_ok and live_embed_snippet %}
-      <p>
-        <code>live.html</code>
-        {% if live_embed_preview %}
-        <a class="btn secondary" style="margin-left:0.5rem" id="live-embed-preview" href="{{ live_embed_preview }}" target="_blank" rel="noopener">{{ _('storage.player_live_embed_preview') }}</a>
-        {% endif %}
-      </p>
-      <textarea id="live-embed-snippet" readonly rows="4" class="embed-code" style="width:100%;font-family:ui-monospace,monospace;font-size:0.78rem"
-        onclick="this.select()">{{ live_embed_snippet }}</textarea>
-      {% else %}
-      <p class="muted" id="live-embed-hint">{{ _('storage.player_live_embed_need') }}</p>
-      {% endif %}
+    <p class="muted" style="margin-top:.65rem">
+      <a href="#player-embed-codes">{{ _('storage.player_live_embed_code_hint') }}</a>
+    </p>
+    <div class="actions" style="justify-content:flex-end">
+      <button class="btn" type="submit" name="action" value="save_player">{{ _('common.save') }}</button>
     </div>
+  </div>
 
-    <h3 style="margin-top:1.2rem">{{ _('storage.player_access_h') }}</h3>
+  <div class="card">
+    <h2>{{ _('storage.player_access_h') }}</h2>
     <p class="muted">{{ _('storage.player_access_help') }}</p>
     <label class="row-check">
       <input type="checkbox" name="player_access_enabled" value="1" {% if player.access_password_enabled %}checked{% endif %}>
@@ -278,81 +308,112 @@
     </div>
     <p class="muted">{{ _('storage.player_access_login_help') }}</p>
     <p class="muted">{{ _('storage.player_access_apache') }}</p>
+    <div class="actions" style="justify-content:flex-end">
+      <button class="btn" type="submit" name="action" value="save_player">{{ _('common.save') }}</button>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>{{ _('storage.player_colors_h') }}</h2>
+    <p class="muted">{{ _('storage.player_colors_help') }}</p>
     <label class="row-check">
       <input type="checkbox" name="player_bg_transparent" value="1" {% if player.bg_transparent %}checked{% endif %}>
       {{ _('storage.player_bg_transparent') }}
     </label>
-    <h3 style="margin-top:1.2rem">{{ _('storage.player_colors_h') }}</h3>
-    <p class="muted">{{ _('storage.player_colors_help') }}</p>
     {% set pc = player_colors or {} %}
-    <div class="grid2">
-      <div>
-        <p><strong>{{ _('storage.player_theme_dark') }}</strong></p>
-        {% for key in pc.color_keys or [] %}
-        <label for="color_dark_{{ key }}">{{ _('storage.player_color_' ~ key) }}</label>
-        <input id="color_dark_{{ key }}" name="color_dark_{{ key }}" type="color"
-               value="{{ pc.dark[key] }}">
-        {% endfor %}
-      </div>
-      <div>
-        <p><strong>{{ _('storage.player_theme_light') }}</strong></p>
-        {% for key in pc.color_keys or [] %}
-        <label for="color_light_{{ key }}">{{ _('storage.player_color_' ~ key) }}</label>
-        <input id="color_light_{{ key }}" name="color_light_{{ key }}" type="color"
-               value="{{ pc.light[key] }}">
-        {% endfor %}
-      </div>
-    </div>
-    <label class="row-check">
-      <input type="checkbox" name="player_colors_reset" value="1">
-      {{ _('storage.player_colors_reset') }}
-    </label>
-    <div class="embed-sites-block" id="embed-sites-block">
-      <h3 style="margin-top:1rem">{{ _('storage.player_embed_ancestors') }}</h3>
-      <p class="muted">{{ _('storage.player_embed_sites_help') }}</p>
-      <label class="row-check">
-        <input type="checkbox" name="player_embed_allow_all" id="player_embed_allow_all" value="1"
-               {% if player.embed_allow_all %}checked{% endif %}>
-        {{ _('storage.player_embed_allow_all') }}
+    <div class="color-pick-wrap">
+      <table class="color-pick-table">
+        <thead>
+          <tr>
+            <th scope="col">{{ _('storage.player_colors_col') }}</th>
+            <th scope="col">{{ _('storage.player_theme_dark') }}</th>
+            <th scope="col">{{ _('storage.player_theme_light') }}</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for key in pc.color_keys or [] %}
+          <tr>
+            <th scope="row">{{ _('storage.player_color_' ~ key) }}</th>
+            <td>
+              <input id="color_dark_{{ key }}" name="color_dark_{{ key }}" type="color"
+                     value="{{ pc.dark[key] }}" title="{{ _('storage.player_theme_dark') }} · {{ _('storage.player_color_' ~ key) }}">
+            </td>
+            <td>
+              <input id="color_light_{{ key }}" name="color_light_{{ key }}" type="color"
+                     value="{{ pc.light[key] }}" title="{{ _('storage.player_theme_light') }} · {{ _('storage.player_color_' ~ key) }}">
+            </td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+      <label class="row-check color-pick-reset">
+        <input type="checkbox" name="player_colors_reset" value="1">
+        {{ _('storage.player_colors_reset') }}
       </label>
-      <label class="row-check" id="embed-allow-all-dl-wrap" {% if not player.embed_allow_all %}hidden{% endif %}>
-        <input type="checkbox" name="player_embed_allow_all_download" value="1"
-               {% if player.embed_allow_all_download %}checked{% endif %}>
-        {{ _('storage.player_embed_allow_all_download') }}
-      </label>
-      <input type="hidden" name="player_embed_sites_json" id="player_embed_sites_json" value="">
-      <div id="embed-sites-list" {% if player.embed_allow_all %}hidden{% endif %}>
-        <div id="embed-sites-rows">
-        {% for s in player.embed_sites or [] %}
-        <div class="embed-site-row" data-origin="{{ s.origin }}" style="display:flex;flex-wrap:wrap;gap:.5rem;align-items:center;margin:.45rem 0;padding:.4rem .5rem;border:1px solid var(--line);border-radius:8px">
-          <code style="min-width:10rem">{{ s.origin }}</code>
-          <label class="row-check" style="margin:0"><input type="checkbox" class="es-archive" value="1" {% if s.archive %}checked{% endif %}> {{ _('storage.player_embed_site_archive') }}</label>
-          <label class="row-check" style="margin:0"><input type="checkbox" class="es-live" value="1" {% if s.live %}checked{% endif %}> {{ _('storage.player_embed_site_live') }}</label>
-          <label class="row-check" style="margin:0"><input type="checkbox" class="es-download" value="1" {% if s.download %}checked{% endif %}> {{ _('storage.player_embed_site_download') }}</label>
-          <button type="button" class="btn small danger embed-site-remove">{{ _('storage.player_embed_site_remove') }}</button>
-        </div>
-        {% endfor %}
-        </div>
-        <div style="display:flex;flex-wrap:wrap;gap:.4rem;margin-top:.5rem;align-items:end">
-          <div style="flex:1;min-width:12rem">
-            <label for="embed_site_add_url">{{ _('storage.player_embed_site_add') }}</label>
-            <input id="embed_site_add_url" type="url" placeholder="https://example.org" autocomplete="off">
-          </div>
-          <button type="button" class="btn secondary" id="embed-site-add-btn">{{ _('storage.player_embed_site_add_btn') }}</button>
-        </div>
-        <p class="muted">{{ _('storage.player_embed_site_add_help') }}</p>
-      </div>
     </div>
     <p class="muted">{{ _('storage.player_branding_ftp_help') }}</p>
-    <div class="actions">
-      <button class="btn" type="submit" name="action" value="save_player">{{ _('storage.save_player') }}</button>
-      <a class="btn secondary" id="player-open-link" href="{{ url_for('player.index') }}" target="_blank" rel="noopener"
-         {% if not player.enabled %}hidden{% endif %}>{{ _('storage.player_open') }}</a>
+    <div class="actions" style="justify-content:flex-end">
+      <button class="btn" type="submit" name="action" value="save_player">{{ _('common.save') }}</button>
     </div>
-  </form>
+  </div>
 
-  <h3 style="margin-top:1.4rem">{{ _('storage.player_embed_h') }}</h3>
+  <div class="card embed-sites-block" id="embed-sites-block">
+    <h2>{{ _('storage.player_embed_ancestors') }}</h2>
+    <p class="muted">{{ _('storage.player_embed_sites_help') }}</p>
+    <label class="row-check">
+      <input type="checkbox" name="player_embed_allow_all" id="player_embed_allow_all" value="1"
+             {% if player.embed_allow_all %}checked{% endif %}>
+      {{ _('storage.player_embed_allow_all') }}
+    </label>
+    <label class="row-check" id="embed-allow-all-dl-wrap" {% if not player.embed_allow_all %}hidden{% endif %}>
+      <input type="checkbox" name="player_embed_allow_all_download" value="1"
+             {% if player.embed_allow_all_download %}checked{% endif %}>
+      {{ _('storage.player_embed_allow_all_download') }}
+    </label>
+    <input type="hidden" name="player_embed_sites_json" id="player_embed_sites_json" value="">
+    <div id="embed-sites-list" {% if player.embed_allow_all %}hidden{% endif %}>
+      <div id="embed-sites-rows">
+      {% for s in player.embed_sites or [] %}
+      <div class="embed-site-row" data-origin="{{ s.origin }}" style="display:flex;flex-wrap:wrap;gap:.5rem;align-items:center;margin:.45rem 0;padding:.4rem .5rem;border:1px solid var(--line);border-radius:8px">
+        <code style="min-width:10rem">{{ s.origin }}</code>
+        <label class="row-check" style="margin:0"><input type="checkbox" class="es-archive" value="1" {% if s.archive %}checked{% endif %}> {{ _('storage.player_embed_site_archive') }}</label>
+        <label class="row-check" style="margin:0"><input type="checkbox" class="es-live" value="1" {% if s.live %}checked{% endif %}> {{ _('storage.player_embed_site_live') }}</label>
+        <label class="row-check" style="margin:0"><input type="checkbox" class="es-download" value="1" {% if s.download %}checked{% endif %}> {{ _('storage.player_embed_site_download') }}</label>
+        <button type="button" class="btn small danger embed-site-remove">{{ _('storage.player_embed_site_remove') }}</button>
+      </div>
+      {% endfor %}
+      </div>
+      <div style="display:flex;flex-wrap:wrap;gap:.4rem;margin-top:.5rem;align-items:end">
+        <div style="flex:1;min-width:12rem">
+          <label for="embed_site_add_url">{{ _('storage.player_embed_site_add') }}</label>
+          <input id="embed_site_add_url" type="url" placeholder="https://example.org" autocomplete="off">
+        </div>
+        <button type="button" class="btn secondary" id="embed-site-add-btn">{{ _('storage.player_embed_site_add_btn') }}</button>
+      </div>
+      <p class="muted">{{ _('storage.player_embed_site_add_help') }}</p>
+    </div>
+    <div class="actions" style="justify-content:flex-end">
+      <button class="btn" type="submit" name="action" value="save_player">{{ _('common.save') }}</button>
+    </div>
+  </div>
+</form>
+
+<div class="card" id="player-embed-codes">
+  <h2>{{ _('storage.player_embed_h') }}</h2>
   <p class="muted">{{ _('storage.player_embed_help') }}</p>
+  <div id="live-embed-box" class="embed-snip" style="margin:0.8rem 0">
+    {% if live_embed_ok and live_embed_snippet %}
+    <p><strong>{{ _('storage.player_live_embed_title') }}</strong> · <code>live.html</code>
+      {% if live_embed_preview %}
+      <a class="btn secondary" style="margin-left:0.5rem" id="live-embed-preview" href="{{ live_embed_preview }}" target="_blank" rel="noopener">{{ _('storage.player_live_embed_preview') }}</a>
+      {% endif %}
+    </p>
+    <textarea id="live-embed-snippet" readonly rows="4" class="embed-code" style="width:100%;font-family:ui-monospace,monospace;font-size:0.78rem"
+      onclick="this.select()">{{ live_embed_snippet }}</textarea>
+    {% else %}
+    <p class="muted" id="live-embed-hint">{{ _('storage.player_live_embed_need') }}</p>
+    {% endif %}
+  </div>
   {% if embed_relays %}
   {% for er in embed_relays %}
   <div class="embed-snip" style="margin:0.8rem 0">
@@ -368,6 +429,10 @@
   {% else %}
   <p class="muted">{{ _('storage.player_embed_none') }}</p>
   {% endif %}
+  <div class="actions" style="justify-content:flex-end">
+    <a class="btn secondary" id="player-open-link" href="{{ url_for('player.index') }}" target="_blank" rel="noopener"
+       {% if not player.enabled %}hidden{% endif %}>{{ _('storage.player_open_page') }}</a>
+  </div>
 </div>
 
 {% endblock %}
@@ -428,15 +493,25 @@
       if (!data.live_embed_channels.length) {
         chBox.innerHTML = '<p class="muted">' + t('storage.player_live_embed_channels_none') + '</p>';
       } else {
-        chBox.innerHTML = data.live_embed_channels.map(function (ch) {
-          const kind = ch.kind === 'in'
+        chBox.innerHTML = '<ul class="channel-pick-list">' + data.live_embed_channels.map(function (ch) {
+          const isIn = ch.kind === 'in';
+          const kind = isIn
             ? t('storage.player_live_embed_kind_in')
             : t('storage.player_live_embed_kind_out');
-          return '<label class="row-check"><input type="checkbox" name="player_live_embed_relay" value="'
-            + String(ch.id).replace(/"/g, '') + '"' + (ch.checked ? ' checked' : '') + '> '
-            + String(ch.name || ch.id).replace(/</g, '&lt;')
-            + ' <span class="muted">(' + kind + ' · ' + String(ch.id).replace(/</g, '&lt;') + ')</span></label>';
-        }).join('');
+          const id = String(ch.id || '').replace(/"/g, '');
+          const name = String(ch.name || ch.id || '').replace(/</g, '&lt;');
+          const idSafe = id.replace(/</g, '&lt;');
+          return '<li class="channel-pick ' + (isIn ? 'is-input' : 'is-output') + '">'
+            + '<label class="channel-pick-main">'
+            + '<input type="checkbox" name="player_live_embed_relay" value="' + id + '"'
+            + (ch.checked ? ' checked' : '') + '>'
+            + '<span class="channel-pick-body">'
+            + '<span class="channel-pick-title">' + name + '</span>'
+            + '<span class="channel-pick-meta">'
+            + '<span class="badge ' + (isIn ? 'off' : 'on') + '">' + kind + '</span>'
+            + '<code>' + idSafe + '</code>'
+            + '</span></span></label></li>';
+        }).join('') + '</ul>';
       }
     }
     const box = document.getElementById('live-embed-box');
@@ -444,7 +519,7 @@
       const prev = data.live_embed_preview
         ? '<a class="btn secondary" style="margin-left:0.5rem" id="live-embed-preview" href="' + data.live_embed_preview + '" target="_blank" rel="noopener">' + t('storage.player_live_embed_preview') + '</a>'
         : '';
-      box.innerHTML = '<p><code>live.html</code>' + prev + '</p>'
+      box.innerHTML = '<p><strong>' + t('storage.player_live_embed_title') + '</strong> · <code>live.html</code>' + prev + '</p>'
         + '<textarea id="live-embed-snippet" readonly rows="4" class="embed-code" style="width:100%;font-family:ui-monospace,monospace;font-size:0.78rem" onclick="this.select()"></textarea>';
       const ta = document.getElementById('live-embed-snippet');
       if (ta) ta.value = data.live_embed_snippet;

@@ -181,13 +181,24 @@ def cmd_complete(args: argparse.Namespace) -> int:
     except Exception as exc:  # noqa: BLE001
         print(json.dumps({"ok": True, "stem": stem, "sidecar": False, "sidecar_error": str(exc)[:160]}))
         return 0
+    deliver: dict[str, Any] = {}
     try:
-        from transcript_search_export import mark_search_export_dirty
+        from transcript_worker import finalize_remote_transcript
 
-        mark_search_export_dirty()
-    except Exception:
-        pass
-    print(json.dumps({"ok": True, "stem": stem, "sidecar": sidecar_written}))
+        deliver = finalize_remote_transcript(stem)
+    except Exception as exc:  # noqa: BLE001
+        deliver = {"ok": False, "error": str(exc)[:160]}
+    print(
+        json.dumps(
+            {
+                "ok": True,
+                "stem": stem,
+                "sidecar": sidecar_written,
+                "deliver": deliver,
+            },
+            ensure_ascii=False,
+        )
+    )
     return 0
 
 

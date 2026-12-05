@@ -11,12 +11,14 @@ import sys
 from pathlib import Path
 from typing import Any, Optional
 
-_HERE = Path(__file__).resolve().parent
-_TOOLS = _HERE.parent
-_REPO = _TOOLS.parent
-_BIN = _TOOLS / "bin"
-_MODELS = _TOOLS / "models"
-_PI = _REPO / "pi"
+from .i18n import t
+from .paths import (
+    bin_dir,
+    ensure_runtime_env,
+    models_dir,
+    nvidia_bundle_dirs,
+    pi_code_dir,
+)
 
 MODELS = ("tiny", "base", "small")
 _FW_SAMPLE_RATE = 16000
@@ -27,8 +29,8 @@ _CUDA_DLL_PATHS_DONE = False
 
 
 def _nvidia_cuda_bin_dirs() -> list[Path]:
-    """pip-Pakete nvidia-cublas-cu12 / nvidia-cuda-runtime-cu12 legen DLLs unter nvidia/*/bin ab."""
-    dirs: list[Path] = []
+    """pip-Pakete + Bundle-nvidia/*/bin."""
+    dirs: list[Path] = list(nvidia_bundle_dirs())
     try:
         import site
 
@@ -44,16 +46,34 @@ def _nvidia_cuda_bin_dirs() -> list[Path]:
         if not nvidia.is_dir():
             continue
         for sub in ("cublas", "cuda_runtime", "cuda_nvrtc", "cudnn"):
-            bin_dir = nvidia / sub / "bin"
-            if bin_dir.is_dir():
-                dirs.append(bin_dir)
-    return dirs
+            bin_d = nvidia / sub / "bin"
+            if bin_d.is_dir():
+                dirs.append(bin_d)
+    # dedupe
+    seen: set[str] = set()
+    out: list[Path] = []
+    for d in dirs:
+        s = str(d)
+        if s not in seen:
+            seen.add(s)
+            out.append(d)
+    return out
 
 
 def ensure_cuda_dll_path() -> None:
-    """cuBLAS/cudart aus pip für CTranslate2 sichtbar machen (Windows DLL-Suche)."""
+    """cuBLAS/cudart aus pip/Bundle für CTranslate2 sichtbar machen."""
     global _CUDA_DLL_PATHS_DONE
-    if _CUDA_DLL_PATHS_DONE or os.name != "nt":
+    if _CUDA_DLL_PATHS_DONE:
+        return
+    if os.name != "nt":
+        # Linux: LD_LIBRARY_PATH für Bundle-Libs
+        bins = _nvidia_cuda_bin_dirs()
+        if bins:
+            parts = (os.environ.get("LD_LIBRARY_PATH") or "").split(os.pathsep)
+            prepend = [str(d) for d in bins if str(d) not in parts]
+            if prepend:
+                os.environ["LD_LIBRARY_PATH"] = os.pathsep.join(prepend + parts)
+        _CUDA_DLL_PATHS_DONE = True
         return
     bins = _nvidia_cuda_bin_dirs()
     if not bins:
@@ -76,29 +96,33 @@ def ensure_cuda_dll_path() -> None:
 
 
 def ensure_tools_path() -> None:
-    bin_s = str(_BIN)
+    ensure_runtime_env()
+    b = bin_dir()
+    bin_s = str(b)
     path = os.environ.get("PATH") or ""
     if bin_s not in path.split(os.pathsep):
         os.environ["PATH"] = bin_s + os.pathsep + path
     try:
-        if hasattr(os, "add_dll_directory") and _BIN.is_dir():
-            os.add_dll_directory(str(_BIN))
+        if hasattr(os, "add_dll_directory") and b.is_dir():
+            os.add_dll_directory(str(b))
     except OSError:
         pass
     ensure_cuda_dll_path()
-    if str(_PI) not in sys.path:
-        sys.path.insert(0, str(_PI))
+    pi = pi_code_dir()
+    if pi.is_dir() and str(pi) not in sys.path:
+        sys.path.insert(0, str(pi))
 
 
 def _ffmpeg_bin() -> str:
     ensure_tools_path()
-    local = _BIN / ("ffmpeg.exe" if os.name == "nt" else "ffmpeg")
+    b = bin_dir()
+    local = b / ("ffmpeg.exe" if os.name == "nt" else "ffmpeg")
     if local.is_file():
         return str(local)
     found = shutil.which("ffmpeg")
     if found:
         return found
-    raise RuntimeError(f"ffmpeg fehlt (erwartet unter {_BIN})")
+    raise RuntimeError(t("eng.ffmpeg_missing", path=str(b)))
 
 
 def load_audio_f32_mono(path: Path, sample_rate: int = _FW_SAMPLE_RATE):
@@ -126,9 +150,9 @@ def load_audio_f32_mono(path: Path, sample_rate: int = _FW_SAMPLE_RATE):
     proc = subprocess.run(cmd, capture_output=True, check=False)
     if proc.returncode != 0:
         err = (proc.stderr or b"").decode("utf-8", errors="replace").strip()
-        raise RuntimeError(err or f"ffmpeg exit {proc.returncode}")
+        raise RuntimeError(err or t("eng.ffmpeg_exit", code=proc.returncode))
     if not proc.stdout:
-        raise RuntimeError("ffmpeg lieferte keine Audiodaten")
+        raise RuntimeError(t("eng.ffmpeg_empty"))
     return np.frombuffer(proc.stdout, dtype=np.float32).copy()
 
 
@@ -158,7 +182,6 @@ def _cublas_loadable() -> bool:
                 return True
             except OSError:
                 continue
-        # absoluter Pfad aus pip-Paket
         for d in _nvidia_cuda_bin_dirs():
             dll = d / "cublas64_12.dll"
             if dll.is_file():
@@ -202,10 +225,7 @@ def detect_device(preferred: str = "auto") -> tuple[str, str]:
     cuda_ok = cuda_runtime_usable()
     if pref == "cuda":
         if not cuda_ok:
-            raise RuntimeError(
-                "CUDA angefordert, aber cuBLAS fehlt "
-                "(CUDA Toolkit 12 installieren oder Gerät=CPU wählen)"
-            )
+            raise RuntimeError(t("eng.cuda_need"))
         return "cuda", "float16"
     if cuda_ok:
         return "cuda", "float16"
@@ -216,33 +236,41 @@ def ggml_model_path(model: str) -> Path:
     model = (model or "small").lower()
     if model not in MODELS:
         model = "small"
-    return _MODELS / f"ggml-{model}.bin"
+    return models_dir() / f"ggml-{model}.bin"
+
+
+def _whisper_cli() -> Path:
+    b = bin_dir()
+    cli = b / ("whisper-cli.exe" if os.name == "nt" else "whisper-cli")
+    if cli.is_file():
+        return cli
+    alt = b / "whisper-cli"
+    if alt.is_file():
+        return alt
+    return cli
 
 
 def check_engine_ready(engine: str, model: str, device: str = "auto") -> str:
     """Leerer String = OK, sonst Fehlermeldung."""
     model = (model or "small").lower()
     if model not in MODELS:
-        return f"Unbekanntes Modell: {model}"
+        return t("eng.unknown_model", model=model)
     engine = (engine or "faster_whisper").lower()
     if engine == "faster_whisper":
         if not faster_whisper_available():
-            return "faster-whisper ist nicht installiert (pip install faster-whisper)"
+            return t("eng.fw_missing")
         try:
             detect_device(device)
         except Exception as exc:  # noqa: BLE001
             return str(exc)
         return ""
-    # whisper.cpp
     ensure_tools_path()
-    cli = _BIN / "whisper-cli.exe"
+    cli = _whisper_cli()
     if not cli.is_file():
-        cli = _BIN / "whisper-cli"
-    if not cli.is_file():
-        return f"whisper-cli fehlt unter {_BIN}"
+        return t("eng.cli_missing", path=str(bin_dir()))
     mp = ggml_model_path(model)
     if not mp.is_file():
-        return f"Modell fehlt: {mp}"
+        return t("eng.model_missing", path=str(mp))
     return ""
 
 
@@ -250,13 +278,13 @@ def _segments_from_fw(segments_iter) -> tuple[str, list[dict[str, Any]]]:
     parts: list[str] = []
     segs: list[dict[str, Any]] = []
     for seg in segments_iter:
-        t = str(getattr(seg, "text", "") or "").strip()
-        if not t:
+        t_ = str(getattr(seg, "text", "") or "").strip()
+        if not t_:
             continue
         start_s = float(getattr(seg, "start", 0.0) or 0.0)
         end_s = float(getattr(seg, "end", start_s) or start_s)
-        parts.append(t)
-        segs.append({"start_s": start_s, "end_s": end_s, "text": t})
+        parts.append(t_)
+        segs.append({"start_s": start_s, "end_s": end_s, "text": t_})
     text = " ".join(parts).strip()
     return text, segs
 
@@ -281,6 +309,7 @@ def transcribe_faster_whisper(
     threads: int = 4,
 ) -> tuple[bool, str, list[dict[str, Any]], str]:
     global _FW_MODEL, _FW_KEY, _CUDA_USABLE
+    ensure_tools_path()
     model = (model or "small").lower()
     if model not in MODELS:
         model = "small"
@@ -288,12 +317,9 @@ def transcribe_faster_whisper(
     dev, ctype = detect_device(pref)
     key = (model, dev, ctype)
     if _FW_MODEL is None or _FW_KEY != key:
-        # Erstaufruf kann Modell von HuggingFace laden (einmalig, ggf. Minuten)
         _FW_MODEL = _load_fw_model(model, dev, ctype, threads)
         _FW_KEY = key
     assert _FW_MODEL is not None
-    # Decode außerhalb von PyAV: faster-whisper 1.2.x ruft av.open(..., metadata_errors=)
-    # auf, was mit PyAV 19+ bricht.
     audio = load_audio_f32_mono(Path(mp3))
     try:
         segments_iter, _info = _FW_MODEL.transcribe(
@@ -308,7 +334,6 @@ def transcribe_faster_whisper(
         cuda_lib_missing = "cublas" in msg.lower() or "cudnn" in msg.lower()
         if not (dev == "cuda" and cuda_lib_missing and pref != "cuda"):
             raise
-        # auto/cuda-Probe lag: Treiber da, Toolkit fehlt → CPU
         _CUDA_USABLE = False
         _FW_MODEL = None
         _FW_KEY = None
@@ -342,10 +367,8 @@ def transcribe_whisper_cpp(
         model = "small"
     mp = ggml_model_path(model)
     if not mp.is_file():
-        return False, "", [], f"Modell fehlt: {mp}"
-    binary = _BIN / "whisper-cli.exe"
-    if not binary.is_file():
-        binary = _BIN / "whisper-cli"
+        return False, "", [], t("eng.model_missing", path=str(mp))
+    binary = _whisper_cli()
     cfg = {
         "enabled": True,
         "language": language or "de",
@@ -358,7 +381,7 @@ def transcribe_whisper_cpp(
     }
     ok, text, segs, err_or_model = transcribe_mp3(Path(mp3), cfg)
     if not ok:
-        return False, "", [], str(err_or_model or "whisper.cpp Fehler")
+        return False, "", [], str(err_or_model or t("eng.cpp_fail"))
     info = str(err_or_model or "")
     if info.startswith("SKIP:"):
         return True, "", [], f"empty:{info[5:].strip()[:40]}"

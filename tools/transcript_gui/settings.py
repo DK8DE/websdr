@@ -12,6 +12,7 @@ from typing import Any
 ENGINES = ("faster_whisper", "whisper_cpp")
 MODELS = ("small", "base", "tiny")
 DEVICES = ("auto", "cuda", "cpu")
+UI_LANGS = ("system", "de", "en")
 
 DEFAULTS: dict[str, Any] = {
     "pi_host": "192.168.0.40",
@@ -28,8 +29,13 @@ DEFAULTS: dict[str, Any] = {
     "model": "small",
     "device": "auto",
     "language": "de",
+    "ui_lang": "system",
     "threads": max(1, min(8, (os.cpu_count() or 4) - 1)),
     "write_local_sidecar": False,
+    # Queue-Polling & Auto-Abarbeiten
+    "auto_refresh_sec": 10,
+    "auto_process_enabled": False,
+    "auto_process_threshold": 4,
     # Legacy-Felder (werden beim Laden gemappt)
     "pi_port": 8088,
     "pi_https": False,
@@ -80,7 +86,18 @@ def load_settings() -> dict[str, Any]:
         data["threads"] = max(1, min(16, int(data.get("threads") or 4)))
     except (TypeError, ValueError):
         data["threads"] = 4
+    try:
+        data["auto_refresh_sec"] = max(5, min(120, int(data.get("auto_refresh_sec") or 10)))
+    except (TypeError, ValueError):
+        data["auto_refresh_sec"] = 10
+    try:
+        data["auto_process_threshold"] = max(1, min(500, int(data.get("auto_process_threshold") or 4)))
+    except (TypeError, ValueError):
+        data["auto_process_threshold"] = 4
+    data["auto_process_enabled"] = bool(data.get("auto_process_enabled"))
     data["ssh_user"] = str(data.get("ssh_user") or "dk8de").strip() or "dk8de"
+    ui = str(data.get("ui_lang") or "system").strip().lower()
+    data["ui_lang"] = ui if ui in UI_LANGS else "system"
     return data
 
 

@@ -1613,28 +1613,53 @@ class RelayPlayer {
       }
       const offsetS = Math.max(0, (this.t - r.start) / 1000);
       let line = "";
-      const segs = data.segments || [];
+      const segs = Array.isArray(data.segments) ? data.segments : [];
       for (const s of segs) {
         const a = +s.start_s || 0;
         const b = +s.end_s || a;
-        if (offsetS >= a - 0.05 && offsetS <= b + 0.15) {
+        if (offsetS >= a - 0.05 && offsetS <= b + 0.35) {
           line = String(s.text || "").trim();
           break;
         }
       }
-      if (!line) line = String(data.text || r.transcriptShort || "").trim();
+      // Kein Gesamtext in der Laufschrift: zu lang → gleiche Worte rasen unlesbar durch.
+      // Stattdessen letztes/ nächstes Segment halten, sonst nur Kurztext.
+      if (!line && segs.length) {
+        let lastPast = null;
+        let nextUp = null;
+        for (const s of segs) {
+          const a = +s.start_s || 0;
+          const b = +s.end_s || a;
+          const t = String(s.text || "").trim();
+          if (!t) continue;
+          if (b <= offsetS) lastPast = s;
+          if (nextUp == null && a > offsetS) nextUp = s;
+        }
+        if (lastPast) {
+          const end = +lastPast.end_s || +lastPast.start_s || 0;
+          if (offsetS - end <= 12) line = String(lastPast.text || "").trim();
+        }
+        if (!line && nextUp) {
+          const start = +nextUp.start_s || 0;
+          if (start - offsetS <= 4) line = String(nextUp.text || "").trim();
+        }
+      }
+      if (!line) line = String(r.transcriptShort || "").trim();
       if (!line) {
         box.hidden = true;
+        this._trShown = "";
         return;
       }
       box.hidden = false;
       if (line !== this._trShown) {
         this._trShown = line;
         span.textContent = line;
-        // Animation neu starten
+        // Lesbare Geschwindigkeit: ~12 Zeichen/s, begrenzt
+        const durS = Math.max(14, Math.min(48, Math.round(line.length / 12)));
         span.style.animation = "none";
         void span.offsetWidth;
         span.style.animation = "";
+        span.style.animationDuration = `${durS}s`;
       }
     };
     if (r.transcriptShort && !r.transcript) {

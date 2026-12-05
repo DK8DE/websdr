@@ -19,7 +19,7 @@ import threading
 import time
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from pathlib import Path
-from typing import Optional
+from typing import Any, Optional
 
 from runtime_home import HOME
 
@@ -385,10 +385,109 @@ def _refresh_index_and_deliver(
     _upload_ftp_sidecar(day_dir, stem, row, rec_root, raw)
 
 
+def finalize_remote_transcript(stem: str) -> dict[str, Any]:
+    """
+    Nach PC-/Remote-Complete: Index + Such-Export + FTP-Sidecar (wenn Website/FTP aktiv).
+    Sidecar muss bereits neben der Aufnahme liegen.
+    """
+    stem = str(stem or "").strip()
+    out: dict[str, Any] = {
+        "ok": False,
+        "stem": stem,
+        "ftp_sidecar": False,
+        "index": False,
+    }
+    if not stem:
+        out["error"] = "stem"
+        return out
+    row = db.get_recording(stem)
+    if row is None:
+        out["error"] = "recording_missing"
+        return out
+    try:
+        from config_loader import load_config
+
+        cfg = load_config()
+        rec_root = Path(cfg.recordings_dir)
+        raw = cfg.raw
+    except Exception as exc:  # noqa: BLE001
+        out["error"] = f"config: {exc}"[:160]
+        return out
+    day_dir = db.locate_dir(rec_root, row)
+    try:
+        meta_name = row["meta"] if "meta" in row.keys() else f"{stem}.json"
+        out["index"] = (day_dir / meta_name).is_file()
+        # Sidecar-Upload-Ergebnis direkt mitnehmen (eine FTP-Session)
+        meta_ok = out["index"]
+        if meta_ok:
+            try:
+                from json_index import update_index_after_recording
+
+                update_index_after_recording(day_dir / meta_name)
+            except Exception as exc:  # noqa: BLE001
+                log.debug("Index nach Remote-Transkript: %s", exc)
+        try:
+            from transcript_search_export import mark_search_export_dirty
+
+            mark_search_export_dirty()
+        except Exception:
+            pass
+        out["ftp_sidecar"] = bool(_upload_ftp_sidecar(day_dir, stem, row, rec_root, raw))
+        out["ok"] = True
+    except Exception as exc:  # noqa: BLE001
+        out["error"] = str(exc)[:200]
+        log.warning("%s: finalize_remote_transcript: %s", stem, exc)
+    return out
+
+
+def _ensure_sidecar_from_db(day_dir: Path, stem: str) -> Path | None:
+    """Sidecar-Datei aus DB schreiben, falls fehlend (für FTP-Nachzug)."""
+    local = sidecar_path(day_dir, stem)
+    if local.is_file():
+        return local
+    tr = db.get_transcript(stem)
+    if tr is None:
+        return None
+    segs = [
+        {
+            "start_s": float(r["start_s"] or 0),
+            "end_s": float(r["end_s"] or 0),
+            "text": str(r["text"] or ""),
+        }
+        for r in db.list_transcript_segments(stem)
+    ]
+    try:
+        return write_sidecar(
+            local,
+            stem=stem,
+            text=str(tr["text"] or ""),
+            segments=segs,
+            lang=str(tr["lang"] or ""),
+            model=str(tr["model"] or ""),
+        )
+    except OSError as exc:
+        log.warning("%s: Sidecar aus DB schreiben: %s", stem, exc)
+        return None
+
+
 def catchup_ftp_sidecars(
-    rec_root: Path, raw: dict | None, *, limit: int = 500
-) -> int:
-    """Erledigte Transkripte: Sidecar auf FTP nachliefern (Backfill nach Bugfix)."""
+    rec_root: Path,
+    raw: dict | None,
+    *,
+    limit: int = 500,
+    write_missing: bool = True,
+    update_index: bool = True,
+) -> dict[str, int]:
+    """
+    Erledigte Transkripte: Sidecar auf FTP nachliefern.
+    write_missing: fehlende Dateien aus der DB erzeugen.
+    Returns: {scanned, written, uploaded, skipped, errors}
+    """
+    from ftp_creds import load_cred
+    from ftp_upload import Remote, remote_recording_dir
+    from json_index import update_index_after_recording
+
+    lim = max(1, min(20000, int(limit or 500)))
     rows = db.get_conn().execute(
         """SELECT t.stem
            FROM transcripts t
@@ -396,26 +495,76 @@ def catchup_ftp_sidecars(
            WHERE t.status='done'
            ORDER BY t.updated_utc DESC
            LIMIT ?""",
-        (int(limit),),
+        (lim,),
     ).fetchall()
-    ok = 0
-    for r in rows:
-        stem = str(r["stem"])
-        row = db.get_recording(stem)
-        if row is None:
-            continue
-        d = db.locate_dir(rec_root, row)
-        meta_path = d / row["meta"]
-        if meta_path.is_file():
-            try:
-                from json_index import update_index_after_recording
+    stats = {"scanned": 0, "written": 0, "uploaded": 0, "skipped": 0, "errors": 0}
+    try:
+        rem_ctx = Remote(load_cred())
+    except Exception as exc:  # noqa: BLE001
+        log.warning("FTP Catch-up: kein Remote (%s)", exc)
+        return {**stats, "errors": len(rows)}
 
-                update_index_after_recording(meta_path)
-            except Exception:
-                pass
-        if _upload_ftp_sidecar(d, stem, row, rec_root, raw):
-            ok += 1
-    return ok
+    with rem_ctx as rem:
+        for r in rows:
+            stem = str(r["stem"])
+            stats["scanned"] += 1
+            row = db.get_recording(stem)
+            if row is None:
+                stats["skipped"] += 1
+                continue
+            d = db.locate_dir(rec_root, row)
+            side = _find_sidecar_file(d, stem, row, rec_root, raw)
+            if side is None and write_missing:
+                side = _ensure_sidecar_from_db(d, stem)
+                if side is not None:
+                    stats["written"] += 1
+            if side is None:
+                stats["skipped"] += 1
+                continue
+            _mirror_sidecar_local(d, stem, side)
+            local = sidecar_path(d, stem)
+            upload_src = local if local.is_file() else side
+            if update_index:
+                meta_path = d / (row["meta"] if "meta" in row.keys() else f"{stem}.json")
+                if meta_path.is_file():
+                    try:
+                        update_index_after_recording(meta_path)
+                    except Exception:
+                        pass
+            try:
+                rdir = remote_recording_dir(row["relay"], row["day"])
+                rem.put(upload_src, f"{rdir}/{upload_src.name}", atomic=True)
+                stats["uploaded"] += 1
+            except Exception as exc:  # noqa: BLE001
+                stats["errors"] += 1
+                log.warning("%s: FTP Catch-up: %s", stem, exc)
+            if stats["scanned"] % 25 == 0 or stats["scanned"] == len(rows):
+                msg = (
+                    f"catchup progress scanned={stats['scanned']}/{len(rows)} "
+                    f"written={stats['written']} uploaded={stats['uploaded']} "
+                    f"skipped={stats['skipped']} errors={stats['errors']}"
+                )
+                log.info("%s", msg)
+                print(msg, flush=True)
+
+    try:
+        from transcript_search_export import mark_search_export_dirty, ensure_search_export
+        from config_loader import load_config
+
+        mark_search_export_dirty()
+        ensure_search_export(load_config())
+    except Exception as exc:  # noqa: BLE001
+        log.warning("Search-Export nach Catch-up: %s", exc)
+
+    log.info(
+        "FTP-Sidecar Catch-up: scanned=%s written=%s uploaded=%s skipped=%s errors=%s",
+        stats["scanned"],
+        stats["written"],
+        stats["uploaded"],
+        stats["skipped"],
+        stats["errors"],
+    )
+    return stats
 
 
 def run_backfill(cfg: dict, raw: dict | None = None) -> dict:
@@ -670,9 +819,9 @@ def main() -> int:
     rec_root = _recordings_root(raw)
 
     if args.catchup_ftp_sidecars is not None:
-        n = catchup_ftp_sidecars(rec_root, raw, limit=int(args.catchup_ftp_sidecars))
-        log.info("FTP-Sidecar-Catchup: %d hochgeladen (Limit %s)", n, args.catchup_ftp_sidecars)
-        return 0 if n >= 0 else 1
+        stats = catchup_ftp_sidecars(rec_root, raw, limit=int(args.catchup_ftp_sidecars))
+        log.info("FTP-Sidecar-Catchup: %s (Limit %s)", stats, args.catchup_ftp_sidecars)
+        return 0 if int(stats.get("errors") or 0) == 0 else 1
 
     if args.import_sidecars:
         # Import auch bei disabled erlaubt (Archiv vom PC)

@@ -539,6 +539,185 @@ tr[data-svc="db"] .svc-actions .btn {
   gap: .3rem;
   margin-top: .35rem;
 }
+
+/* Farben (kompakt: Dunkel/Hell nebeneinander) */
+.color-pick-wrap {
+  margin: .35rem 0 .75rem;
+  max-width: 28rem;
+}
+.color-pick-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: .88rem;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  overflow: hidden;
+  background: color-mix(in srgb, var(--input-bg, var(--card)) 90%, transparent);
+}
+.color-pick-table th,
+.color-pick-table td {
+  padding: .28rem .45rem;
+  border-bottom: 1px solid var(--line);
+  vertical-align: middle;
+}
+.color-pick-table thead th {
+  font-size: .75rem;
+  font-weight: 650;
+  text-transform: uppercase;
+  letter-spacing: .03em;
+  color: var(--muted);
+  background: var(--status-bg);
+  text-align: center;
+}
+.color-pick-table thead th:first-child {
+  text-align: left;
+}
+.color-pick-table tbody th {
+  font-weight: 550;
+  text-align: left;
+  color: var(--text);
+  white-space: nowrap;
+}
+.color-pick-table tbody tr:last-child th,
+.color-pick-table tbody tr:last-child td {
+  border-bottom: none;
+}
+.color-pick-table td {
+  width: 4.2rem;
+  text-align: center;
+}
+.color-pick-table input[type="color"] {
+  width: 2.4rem;
+  height: 1.55rem;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: transparent;
+  cursor: pointer;
+  vertical-align: middle;
+}
+.color-pick-reset {
+  margin-top: .45rem;
+}
+
+/* Kanal-Auswahl (Live / Embed) */
+.channel-pick-caption {
+  margin: .85rem 0 .35rem;
+}
+.channel-pick-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: .4rem;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--input-bg, var(--card)) 88%, transparent);
+  padding: .45rem;
+}
+.channel-pick {
+  display: flex;
+  align-items: center;
+  gap: .55rem;
+  margin: 0;
+  padding: .45rem .55rem;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: var(--card, #fff);
+}
+html[data-theme="dark"] .channel-pick {
+  background: color-mix(in srgb, var(--card) 92%, #000);
+}
+.channel-pick:hover {
+  border-color: var(--line);
+}
+.channel-pick.is-input {
+  margin-left: .65rem;
+  border-left: 3px solid color-mix(in srgb, var(--muted) 55%, var(--line));
+}
+.channel-pick.is-output {
+  border-left: 3px solid color-mix(in srgb, var(--ok) 55%, var(--line));
+}
+.channel-pick.empty {
+  padding: .7rem .8rem;
+  border: none;
+  background: transparent;
+}
+.channel-pick-main {
+  display: flex;
+  align-items: flex-start;
+  gap: .65rem;
+  flex: 1 1 auto;
+  min-width: 0;
+  margin: 0;
+  cursor: pointer;
+}
+.channel-pick-main input[type="checkbox"] {
+  margin-top: .28rem;
+  flex: none;
+}
+.channel-pick-body {
+  display: flex;
+  flex-direction: column;
+  gap: .2rem;
+  min-width: 0;
+}
+.channel-pick-title {
+  font-weight: 650;
+  line-height: 1.25;
+  color: var(--text);
+}
+.channel-pick-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .35rem .5rem;
+  font-size: .82rem;
+  color: var(--muted);
+}
+.channel-pick-meta code {
+  font-size: .78rem;
+  padding: .05rem .35rem;
+  border-radius: 4px;
+  background: var(--status-bg);
+  border: 1px solid var(--line);
+}
+.channel-pick-action {
+  flex: none;
+  white-space: nowrap;
+}
+.channel-pick-main:has(input:checked) .channel-pick-title {
+  color: var(--ok);
+}
+.row-check.tr-toggle {
+  align-items: center;
+  gap: .55rem;
+}
+.row-check.tr-toggle .tr-state {
+  flex: none;
+  min-width: 2.6rem;
+  padding: .12rem .45rem;
+  border-radius: 999px;
+  font-size: .72rem;
+  font-weight: 700;
+  letter-spacing: .02em;
+  text-align: center;
+  border: 1px solid var(--line);
+  background: var(--status-bg);
+  color: var(--muted);
+}
+.row-check.tr-toggle .tr-state::after {
+  content: attr(data-off);
+}
+.row-check.tr-toggle:has(input:checked) .tr-state {
+  background: var(--ok-soft);
+  color: var(--ok);
+  border-color: color-mix(in srgb, var(--ok) 35%, var(--line));
+}
+.row-check.tr-toggle:has(input:checked) .tr-state::after {
+  content: attr(data-on);
+}
 .relay-input-row {
   display: flex;
   align-items: center;
