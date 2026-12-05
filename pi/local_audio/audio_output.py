@@ -6,8 +6,6 @@ from __future__ import annotations
 
 import logging
 import math
-import os
-import select
 import struct
 import subprocess
 import threading
@@ -451,16 +449,13 @@ class AlsaOutputSink:
             )
             # Pipe klein halten (Standard 64 KB = 2 s!): sonst läuft der Worker der Karte davon,
             # die Latenz steigt und Lücken werden als Stille-Blöcke eingefügt.
+            # Blocking lassen: voller Pipe taktet den Worker (~Echtzeit). Hang-Schutz in _write_aplay.
             try:
                 import fcntl
 
-                fd = self._aplay.stdin.fileno()
-                fcntl.fcntl(fd, 1031, 4096)  # F_SETPIPE_SZ
-                # Nonblock: voller Pipe darf den Display-Prozess nicht ewig blockieren
-                flags = fcntl.fcntl(fd, fcntl.F_GETFL)
-                fcntl.fcntl(fd, fcntl.F_SETFL, flags | os.O_NONBLOCK)
+                fcntl.fcntl(self._aplay.stdin.fileno(), 1031, 8192)  # F_SETPIPE_SZ (~0.25 s @16 kHz)
             except Exception as e:  # pragma: no cover
-                log.debug("aplay stdin flags: %s", e)
+                log.debug("F_SETPIPE_SZ: %s", e)
             self._device = plug
             self._last_device_ok = True
             self._error = ""
@@ -569,25 +564,32 @@ class AlsaOutputSink:
         self._close_aplay()
 
     def _write_aplay(self, pcm: bytes) -> None:
-        """Nonblocking schreiben; bei vollem Pipe kurz warten, sonst aplay neu."""
+        """
+        Blockierendes Schreiben (Pipe = Takt).
+        Hängt aplay >2 s (Gerät weg/tot), Prozess schließen → write bricht ab, Worker öffnet neu.
+        """
         assert self._aplay is not None and self._aplay.stdin is not None
-        fd = self._aplay.stdin.fileno()
-        view = memoryview(pcm)
-        offset = 0
-        deadline = time.monotonic() + 0.35
-        while offset < len(view):
-            if self._stop.is_set():
-                return
+        stdin = self._aplay.stdin
+        err: list[BaseException] = []
+        done = threading.Event()
+
+        def _do() -> None:
             try:
-                n = os.write(fd, view[offset:])
-                if n:
-                    offset += n
-                    continue
-            except BlockingIOError:
-                pass
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                raise TimeoutError("aplay stdin voll / blockiert")
-            ready, _, _ = select.select([], [fd], [], min(0.05, remaining))
-            if not ready:
-                raise TimeoutError("aplay stdin Timeout")
+                stdin.write(pcm)
+                stdin.flush()
+            except BaseException as e:  # noqa: BLE001
+                err.append(e)
+            finally:
+                done.set()
+
+        t = threading.Thread(target=_do, name="alsa-write", daemon=True)
+        t.start()
+        if done.wait(2.0):
+            if err:
+                raise err[0]
+            return
+        # Echter Hang (nicht normales Backpressure) – aplay killen, damit write() frei wird
+        log.warning("aplay write hängt >2s – Neustart der Ausgabe")
+        self._close_aplay()
+        done.wait(0.5)
+        raise TimeoutError("aplay write hang")

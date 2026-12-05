@@ -1046,7 +1046,7 @@
   "storage.player_https_embed_warn": "Für Embed-Code und Vorschau die öffentliche Basis-URL setzen.",
   "storage.player_embed_ancestors": "Erlaubte Embed-Domains",
   "storage.player_embed_ancestors_help": "Leer = alle Domains. Sonst eine Domain pro Zeile (z. B. https://example.org). Braucht Apache mit mod_headers.",
-  "storage.player_embed_sites_help": "Kennwort schützt nur die volle Player-Seite. Embeds (Archiv/Live) freigeben über Domains – nur Basis-URL, z. B. https://dk8.de (ohne Pfad). Braucht Apache mit mod_headers für frame-ancestors.",
+  "storage.player_embed_sites_help": "Kennwort schützt nur die volle Player-Seite. Embeds (Archiv/Live) freigeben über Domains – nur Basis-URL, z. B. https://example.org (ohne Pfad). Braucht Apache mit mod_headers für frame-ancestors.",
   "storage.player_embed_allow_all": "Alle Domains erlauben",
   "storage.player_embed_allow_all_download": "Download in Embeds erlauben (bei allen Domains)",
   "storage.player_embed_site_archive": "Archiv-Player",
