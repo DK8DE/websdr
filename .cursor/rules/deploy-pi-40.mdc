@@ -1,21 +1,21 @@
 ---
-description: Nach Code-Änderungen immer auf Pi 192.168.0.41 deployen
+description: Nach Code-Änderungen immer auf Pi 192.168.0.40 deployen
 alwaysApply: true
 ---
 
-# Deploy auf Raspberry Pi .41
+# Deploy auf Raspberry Pi .40
 
 Nach relevanten Code-Änderungen (besonders `pi/`, Display, Audio, Web-Config, i18n) **immer** auf den Pi deployen – nicht nur lokal lassen.
 
 ## Ziel
 
-- Host: `192.168.0.41`
+- Host: `192.168.0.40`
 - User: `dk8de`
 - App: `~/websdr/` (`bin/` = Python aus `pi/`, `site/` = Webplayer)
 
 ## Ablauf
 
-1. Geänderte Dateien per `scp` nach `dk8de@192.168.0.41:websdr/...` spiegeln (Pfad unter `pi/` → `websdr/bin/`).
+1. Geänderte Dateien per `scp`/`pscp` nach `dk8de@192.168.0.40:websdr/...` spiegeln (Pfad unter `pi/` → `websdr/bin/`).
 2. Betroffene Dienste neu starten, typisch:
    - Display/Audio: `sudo systemctl restart websdr-display`
    - Web-UI: `sudo systemctl restart websdr-web`
