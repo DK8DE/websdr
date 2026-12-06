@@ -46,6 +46,7 @@ tools/bin/
 tools/models/
 tools/tmp/
 tools/logs/
+tools/hf_cache/
 tools/transcript_gui/hf_cache/
 tools/transcript_gui/build_pyi/
 tools/transcript_gui/_staging_bin/

@@ -99,11 +99,116 @@ def cmd_storage(_: argparse.Namespace) -> int:
     return 0
 
 
+def _mp3_search_roots(cfg) -> list[Path]:
+    """Ramdisk + NAS/USB rec/ – wo die PC-GUI die Datei finden kann."""
+    from storage_fs import is_mount_usable, target_root
+    from storage_targets import DEFAULT_STORAGE, get_storage
+
+    roots: list[Path] = []
+    seen: set[str] = set()
+
+    def _add(p: Path) -> None:
+        key = str(p)
+        if key in seen:
+            return
+        seen.add(key)
+        roots.append(p)
+
+    _add(Path(cfg.recordings_dir))
+    st = get_storage(cfg.raw)
+    for key in ("nas", "usb"):
+        tcfg = dict(st.get(key) or {})
+        if not bool(tcfg.get("enabled")):
+            continue
+        mp = str(tcfg.get("mount_point") or DEFAULT_STORAGE[key]["mount_point"])
+        subdir = str(tcfg.get("subdir") or DEFAULT_STORAGE[key]["subdir"] or "websdr")
+        uuid = str(tcfg.get("uuid") or "") if key == "usb" else ""
+        ok, _msg = is_mount_usable(Path(mp), expect_uuid=uuid)
+        if not ok and key == "usb" and uuid:
+            ok, _msg = is_mount_usable(Path(mp))
+        if ok:
+            _add(target_root(mp, subdir) / "rec")
+    return roots
+
+
+def resolve_mp3_path(stem: str) -> tuple[Path | None, dict[str, Any]]:
+    """Absolute MP3-Pfad suchen (Ramdisk, dann NAS/USB)."""
+    import db
+
+    stem = str(stem or "").strip()
+    meta: dict[str, Any] = {"stem": stem}
+    if not stem:
+        return None, meta
+    row = db.get_recording(stem)
+    if row is None:
+        meta["error"] = "unknown_stem"
+        return None, meta
+    cfg = _cfg()
+    mp3_name = Path(str(row["mp3"] or f"{stem}.mp3")).name
+    meta.update(
+        {
+            "relay": str(row["relay"] or ""),
+            "day": str(row["day"] or ""),
+            "mp3": mp3_name,
+            "rel_dir": str(row["rel_dir"] or ""),
+        }
+    )
+    # Primär: locate_dir (Ramdisk/Legacy)
+    d = db.locate_dir(Path(cfg.recordings_dir), row)
+    cand = d / mp3_name
+    if cand.is_file():
+        meta["root"] = str(d)
+        return cand, meta
+    # Explizit alle Speicher-Wurzeln
+    rel = str(row["rel_dir"] or "")
+    relay = str(row["relay"] or "")
+    day = str(row["day"] or "")
+    for root in _mp3_search_roots(cfg):
+        for sub in (
+            root / rel if rel else None,
+            root / relay / day if relay and day else None,
+            root,
+        ):
+            if sub is None:
+                continue
+            p = sub / mp3_name
+            if p.is_file():
+                meta["root"] = str(sub)
+                return p, meta
+    meta["error"] = "mp3_missing"
+    return None, meta
+
+
 def cmd_queue(args: argparse.Namespace) -> int:
     import db
 
+    # Hängende PC-/Worker-Claims wieder sichtbar machen
+    stale_s = getattr(args, "stale_s", 600)
+    if stale_s is None:
+        stale_s = 600
+    stale = db.reset_stale_running_transcripts(max_age_s=float(stale_s))
     jobs = db.list_pending_transcripts_oldest(int(args.limit or 200))
-    print(json.dumps({"ok": True, "count": len(jobs), "jobs": jobs}, ensure_ascii=False))
+    print(
+        json.dumps(
+            {"ok": True, "count": len(jobs), "stale_requeued": int(stale), "jobs": jobs},
+            ensure_ascii=False,
+        )
+    )
+    return 0
+
+
+def cmd_resolve(args: argparse.Namespace) -> int:
+    stem = str(args.stem or "").strip()
+    path, meta = resolve_mp3_path(stem)
+    if path is None:
+        print(json.dumps({"ok": False, **meta}, ensure_ascii=False))
+        return 1
+    print(
+        json.dumps(
+            {"ok": True, "path": str(path), "size": path.stat().st_size, **meta},
+            ensure_ascii=False,
+        )
+    )
     return 0
 
 
@@ -131,6 +236,12 @@ def cmd_claim(args: argparse.Namespace) -> int:
                 "rel_dir": str(row["rel_dir"] or ""),
             }
         )
+    path, meta = resolve_mp3_path(stem)
+    if path is not None:
+        job["mp3_path"] = str(path)
+        job["mp3_size"] = path.stat().st_size
+    elif meta.get("error"):
+        job["mp3_resolve_error"] = str(meta.get("error"))
     print(json.dumps({"ok": True, "job": job}, ensure_ascii=False))
     return 0
 
@@ -228,7 +339,17 @@ def main(argv: list[str] | None = None) -> int:
 
     p_q = sub.add_parser("queue")
     p_q.add_argument("--limit", type=int, default=200)
+    p_q.add_argument(
+        "--stale-s",
+        type=float,
+        default=600,
+        help="running älter als N Sekunden → pending (0=alle)",
+    )
     p_q.set_defaults(func=cmd_queue)
+
+    p_r = sub.add_parser("resolve")
+    p_r.add_argument("stem")
+    p_r.set_defaults(func=cmd_resolve)
 
     p_c = sub.add_parser("claim")
     p_c.add_argument("stem")

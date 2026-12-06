@@ -220,27 +220,42 @@ _CUDA_USABLE: bool | None = None
 
 
 def _cublas_loadable() -> bool:
-    """True wenn cuBLAS-DLL ladbar ist (GPU-Treiber allein reicht nicht)."""
-    if os.name != "nt":
-        return True
+    """True wenn cuBLAS ladbar ist (GPU-Treiber allein reicht nicht)."""
     ensure_cuda_dll_path()
     try:
         import ctypes
 
-        for name in ("cublas64_12.dll", "cublas64_11.dll", "cublas64_10.dll"):
+        if os.name == "nt":
+            for name in ("cublas64_12.dll", "cublas64_11.dll", "cublas64_10.dll"):
+                try:
+                    ctypes.WinDLL(name)
+                    return True
+                except OSError:
+                    continue
+            for d in _nvidia_cuda_bin_dirs():
+                dll = d / "cublas64_12.dll"
+                if dll.is_file():
+                    try:
+                        ctypes.WinDLL(str(dll))
+                        return True
+                    except OSError:
+                        continue
+            return False
+        # Linux: libcublas aus pip-nvidia oder System
+        for name in ("libcublas.so.12", "libcublas.so.11", "libcublas.so"):
             try:
-                ctypes.WinDLL(name)
+                ctypes.CDLL(name)
                 return True
             except OSError:
                 continue
         for d in _nvidia_cuda_bin_dirs():
-            dll = d / "cublas64_12.dll"
-            if dll.is_file():
-                try:
-                    ctypes.WinDLL(str(dll))
-                    return True
-                except OSError:
-                    continue
+            for pat in ("libcublas.so.12", "libcublas.so.11", "libcublas.so*"):
+                for dll in sorted(d.glob(pat)):
+                    try:
+                        ctypes.CDLL(str(dll))
+                        return True
+                    except OSError:
+                        continue
     except Exception:
         return False
     return False

@@ -66,6 +66,8 @@ Start: `dist/Aufzeichnen-Transcript/Aufzeichnen-Transcript.sh`
 
 NVIDIA-**Treiber** (für GPU) ist nicht im Paket und muss auf dem Ziel-PC ggf. separat installiert sein. CPU-Betrieb braucht keinen Treiber.
 
+**GPU unter Linux:** wie unter Windows – Slim-Release enthält keine CUDA-Libs (~1 GB). Bei NVIDIA-GPU + Treiber verknüpft/lädt die App cuBLAS beim ersten Lauf (lokales `pip`-`nvidia-*` oder Download). Alternativ Full-Build (`TRANSCRIPT_GUI_SLIM=0`) mit `requirements.txt`, oder manuell: `pip install nvidia-cublas-cu12 nvidia-cuda-runtime-cu12 nvidia-cuda-nvrtc-cu12` und Ordner `nvidia/` neben dem Binary bzw. in `LD_LIBRARY_PATH`. Anzeige dann `cuda / float16`.
+
 ## Lauf auf dem Share (CLI ohne GUI)
 
 ```powershell

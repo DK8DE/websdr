@@ -212,34 +212,101 @@ class SshBridge:
             raise SshBridgeError(str(data.get("error") or "fail"))
         return data
 
+    def resolve_mp3(self, stem: str) -> dict[str, Any]:
+        py = self._python()
+        cli = self._cli()
+        return self._exec_json(
+            f"{shlex.quote(py)} {shlex.quote(cli)} resolve {shlex.quote(stem)}"
+        )
+
+    def _download_remote_file(self, remote: str, dest: Path) -> None:
+        """Datei holen: zuerst per SSH auf /tmp stagen (CIFS-SFTP ist unzuverlässig), dann SFTP."""
+        if self._client is None or self._sftp is None:
+            self.connect()
+        assert self._client is not None and self._sftp is not None
+        stem = Path(remote).stem.replace(" ", "_")[:80] or "audio"
+        staged = f"/tmp/aufzeichnen_tr_{stem}.mp3"
+        # cp auf lokales Pi-FS – SFTP von CIFS/NAS hängt oder liefert ENOENT
+        copy_cmd = (
+            f"test -f {shlex.quote(remote)} && "
+            f"cp -f {shlex.quote(remote)} {shlex.quote(staged)} && "
+            f"chmod a+r {shlex.quote(staged)}"
+        )
+        _stdin, stdout, stderr = self._client.exec_command(copy_cmd, timeout=120)
+        code = stdout.channel.recv_exit_status()
+        err = stderr.read().decode("utf-8", errors="replace").strip()
+        if code != 0:
+            raise SshBridgeError(err or f"stage-cp exit {code}: {remote}")
+        try:
+            self._sftp.get(staged, str(dest))
+        finally:
+            try:
+                self._sftp.remove(staged)
+            except Exception:
+                try:
+                    self._client.exec_command(f"rm -f {shlex.quote(staged)}", timeout=20)
+                except Exception:
+                    pass
+        if not dest.is_file() or dest.stat().st_size <= 0:
+            raise SshBridgeError(f"Download leer: {remote}")
+
     def fetch_mp3(self, job: dict[str, Any], dest_dir: Path) -> Path:
         if self._sftp is None:
             self.connect()
         assert self._sftp is not None
         if not self.rec_root:
             self.discover_storage()
+        stem = str(job.get("stem") or "").strip()
         relay = str(job.get("relay") or "").strip()
         day = str(job.get("day") or "").strip()
-        mp3 = Path(str(job.get("mp3") or f"{job.get('stem')}.mp3")).name
+        mp3 = Path(str(job.get("mp3") or f"{stem}.mp3")).name
         rel_dir = str(job.get("rel_dir") or "").strip().replace("\\", "/")
         candidates: list[str] = []
+        # 1) vom Pi aufgelöster Pfad (Ramdisk oder NAS)
+        abs_path = str(job.get("mp3_path") or "").strip()
+        if abs_path:
+            candidates.append(abs_path)
+        if stem:
+            try:
+                resolved = self.resolve_mp3(stem)
+                if resolved.get("ok") and resolved.get("path"):
+                    candidates.append(str(resolved["path"]))
+            except Exception:
+                pass
         if rel_dir:
             candidates.append(f"{self.rec_root}/{rel_dir}/{mp3}")
         if relay and day:
             candidates.append(f"{self.rec_root}/{relay}/{day}/{mp3}")
+        # Ramdisk-Layout ohne rec/
+        if relay and day:
+            candidates.append(f"/mnt/websdr-ram/{relay}/{day}/{mp3}")
+            candidates.append(f"/mnt/websdr-ram/{rel_dir}/{mp3}" if rel_dir else "")
         candidates.append(f"{self.rec_root}/{mp3}")
+        # dedupe
+        seen: set[str] = set()
+        uniq: list[str] = []
+        for c in candidates:
+            c = (c or "").strip().replace("\\", "/")
+            if not c or c in seen:
+                continue
+            seen.add(c)
+            uniq.append(c)
         dest_dir = Path(dest_dir)
         dest_dir.mkdir(parents=True, exist_ok=True)
         dest = dest_dir / mp3
         last = ""
-        for remote in candidates:
+        for remote in uniq:
             try:
-                self._sftp.get(remote, str(dest))
+                self._download_remote_file(remote, dest)
                 if dest.is_file() and dest.stat().st_size > 0:
                     return dest
             except Exception as exc:  # noqa: BLE001
                 last = str(exc)
-        raise SshBridgeError(f"MP3 per SFTP nicht gefunden ({last or 'n/a'})")
+                dest.unlink(missing_ok=True)
+        raise SshBridgeError(
+            f"MP3 per SFTP nicht gefunden ({last or 'n/a'}); "
+            f"versucht: {', '.join(uniq[:4])}"
+        )
 
 
 def connect_and_discover(settings: dict[str, Any]) -> tuple[SshBridge, dict[str, Any]]:
