@@ -184,5 +184,3 @@ Dieses Projekt steht unter der **Apache License 2.0**:
 [https://www.apache.org/licenses/LICENSE-2.0](https://www.apache.org/licenses/LICENSE-2.0)
 
 Vollständiger Lizenztext: Datei [`LICENSE`](LICENSE).
-
-Amateurfunk-Projekt. Keine Passwörter, FTP-Zugänge oder private IPs ins Repository.
