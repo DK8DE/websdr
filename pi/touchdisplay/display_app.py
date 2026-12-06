@@ -961,14 +961,26 @@ class DisplayApp:
         fp.stop()
 
     def _player_shift_days(self, delta_days: int) -> None:
-        """Zeitfenster um ganze UTC-Tage verschieben (Archiv-Navigation)."""
+        """Zeitfenster um ganze Kalendertage in der Config-Zeitzone verschieben.
+
+        Dateipfade bleiben UTC; nur die Anzeige-/Scrub-Position wandert um ±1 Tag lokal.
+        """
         try:
             delta = int(delta_days)
         except (TypeError, ValueError):
             return
         if not delta:
             return
-        self._player_state.t_ms = int(self._player_state.t_ms) + delta * 24 * 3600 * 1000
+        try:
+            from datetime import timedelta
+
+            from time_ctl import zoneinfo_display
+
+            zi = zoneinfo_display()
+            dt = datetime.fromtimestamp(int(self._player_state.t_ms) / 1000.0, tz=zi)
+            self._player_state.t_ms = int((dt + timedelta(days=delta)).timestamp() * 1000)
+        except Exception:
+            self._player_state.t_ms = int(self._player_state.t_ms) + delta * 24 * 3600 * 1000
         self._player_state.clear_cache()
         # Wiedergabe an neuer Position fortsetzen, falls aktiv
         st = self.file_player.status() if self.file_player else {}
@@ -1830,9 +1842,14 @@ class DisplayApp:
         wf_count = self._wf_page_count(len(relays)) if relays else 1
         if self._wf_page >= wf_count:
             self._wf_page = max(0, wf_count - 1)
-        now_dt = datetime.now().astimezone()
+        try:
+            from time_ctl import zoneinfo_display
+
+            now_dt = datetime.now(zoneinfo_display())
+        except Exception:
+            now_dt = datetime.now().astimezone()
         clock_local = now_dt.strftime("%H:%M")
-        clock_utc = now_dt.astimezone(timezone.utc).strftime("%H:%M")
+        clock_utc = datetime.now(timezone.utc).strftime("%H:%M")
         astat = self.audio.status() if self.audio else {}
         monitored = {str(x) for x in (astat.get("monitored_relays") or [])}
         active_id = str(astat.get("relay_id") or "")

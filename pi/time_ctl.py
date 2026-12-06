@@ -132,7 +132,7 @@ def ntp_brief() -> dict[str, Any]:
     show = _timedatectl_show()
     servers, _src = read_ntp_servers()
     return {
-        "timezone": show.get("Timezone") or "",
+        "timezone": display_timezone() or show.get("Timezone") or "",
         "ntp_enabled": show.get("NTP", "").lower() in ("yes", "true", "1"),
         "ntp_synchronized": show.get("NTPSynchronized", "").lower() in ("yes", "true", "1"),
         "ntp_servers": servers,
@@ -181,6 +181,36 @@ def config_timezone(raw: Optional[dict[str, Any]] = None) -> str:
 def display_timezone() -> str:
     """Anzeige-Zeitzone: Config-Seite (`time.timezone`) vor System-Zeitzone."""
     return config_timezone() or system_timezone()
+
+
+def zoneinfo_display():
+    """ZoneInfo für Anzeigen (Config-Zeitzone); Dateinamen bleiben UTC."""
+    from zoneinfo import ZoneInfo
+
+    name = (display_timezone() or "Europe/Berlin").strip() or "Europe/Berlin"
+    try:
+        return ZoneInfo(name)
+    except Exception:
+        try:
+            return ZoneInfo("Europe/Berlin")
+        except Exception:
+            from datetime import timezone as _tz
+
+            return _tz.utc
+
+
+def format_ms_display(ms: int | float, fmt: str = "%Y-%m-%d  %H:%M") -> str:
+    """UTC-Epoch-ms → Anzeige-String in Config-Zeitzone."""
+    from datetime import datetime, timezone as _tz
+
+    try:
+        return (
+            datetime.fromtimestamp(float(ms) / 1000.0, tz=_tz.utc)
+            .astimezone(zoneinfo_display())
+            .strftime(fmt)
+        )
+    except Exception:
+        return "—"
 
 
 def list_common_zones() -> list[str]:

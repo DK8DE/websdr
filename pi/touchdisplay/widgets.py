@@ -1085,9 +1085,16 @@ def draw_player_page(
         return 0
 
     try:
-        clock = datetime.fromtimestamp(t_ms / 1000.0, tz=timezone.utc).strftime("%Y-%m-%d  %H:%M")
+        from time_ctl import format_ms_display
+
+        clock = format_ms_display(t_ms, "%Y-%m-%d  %H:%M")
     except Exception:
-        clock = "—"
+        try:
+            clock = datetime.fromtimestamp(t_ms / 1000.0, tz=timezone.utc).strftime(
+                "%Y-%m-%d  %H:%M"
+            )
+        except Exception:
+            clock = "—"
 
     first = scroll // row_h
     y = top - (scroll % row_h)
