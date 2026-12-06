@@ -11,6 +11,12 @@ if [[ "${TRANSCRIPT_GUI_SLIM:-}" == "1" || "${SKIP_WHISPER:-}" == "1" ]]; then
   SKIP_WHISPER=1
 fi
 
+ARCH="$(uname -m 2>/dev/null || echo x86_64)"
+case "$ARCH" in
+  aarch64|arm64) FF_ARCH="arm64" ;;
+  *) FF_ARCH="x64" ;;
+esac
+
 _is_xz() {
   # xz-Magic: FD 37 7A 58 5A 00
   local f="$1"
@@ -28,26 +34,49 @@ _download() {
 
 fetch_ffmpeg() {
   if [[ -x "$BIN/ffmpeg" ]]; then
-    echo "ffmpeg vorhanden"
-    return
+    # Verhindert x64-Binary auf ARM-Runner (oder umgekehrt) aus Cache/Rest
+    if command -v file >/dev/null 2>&1; then
+      local info
+      info="$(file -b "$BIN/ffmpeg" 2>/dev/null || true)"
+      if [[ "$FF_ARCH" == "arm64" ]] && echo "$info" | grep -qiE 'x86-64|Intel 80386'; then
+        echo "ffmpeg falsch (x86 auf ARM) – neu laden"
+        rm -f "$BIN/ffmpeg" "$BIN/ffprobe"
+      elif [[ "$FF_ARCH" == "x64" ]] && echo "$info" | grep -qiE 'aarch64|ARM'; then
+        echo "ffmpeg falsch (ARM auf x86) – neu laden"
+        rm -f "$BIN/ffmpeg" "$BIN/ffprobe"
+      else
+        echo "ffmpeg vorhanden ($FF_ARCH)"
+        return
+      fi
+    else
+      echo "ffmpeg vorhanden"
+      return
+    fi
   fi
   local tmp archive
   tmp="$(mktemp -d)"
   trap 'rm -rf "$tmp"' RETURN
   archive="$tmp/ffmpeg.tar.xz"
 
-  # Primär: BtbN/FFmpeg-Builds (zuverlässig von GitHub Actions)
-  # Fallback: johnvansickle (manchmal HTML/Down → xz-Fehler)
-  local urls=(
-    "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-n8.1-latest-linux64-gpl-8.1.tar.xz"
-    "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-linux64-gpl.tar.xz"
-    "https://johnvansickle.com/ffmpeg/releases/ffmpeg-release-amd64-static.tar.xz"
-  )
+  local urls=()
+  if [[ "$FF_ARCH" == "arm64" ]]; then
+    urls=(
+      "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-n8.1-latest-linuxarm64-gpl-8.1.tar.xz"
+      "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-linuxarm64-gpl.tar.xz"
+      "https://johnvansickle.com/ffmpeg/releases/ffmpeg-release-arm64-static.tar.xz"
+    )
+  else
+    urls=(
+      "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-n8.1-latest-linux64-gpl-8.1.tar.xz"
+      "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-linux64-gpl.tar.xz"
+      "https://johnvansickle.com/ffmpeg/releases/ffmpeg-release-amd64-static.tar.xz"
+    )
+  fi
 
   local ok=0
   local url
   for url in "${urls[@]}"; do
-    echo "Download ffmpeg static ..."
+    echo "Download ffmpeg static ($FF_ARCH) ..."
     if ! _download "$url" "$archive"; then
       echo "  Download fehlgeschlagen, nächste Quelle …"
       rm -f "$archive"
@@ -55,7 +84,6 @@ fetch_ffmpeg() {
     fi
     if ! _is_xz "$archive"; then
       echo "  Kein xz-Archiv (evtl. HTML/Fehlerseite), nächste Quelle …"
-      # kurze Diagnose ohne Secrets
       head -c 120 "$archive" | tr -cd '[:print:]\n' || true
       echo
       rm -f "$archive"
@@ -77,7 +105,7 @@ fetch_ffmpeg() {
     cp -f "$fp" "$BIN/ffprobe"
     chmod +x "$BIN/ffprobe"
   fi
-  echo "ffmpeg OK → $BIN/ffmpeg"
+  echo "ffmpeg OK → $BIN/ffmpeg ($FF_ARCH)"
 }
 
 build_whisper() {
@@ -105,6 +133,7 @@ build_whisper() {
   rm -rf "$tmp"
 }
 
+echo "== ci_fetch_bins arch=$ARCH ($FF_ARCH)"
 fetch_ffmpeg
 build_whisper
 echo "OK tools/bin/linux:"

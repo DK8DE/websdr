@@ -178,7 +178,7 @@ die Windows-PC-Transkript-GUI (Zip/EXE) und die Linux-GUI (`tar.gz`).
 
 ## PC-Transkript CLI (Linux, ohne GUI)
 
-Für Server/SSH ohne Desktop. Dieselbe Config wie die GUI: `~/.config/Aufzeichnen/transcript_gui.json`. Fehlt die Config, melden `run`/`status`, dass zuerst `setup` nötig ist.
+Dieselbe Config wie die GUI: `~/.config/Aufzeichnen/transcript_gui.json`. Fehlt die Config, melden `run`/`status`, dass zuerst `setup` nötig ist.
 
 Aus dem Repo:
 
@@ -188,6 +188,16 @@ python -m tools.transcript_gui.cli setup   # Textual-TUI (Pis, User/PW, Engine)
 python -m tools.transcript_gui.cli run     # Live-Log; Ctrl+C = Stop
 python -m tools.transcript_gui.cli status
 ```
+
+Release-Pakete (GitHub Actions / `tools/transcript_gui/build_linux_cli.sh`):
+
+| Datei | Ziel |
+|---|---|
+| `Aufzeichnen-Transcript-cli-…-linux-x64.tar.gz` | Intel/AMD-PC |
+| `Aufzeichnen-Transcript-cli-…-linux-arm64.tar.gz` | Raspberry Pi 4/5 (64-bit), ARM-Server |
+
+Start (ohne `sudo`): `./Aufzeichnen-Transcript-cli.sh setup|run|status`
+
 ---
 
 ## Lizenz

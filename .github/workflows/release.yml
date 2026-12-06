@@ -234,8 +234,60 @@ jobs:
             dist/Aufzeichnen-Transcript-cli-*-linux-x64.tar.gz
           if-no-files-found: error
 
+  transcript-linux-arm:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Build deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential cmake git curl xz-utils file
+
+      - name: Cache HF / models (arm64)
+        uses: actions/cache@v5
+        with:
+          path: |
+            tools/transcript_gui/hf_cache
+            tools/models
+          key: transcript-cli-linux-arm64-${{ hashFiles('tools/transcript_gui/requirements-cli.txt') }}
+
+      - name: Build Linux CLI (arm64)
+        env:
+          TRANSCRIPT_GUI_SLIM: "1"
+        run: |
+          chmod +x tools/transcript_gui/build_linux_cli.sh tools/transcript_gui/ci_fetch_bins.sh
+          # Kein x64-ffmpeg aus evtl. Workspace-Rest
+          rm -f tools/bin/linux/ffmpeg tools/bin/linux/ffprobe tools/bin/ffmpeg tools/bin/ffprobe
+          ./tools/transcript_gui/build_linux_cli.sh
+
+      - name: Rename artifact with version
+        run: |
+          if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
+            V="${GITHUB_REF_NAME#v}"
+          elif [[ -n "${{ inputs.version }}" ]]; then
+            V="${{ inputs.version }}"
+          else
+            V="$(date -u +%Y%m%d%H%M)"
+          fi
+          src="dist/Aufzeichnen-Transcript-cli-linux-arm64.tar.gz"
+          dst="dist/Aufzeichnen-Transcript-cli-${V}-linux-arm64.tar.gz"
+          mv -f "$src" "$dst"
+          echo "CLI arm64: $dst"
+
+      - uses: actions/upload-artifact@v6
+        with:
+          name: transcript-cli-linux-arm64
+          path: dist/Aufzeichnen-Transcript-cli-*-linux-arm64.tar.gz
+          if-no-files-found: error
+
   publish:
-    needs: [package, transcript-windows, transcript-linux]
+    needs: [package, transcript-windows, transcript-linux, transcript-linux-arm]
     runs-on: ubuntu-latest
     if: github.ref_type == 'tag'
     steps:
@@ -251,10 +303,16 @@ jobs:
           name: transcript-gui-windows
           path: release/
 
-      - name: Download Linux GUI
+      - name: Download Linux GUI + CLI x64
         uses: actions/download-artifact@v7
         with:
           name: transcript-gui-linux
+          path: release/
+
+      - name: Download Linux CLI arm64
+        uses: actions/download-artifact@v7
+        with:
+          name: transcript-cli-linux-arm64
           path: release/
 
       - name: List release files

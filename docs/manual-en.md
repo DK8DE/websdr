@@ -988,11 +988,11 @@ Deeper technical notes: `DOKU.md`. Short install also in `README.md`.
 
 **Aufzeichnen Transcript** is a standalone app for **Windows** and **Linux**. It runs speech recognition of relay recordings on the PC (CPU or GPU) while the Raspberry Pi only manages the queue and storage.
 
-Release packages ship with the [GitHub releases](https://github.com/DK8DE/websdr/releases) next to the Pi update (`Aufzeichnen-Transcript-…-windows-x64` / `…-linux-x64`, plus Linux CLI `…-cli-linux-x64`).
+Release packages ship with the [GitHub releases](https://github.com/DK8DE/websdr/releases) next to the Pi update (`Aufzeichnen-Transcript-…-windows-x64` / `…-linux-x64`, Linux CLI `…-cli-linux-x64` and `…-cli-linux-arm64`).
 
 ### Linux CLI (no GUI)
 
-For servers and SSH sessions without a desktop. Same config as the GUI: `~/.config/Aufzeichnen/transcript_gui.json`. If the config or valid Pi credentials are missing, `run`/`status` tell you to run `setup` first.
+Same config as the GUI: `~/.config/Aufzeichnen/transcript_gui.json`. If the config or valid Pi credentials are missing, `run`/`status` tell you to run `setup` first.
 
 **From the repo:**
 
@@ -1009,7 +1009,14 @@ python -m tools.transcript_gui.cli status
 | `run` | Process the queue; live log like the GUI; Ctrl+C = Stop |
 | `status` | Show open jobs |
 
-**Release package:** `Aufzeichnen-Transcript-cli-…-linux-x64.tar.gz` (next to the Linux GUI package on GitHub Releases). Build: `tools/transcript_gui/build_linux_cli.sh` (CI release workflow). From the unpacked package: `./Aufzeichnen-Transcript-cli.sh setup|run|status`.
+**Release packages** (build: `tools/transcript_gui/build_linux_cli.sh`, CI x64 + ARM64):
+
+| File | Architecture |
+|---|---|
+| `Aufzeichnen-Transcript-cli-…-linux-x64.tar.gz` | Intel/AMD PC |
+| `Aufzeichnen-Transcript-cli-…-linux-arm64.tar.gz` | Raspberry Pi 4/5 (64-bit OS), ARM servers |
+
+Unpack the matching package and run without `sudo`: `./Aufzeichnen-Transcript-cli.sh setup|run|status`. Wrong architecture → the wrapper exits with a hint.
 
 ### Purpose
 

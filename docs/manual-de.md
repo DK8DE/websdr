@@ -988,11 +988,11 @@ Technische Vertiefung: `DOKU.md`. Kurzinstallation auch in `README.md`.
 
 Die **PC-Transkript-Software** (*Aufzeichnen Transcript*) ist eine eigenständige Anwendung für **Windows** und **Linux**. Sie übernimmt die Spracherkennung der Relais-Aufnahmen auf dem PC (CPU oder GPU), während der Raspberry Pi nur die Warteschlange und die Ablage verwaltet.
 
-Fertigpakete erscheinen bei den [GitHub-Releases](https://github.com/DK8DE/websdr/releases) neben dem Pi-Update (`Aufzeichnen-Transcript-…-windows-x64` bzw. `…-linux-x64`, sowie Linux-CLI `…-cli-linux-x64`).
+Fertigpakete erscheinen bei den [GitHub-Releases](https://github.com/DK8DE/websdr/releases) neben dem Pi-Update (`Aufzeichnen-Transcript-…-windows-x64` / `…-linux-x64`, Linux-CLI `…-cli-linux-x64` und `…-cli-linux-arm64`).
 
 ### Linux-CLI (ohne GUI)
 
-Für Server und SSH-Sitzungen ohne Desktop. Gemeinsame Config mit der GUI: `~/.config/Aufzeichnen/transcript_gui.json`. Fehlt die Config bzw. gültige Pi-Zugangsdaten, melden `run`/`status`, dass zuerst `setup` nötig ist.
+Gemeinsame Config mit der GUI: `~/.config/Aufzeichnen/transcript_gui.json`. Fehlt die Config bzw. gültige Pi-Zugangsdaten, melden `run`/`status`, dass zuerst `setup` nötig ist.
 
 **Aus dem Repo:**
 
@@ -1009,7 +1009,14 @@ python -m tools.transcript_gui.cli status
 | `run` | Warteschlange abarbeiten; Live-Log wie in der GUI; Ctrl+C = Stop |
 | `status` | Offene Jobs anzeigen |
 
-**Release-Paket:** `Aufzeichnen-Transcript-cli-…-linux-x64.tar.gz` (neben dem GUI-Linux-Paket bei den GitHub-Releases). Build: `tools/transcript_gui/build_linux_cli.sh` (CI im Release-Workflow). Start aus dem entpackten Paket: `./Aufzeichnen-Transcript-cli.sh setup|run|status`.
+**Release-Pakete** (Build: `tools/transcript_gui/build_linux_cli.sh`, CI x64 + ARM64):
+
+| Datei | Architektur |
+|---|---|
+| `Aufzeichnen-Transcript-cli-…-linux-x64.tar.gz` | Intel/AMD-PC |
+| `Aufzeichnen-Transcript-cli-…-linux-arm64.tar.gz` | Raspberry Pi 4/5 (64-bit OS), ARM-Server |
+
+Passendes Paket entpacken und ohne `sudo`: `./Aufzeichnen-Transcript-cli.sh setup|run|status`. Falsche Architektur → Startskript bricht mit Hinweis ab.
 
 ### Wozu sie da ist
 

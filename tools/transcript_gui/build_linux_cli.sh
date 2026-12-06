@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Linux-CLI-Paket (ohne PySide6, Textual-Setup + run/status).
+# ARCH: x86_64 → linux-x64, aarch64/arm64 → linux-arm64
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 GUI="$ROOT/tools/transcript_gui"
@@ -11,14 +12,36 @@ OUT_NAME="Aufzeichnen-Transcript-cli"
 
 export TRANSCRIPT_GUI_SLIM="${TRANSCRIPT_GUI_SLIM:-1}"
 
+HOST_ARCH="$(uname -m 2>/dev/null || echo x86_64)"
+case "$HOST_ARCH" in
+  aarch64|arm64)
+    ARCH_TAG="arm64"
+    EXPECTED_UNAME="aarch64|arm64"
+    ;;
+  *)
+    ARCH_TAG="x64"
+    EXPECTED_UNAME="x86_64|amd64"
+    HOST_ARCH="x86_64"
+    ;;
+esac
+
 cd "$ROOT"
-echo "== Repo: $ROOT  CLI slim=$TRANSCRIPT_GUI_SLIM"
+echo "== Repo: $ROOT  CLI slim=$TRANSCRIPT_GUI_SLIM  arch=$ARCH_TAG ($HOST_ARCH)"
 
 python3 -m pip install -q -U pip
 python3 -m pip install -q -r "$GUI/requirements-cli.txt"
 python3 -m pip install -q "pyinstaller>=6.3"
 
 mkdir -p "$BIN_LINUX" "$BIN"
+# Altes ffmpeg anderer Architektur nicht wiederverwenden
+if [[ -x "$BIN_LINUX/ffmpeg" ]] && command -v file >/dev/null 2>&1; then
+  info="$(file -b "$BIN_LINUX/ffmpeg" 2>/dev/null || true)"
+  if [[ "$ARCH_TAG" == "arm64" ]] && echo "$info" | grep -qiE 'x86-64|Intel 80386'; then
+    rm -f "$BIN_LINUX/ffmpeg" "$BIN_LINUX/ffprobe" "$BIN/ffmpeg" "$BIN/ffprobe"
+  elif [[ "$ARCH_TAG" == "x64" ]] && echo "$info" | grep -qiE 'aarch64|ARM'; then
+    rm -f "$BIN_LINUX/ffmpeg" "$BIN_LINUX/ffprobe" "$BIN/ffmpeg" "$BIN/ffprobe"
+  fi
+fi
 if [[ ! -x "$BIN_LINUX/ffmpeg" && ! -x "$BIN/ffmpeg" ]]; then
   chmod +x "$GUI/ci_fetch_bins.sh"
   "$GUI/ci_fetch_bins.sh"
@@ -49,22 +72,49 @@ test -x "$OUT/$OUT_NAME" || test -f "$OUT/$OUT_NAME"
 python3 "$GUI/prune_bundle.py" "$OUT"
 
 cp -f "$GUI/dist_readme_cli.md" "$OUT/README.md"
+# Arch-Hinweis in README
+{
+  echo ""
+  echo "## Architektur"
+  echo ""
+  echo "Dieses Paket: **linux-${ARCH_TAG}** (\`uname -m\` = ${HOST_ARCH})."
+} >> "$OUT/README.md"
 
-cat > "$OUT/Aufzeichnen-Transcript-cli.sh" <<'EOF'
+# EXPECTED_UNAME zur Buildzeit einbetten
+cat > "$OUT/Aufzeichnen-Transcript-cli.sh" <<EOF
 #!/usr/bin/env bash
 set -euo pipefail
-HERE="$(cd "$(dirname "$0")" && pwd)"
-export LD_LIBRARY_PATH="$HERE:${HERE}/_internal:${HERE}/_internal/bin:${LD_LIBRARY_PATH:-}"
-export HF_HOME="${HF_HOME:-$HERE/hf_cache}"
-export HUGGINGFACE_HUB_CACHE="${HUGGINGFACE_HUB_CACHE:-$HF_HOME/hub}"
-exec "$HERE/Aufzeichnen-Transcript-cli" "$@"
+HERE="\$(cd "\$(dirname "\$0")" && pwd)"
+BIN="\$HERE/Aufzeichnen-Transcript-cli"
+EXPECTED="${EXPECTED_UNAME}"
+ARCH_TAG="${ARCH_TAG}"
+arch="\$(uname -m 2>/dev/null || true)"
+ok=0
+IFS='|' read -ra _ex <<< "\$EXPECTED"
+for a in "\${_ex[@]}"; do
+  [[ "\$arch" == "\$a" ]] && ok=1 && break
+done
+if [[ "\$ok" -ne 1 ]]; then
+  echo "Dieses Paket ist für Linux \${ARCH_TAG} gebaut (erwartet: \${EXPECTED})." >&2
+  echo "Aktuelle Architektur: \${arch:-unbekannt}." >&2
+  echo "Passendes Release laden: Aufzeichnen-Transcript-cli-…-linux-x64 bzw. …-linux-arm64." >&2
+  exit 1
+fi
+if [[ ! -x "\$BIN" ]]; then
+  echo "Binary fehlt: \$BIN" >&2
+  exit 1
+fi
+export LD_LIBRARY_PATH="\$HERE:\${HERE}/_internal:\${HERE}/_internal/bin:\${LD_LIBRARY_PATH:-}"
+export HF_HOME="\${HF_HOME:-\$HERE/hf_cache}"
+export HUGGINGFACE_HUB_CACHE="\${HUGGINGFACE_HUB_CACHE:-\$HF_HOME/hub}"
+exec "\$BIN" "\$@"
 EOF
 chmod +x "$OUT/Aufzeichnen-Transcript-cli.sh" "$OUT/$OUT_NAME" || true
 
 BYTES=$(du -sb "$OUT" | awk '{print $1}')
 echo "CLI-Paketgröße (unpacked): $((BYTES/1024/1024)) MB"
 
-TAR="$DIST/${OUT_NAME}-linux-x64.tar.gz"
+TAR="$DIST/${OUT_NAME}-linux-${ARCH_TAG}.tar.gz"
 rm -f "$TAR"
 tar -C "$DIST" -czf "$TAR" "$OUT_NAME"
 TAR_BYTES=$(stat -c%s "$TAR" 2>/dev/null || stat -f%z "$TAR")
