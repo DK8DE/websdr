@@ -988,7 +988,19 @@ Technische Vertiefung: `DOKU.md`. Kurzinstallation auch in `README.md`.
 
 Die **PC-Transkript-Software** (*Aufzeichnen Transcript*) ist eine eigenständige Anwendung für **Windows** und **Linux**. Sie übernimmt die Spracherkennung der Relais-Aufnahmen auf dem PC (CPU oder GPU), während der Raspberry Pi nur die Warteschlange und die Ablage verwaltet.
 
-Fertigpakete erscheinen bei den [GitHub-Releases](https://github.com/DK8DE/websdr/releases) neben dem Pi-Update (`Aufzeichnen-Transcript-…-windows-x64` bzw. `…-linux-x64`).
+Fertigpakete erscheinen bei den [GitHub-Releases](https://github.com/DK8DE/websdr/releases) neben dem Pi-Update (`Aufzeichnen-Transcript-…-windows-x64` bzw. `…-linux-x64`, sowie Linux-CLI `…-cli-linux-x64`).
+
+### Linux-CLI (ohne GUI)
+
+Für Server und SSH-Sitzungen ohne Desktop:
+
+| Befehl | Zweck |
+|---|---|
+| `…/Aufzeichnen-Transcript-cli setup` bzw. `python -m tools.transcript_gui.cli setup` | Konsolen-Setup (TUI): Pis, Benutzer/Passwort, Engine |
+| `… run` | Warteschlange abarbeiten; Live-Log in der Konsole; Ctrl+C = Stop |
+| `… status` | Offene Jobs anzeigen |
+
+Gemeinsame Config mit der GUI: `~/.config/Aufzeichnen/transcript_gui.json`. Fehlt die Config, meldet `run`/`status`, dass zuerst `setup` nötig ist.
 
 ### Wozu sie da ist
 

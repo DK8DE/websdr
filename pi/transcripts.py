@@ -23,6 +23,17 @@ log = logging.getLogger("websdr.transcripts")
 _PROG_RE = re.compile(r"progress\s*[:=]\s*(\d{1,3})\s*%", re.IGNORECASE)
 _PROG_KV = "tr_prog:"  # + stem
 
+
+def _subprocess_hidden_kwargs() -> dict[str, Any]:
+    """Unter Windows kein Konsolenfenster (PC-GUI / frozen)."""
+    if os.name != "nt":
+        return {}
+    return {
+        "creationflags": int(
+            getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+        )
+    }
+
 DEFAULT_VAD: dict[str, Any] = {
     "enabled": True,
     "prefilter": True,
@@ -258,6 +269,7 @@ def _silero_confirm_speech(wav: Path, cfg: dict[str, Any]) -> tuple[str, str]:
                 stderr=subprocess.PIPE,
                 text=True,
                 bufsize=1,
+                **_subprocess_hidden_kwargs(),
             )
         except OSError as exc:
             return "error", f"whisper start: {exc}"
@@ -371,6 +383,7 @@ def vad_precheck_mp3(mp3: Path, cfg: dict[str, Any]) -> tuple[str, str]:
                 text=True,
                 timeout=90,
                 check=False,
+                **_subprocess_hidden_kwargs(),
             )
         except subprocess.TimeoutExpired:
             return "error", "ffmpeg Timeout"
@@ -746,6 +759,7 @@ def _run_whisper(
             text=True,
             start_new_session=True,
             bufsize=1,
+            **_subprocess_hidden_kwargs(),
         )
     except FileNotFoundError:
         raise
@@ -911,6 +925,7 @@ def transcribe_mp3(
             text=True,
             timeout=120,
             check=False,
+            **_subprocess_hidden_kwargs(),
         )
         if r.returncode != 0 or not wav.is_file():
             return False, "", [], (r.stderr or "ffmpeg fehlgeschlagen")[:300]

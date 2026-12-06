@@ -392,6 +392,7 @@ class MainWindow(QMainWindow):
         self._last_queue_count = 0
         self._quiet_errors = False
         self._auto_kick_pending = False
+        self._halt_auto = False  # Stop: Auto startet nicht von allein neu
         self._last_status_summary = ""
 
         root = QWidget()
@@ -632,6 +633,9 @@ class MainWindow(QMainWindow):
         self.settings["auto_process_enabled"] = bool(checked)
         save_settings(self.settings)
         self.worker.configure(self.settings)
+        if checked:
+            # Auto wieder einschalten = Pause nach Stop aufheben
+            self._halt_auto = False
         self._update_auto_status()
         state = t("main.auto_on") if checked else t("main.auto_off_word")
         self._append_log(
@@ -651,7 +655,9 @@ class MainWindow(QMainWindow):
     def _update_auto_status(self) -> None:
         thr = int(self.auto_threshold.value())
         n = self._last_queue_count
-        if self.auto_chk.isChecked():
+        if self._halt_auto and self.auto_chk.isChecked():
+            self.auto_status_lbl.setText(t("main.auto_paused"))
+        elif self.auto_chk.isChecked():
             self.auto_status_lbl.setText(
                 t("main.auto_wait", thr=thr) if n < thr else t("main.auto_active", thr=thr)
             )
@@ -788,7 +794,7 @@ class MainWindow(QMainWindow):
         self._silent_refresh()
 
     def _maybe_auto_start(self) -> None:
-        if self._auto_kick_pending:
+        if self._auto_kick_pending or self._halt_auto:
             return
         if not self.auto_chk.isChecked():
             return
@@ -830,6 +836,9 @@ class MainWindow(QMainWindow):
             return
         if self._busy():
             return
+        if not silent:
+            self._halt_auto = False
+            self._update_auto_status()
         eng = self.engine_box.currentData()
         model = self.model_box.currentData()
         device = str(self.settings.get("device") or "auto")
@@ -876,7 +885,9 @@ class MainWindow(QMainWindow):
         self._start_thread("batch", quiet=silent)
 
     def on_stop(self) -> None:
+        self._halt_auto = True
         self.worker.request_stop()
+        self._update_auto_status()
         self._append_log(t("main.stop_req"))
 
     def on_settings(self) -> None:

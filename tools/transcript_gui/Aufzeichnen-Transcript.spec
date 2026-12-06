@@ -38,6 +38,7 @@ hiddenimports = [
     "tools.transcript_gui.ui_main",
     "tools.transcript_gui.engines",
     "tools.transcript_gui.worker",
+    "tools.transcript_gui.batch_runner",
     "tools.transcript_gui.ssh_bridge",
     "tools.transcript_gui.settings",
     "tools.transcript_gui.i18n",

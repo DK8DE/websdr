@@ -200,7 +200,14 @@ jobs:
           chmod +x tools/transcript_gui/build_linux.sh tools/transcript_gui/ci_fetch_bins.sh
           ./tools/transcript_gui/build_linux.sh
 
-      - name: Rename artifact with version
+      - name: Build Linux CLI
+        env:
+          TRANSCRIPT_GUI_SLIM: "1"
+        run: |
+          chmod +x tools/transcript_gui/build_linux_cli.sh tools/transcript_gui/ci_fetch_bins.sh
+          ./tools/transcript_gui/build_linux_cli.sh
+
+      - name: Rename artifacts with version
         id: tar
         run: |
           if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
@@ -214,11 +221,17 @@ jobs:
           dst="dist/Aufzeichnen-Transcript-${V}-linux-x64.tar.gz"
           mv -f "$src" "$dst"
           echo "asset=$dst" >> "$GITHUB_OUTPUT"
+          src_cli="dist/Aufzeichnen-Transcript-cli-linux-x64.tar.gz"
+          dst_cli="dist/Aufzeichnen-Transcript-cli-${V}-linux-x64.tar.gz"
+          mv -f "$src_cli" "$dst_cli"
+          echo "asset_cli=$dst_cli" >> "$GITHUB_OUTPUT"
 
       - uses: actions/upload-artifact@v6
         with:
           name: transcript-gui-linux
-          path: dist/Aufzeichnen-Transcript-*-linux-x64.tar.gz
+          path: |
+            dist/Aufzeichnen-Transcript-*-linux-x64.tar.gz
+            dist/Aufzeichnen-Transcript-cli-*-linux-x64.tar.gz
           if-no-files-found: error
 
   publish:

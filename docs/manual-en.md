@@ -988,7 +988,19 @@ Deeper technical notes: `DOKU.md`. Short install also in `README.md`.
 
 **Aufzeichnen Transcript** is a standalone app for **Windows** and **Linux**. It runs speech recognition of relay recordings on the PC (CPU or GPU) while the Raspberry Pi only manages the queue and storage.
 
-Release packages ship with the [GitHub releases](https://github.com/DK8DE/websdr/releases) next to the Pi update (`Aufzeichnen-Transcript-…-windows-x64` / `…-linux-x64`).
+Release packages ship with the [GitHub releases](https://github.com/DK8DE/websdr/releases) next to the Pi update (`Aufzeichnen-Transcript-…-windows-x64` / `…-linux-x64`, plus Linux CLI `…-cli-linux-x64`).
+
+### Linux CLI (no GUI)
+
+For servers and SSH sessions without a desktop:
+
+| Command | Purpose |
+|---|---|
+| `…/Aufzeichnen-Transcript-cli setup` or `python -m tools.transcript_gui.cli setup` | Console setup (TUI): Pis, user/password, engine |
+| `… run` | Process the queue; live log in the terminal; Ctrl+C = Stop |
+| `… status` | Show open jobs |
+
+Same config as the GUI: `~/.config/Aufzeichnen/transcript_gui.json`. If missing, `run`/`status` tell you to run `setup` first.
 
 ### Purpose
 

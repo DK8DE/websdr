@@ -8,6 +8,7 @@ import os
 import shutil
 import subprocess
 import sys
+import threading
 from pathlib import Path
 from typing import Any, Optional
 
@@ -27,6 +28,47 @@ _FW_SAMPLE_RATE = 16000
 _FW_MODEL = None
 _FW_KEY: tuple[str, str, str] | None = None
 _CUDA_DLL_PATHS_DONE = False
+_ACTIVE_PROCS: list[subprocess.Popen] = []
+_ACTIVE_LOCK = threading.Lock()
+
+
+def _subprocess_hidden_kwargs() -> dict[str, Any]:
+    """Kein Konsolenfenster bei GUI-Start (Windows ffmpeg/whisper-cli)."""
+    if os.name != "nt":
+        return {}
+    return {
+        "creationflags": int(
+            getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+        )
+    }
+
+
+def cancel_active_subprocesses() -> None:
+    with _ACTIVE_LOCK:
+        procs = list(_ACTIVE_PROCS)
+    for proc in procs:
+        try:
+            proc.kill()
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def _run_hidden(cmd: list[str], **kwargs) -> subprocess.CompletedProcess:
+    kw = dict(kwargs)
+    kw.pop("check", None)  # Popen kennt check nicht
+    kw.update(_subprocess_hidden_kwargs())
+    proc = subprocess.Popen(cmd, **kw)
+    with _ACTIVE_LOCK:
+        _ACTIVE_PROCS.append(proc)
+    try:
+        out, err = proc.communicate()
+        return subprocess.CompletedProcess(cmd, proc.returncode, out, err)
+    finally:
+        with _ACTIVE_LOCK:
+            try:
+                _ACTIVE_PROCS.remove(proc)
+            except ValueError:
+                pass
 
 
 def _nvidia_cuda_bin_dirs() -> list[Path]:
@@ -187,7 +229,9 @@ def load_audio_f32_mono(path: Path, sample_rate: int = _FW_SAMPLE_RATE):
         str(int(sample_rate)),
         "-",
     ]
-    proc = subprocess.run(cmd, capture_output=True, check=False)
+    proc = _run_hidden(
+        cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False
+    )
     if proc.returncode != 0:
         err = (proc.stderr or b"").decode("utf-8", errors="replace").strip()
         raise RuntimeError(err or t("eng.ffmpeg_exit", code=proc.returncode))
