@@ -171,6 +171,26 @@ def writable_nvidia_root() -> Path:
     return d
 
 
+def assets_dir() -> Path:
+    """App-Icons / Assets (Dev: assets/, frozen: Bundle)."""
+    if is_frozen():
+        return meipass() / "assets"
+    return Path(__file__).resolve().parent / "assets"
+
+
+def app_icon_path() -> Path | None:
+    """Plattform-Icon: Windows .ico, sonst .png (Linux/macOS)."""
+    assets = assets_dir()
+    if os.name == "nt":
+        candidates = (assets / "app.ico", assets / "app.png")
+    else:
+        candidates = (assets / "app.png", assets / "app.ico")
+    for p in candidates:
+        if p.is_file():
+            return p
+    return None
+
+
 def ensure_runtime_env() -> None:
     """HF_HOME und ähnliche Vars für Offline/Bundle setzen."""
     hf = hf_home_dir()

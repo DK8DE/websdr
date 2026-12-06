@@ -2,6 +2,8 @@
 
 Relais-Aufzeichnung mit RTL-SDR, HackRF und weiteren SoapySDR-Geräten: Multi-Kanal-NFM, parallel mehrere Empfänger, MP3, JSON-Index, USB/NAS/FTP, lokale Config-UI und öffentlicher Player.
 
+Optional: **PC-Transkript-Software** (Windows/Linux) – Spracherkennung der Aufnahmen auf dem PC (GPU/CPU) statt auf dem Pi; Queue und Ergebnisse laufen über den Pi, Audio von NAS/USB. Fertigpakete liegen bei den [GitHub-Releases](https://github.com/DK8DE/websdr/releases). Funktionen: siehe Bedienungsanleitung.
+
 Läuft **im Prinzip auf jedem Linux-PC mit Debian/Ubuntu** (apt), nicht nur auf dem Raspberry Pi. Empfohlen und getestet: **Raspberry Pi ab Modell 3B** mit Raspberry Pi OS.
 
 ---

@@ -2439,6 +2439,10 @@ def transcript_settings_save():
 
     enabled = "tr_enabled" in request.form
     block["enabled"] = enabled
+    mode = (request.form.get("tr_mode") or "local").strip().lower()
+    if mode not in ("local", "remote"):
+        mode = "local"
+    block["mode"] = mode
     lang = (request.form.get("tr_language") or "de").strip().lower()
     if lang not in ("de", "en", "auto", "fr", "nl", "it", "es", "pl", "cs"):
         lang = "de"
@@ -2530,52 +2534,66 @@ def transcript_settings_save():
         except Exception:
             pass
 
-    # Nice/CPU-Drop-in: Quota am Maximum (dynamic → threads_max), damit Hochskalieren geht
-    new_nice = int(block["nice"])
-    new_threads = int(block["threads"])
-    quota_threads = (
-        int(block.get("threads_max") or new_threads)
-        if block.get("dynamic")
-        else new_threads
-    )
-    prev_quota = (
-        int(prev.get("threads_max") or prev.get("threads") or 2)
-        if prev.get("dynamic")
-        else int(prev.get("threads") or 2)
-    )
-    if (
-        new_nice != int(prev.get("nice") or 15)
-        or new_threads != int(prev.get("threads") or 2)
-        or bool(block.get("dynamic")) != bool(prev.get("dynamic"))
-        or quota_threads != prev_quota
-        or action == "save_restart"
-    ):
-        try:
-            from runtime_home import HOME as _H
+    # Nice/CPU-Drop-in nur für lokalen Whisper-Worker
+    if mode == "local":
+        new_nice = int(block["nice"])
+        new_threads = int(block["threads"])
+        quota_threads = (
+            int(block.get("threads_max") or new_threads)
+            if block.get("dynamic")
+            else new_threads
+        )
+        prev_quota = (
+            int(prev.get("threads_max") or prev.get("threads") or 2)
+            if prev.get("dynamic")
+            else int(prev.get("threads") or 2)
+        )
+        if (
+            new_nice != int(prev.get("nice") or 15)
+            or new_threads != int(prev.get("threads") or 2)
+            or bool(block.get("dynamic")) != bool(prev.get("dynamic"))
+            or quota_threads != prev_quota
+            or action == "save_restart"
+        ):
+            try:
+                from runtime_home import HOME as _H
 
-            script = _H / "bin" / "transcript_svc_apply.sh"
-            if script.is_file():
-                subprocess.run(
-                    ["sudo", "-n", "bash", str(script), str(new_nice), str(quota_threads)],
-                    capture_output=True,
-                    text=True,
-                    timeout=60,
-                    check=False,
-                )
-        except Exception:
-            pass
+                script = _H / "bin" / "transcript_svc_apply.sh"
+                if script.is_file():
+                    subprocess.run(
+                        ["sudo", "-n", "bash", str(script), str(new_nice), str(quota_threads)],
+                        capture_output=True,
+                        text=True,
+                        timeout=60,
+                        check=False,
+                    )
+            except Exception:
+                pass
 
-    # Dienst an Config anbinden
-    if enabled:
+    # Dienst an Config anbinden: lokal = Worker; remote = nur Queue (+ Backfill-Timer)
+    from services_ctl import ensure_transcript_backfill_timer
+
+    if enabled and mode == "local":
         service_control("transcript", "enable")
-        if action == "save_restart" or not prev.get("enabled"):
+        if action == "save_restart" or not prev.get("enabled") or prev.get("mode") != "local":
             service_control("transcript", "restart")
-        # Player-Laufschrift online: site/ inkl. player.js hochladen
         if not prev.get("enabled"):
             try:
                 from ftp_upload import queue_site_resync
 
                 queue_site_resync(full=False, reason="Transkript aktiviert → Player")
+            except Exception:
+                pass
+    elif enabled and mode == "remote":
+        # Lokalen Whisper aus, Queue bleibt an (Relais-Auswahl / PC-GUI)
+        service_control("transcript", "stop")
+        service_control("transcript", "disable")
+        ensure_transcript_backfill_timer(True)
+        if not prev.get("enabled") or prev.get("mode") != "remote":
+            try:
+                from ftp_upload import queue_site_resync
+
+                queue_site_resync(full=False, reason="Transkript remote → Player")
             except Exception:
                 pass
     else:

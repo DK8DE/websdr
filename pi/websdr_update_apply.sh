@@ -233,6 +233,7 @@ if not isinstance(tr, dict):
     tr = raw["transcript"]
 changed = False
 defs = {
+    "mode": "local",
     "engine": "whisper_cpp", "model": "base", "language": "de",
     "min_duration_s": 2.5, "threads": 2, "nice": 15,
     "dynamic": False, "threads_max": 3, "dynamic_pending": 8,
@@ -384,30 +385,37 @@ if [[ -n "$WHISPER_INSTALL" ]]; then
     bash "$APP_HOME/bin/install_whisper.sh" "$APP_HOME" "$USER_NAME" \
     || echo "Hinweis: whisper-Installation fehlgeschlagen."
 fi
-# Transkript-Worker nur wenn in Config aktiv
-if [[ -f "$APP_HOME/config.json" ]] && python3 -c "
+# Transkript: lokal = Worker; remote = nur Queue/Backfill; aus = alles aus
+if [[ -f "$APP_HOME/config.json" ]]; then
+  _tr_mode=$(python3 -c "
 import json,sys
-c=json.load(open(sys.argv[1]))
-sys.exit(0 if (c.get('transcript') or {}).get('enabled') else 1)
-" "$APP_HOME/config.json" 2>/dev/null; then
-  systemctl enable "${PREFIX}-transcript.service" "${PREFIX}-transcript-backfill.timer" 2>/dev/null || true
-  systemctl restart "${PREFIX}-transcript.service" || systemctl start "${PREFIX}-transcript.service" || true
-  systemctl restart "${PREFIX}-transcript-backfill.timer" || systemctl start "${PREFIX}-transcript-backfill.timer" || true
-  # Nice/CPU-Drop-in aus Config (Threads → CPUQuota)
-  NICE=$(python3 -c "import json,sys;c=json.load(open(sys.argv[1]));print(int((c.get('transcript') or {}).get('nice') or 15))" "$APP_HOME/config.json" 2>/dev/null || echo 15)
-  # CPUQuota am Maximum (dynamic → threads_max), sonst threads
-  THREADS=$(python3 -c "
+t=json.load(open(sys.argv[1])).get('transcript') or {}
+en=bool(t.get('enabled'))
+mode=str(t.get('mode') or 'local').lower()
+print('local' if en and mode!='remote' else ('remote' if en else 'off'))
+" "$APP_HOME/config.json" 2>/dev/null || echo off)
+  if [[ "$_tr_mode" == "local" ]]; then
+    systemctl enable "${PREFIX}-transcript.service" "${PREFIX}-transcript-backfill.timer" 2>/dev/null || true
+    systemctl restart "${PREFIX}-transcript.service" || systemctl start "${PREFIX}-transcript.service" || true
+    systemctl restart "${PREFIX}-transcript-backfill.timer" || systemctl start "${PREFIX}-transcript-backfill.timer" || true
+    NICE=$(python3 -c "import json,sys;c=json.load(open(sys.argv[1]));print(int((c.get('transcript') or {}).get('nice') or 15))" "$APP_HOME/config.json" 2>/dev/null || echo 15)
+    THREADS=$(python3 -c "
 import json,sys
 t=(json.load(open(sys.argv[1])).get('transcript') or {})
 base=int(t.get('threads') or 2)
 print(max(base, int(t.get('threads_max') or base)) if t.get('dynamic') else base)
 " "$APP_HOME/config.json" 2>/dev/null || echo 2)
-  if [[ -x "$APP_HOME/bin/transcript_svc_apply.sh" ]]; then
-    bash "$APP_HOME/bin/transcript_svc_apply.sh" "$NICE" "$THREADS" || true
+    if [[ -x "$APP_HOME/bin/transcript_svc_apply.sh" ]]; then
+      bash "$APP_HOME/bin/transcript_svc_apply.sh" "$NICE" "$THREADS" || true
+    fi
+  elif [[ "$_tr_mode" == "remote" ]]; then
+    systemctl disable --now "${PREFIX}-transcript.service" 2>/dev/null || true
+    systemctl enable "${PREFIX}-transcript-backfill.timer" 2>/dev/null || true
+    systemctl restart "${PREFIX}-transcript-backfill.timer" || systemctl start "${PREFIX}-transcript-backfill.timer" || true
+  else
+    systemctl disable --now "${PREFIX}-transcript.service" 2>/dev/null || true
+    systemctl disable --now "${PREFIX}-transcript-backfill.timer" 2>/dev/null || true
   fi
-else
-  systemctl disable --now "${PREFIX}-transcript.service" 2>/dev/null || true
-  systemctl disable --now "${PREFIX}-transcript-backfill.timer" 2>/dev/null || true
 fi
 
 nohup bash -c "sleep 8; systemctl restart '${PREFIX}-web.service' || true" >/dev/null 2>&1 &

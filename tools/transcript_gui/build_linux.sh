@@ -99,6 +99,12 @@ fi
 
 cp -f "$GUI/dist_readme.md" "$OUT/README.md"
 
+# PNG-Icon für Fenster + Desktop-Datei (kein .ico unter Linux)
+if [[ -f "$GUI/assets/app.png" ]]; then
+  mkdir -p "$OUT/assets"
+  cp -f "$GUI/assets/app.png" "$OUT/assets/app.png"
+fi
+
 cat > "$OUT/Aufzeichnen-Transcript.sh" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
@@ -109,6 +115,23 @@ export HUGGINGFACE_HUB_CACHE="${HUGGINGFACE_HUB_CACHE:-$HF_HOME/hub}"
 exec "$HERE/Aufzeichnen-Transcript" "$@"
 EOF
 chmod +x "$OUT/Aufzeichnen-Transcript.sh" "$OUT/$OUT_NAME" || true
+
+if [[ -f "$OUT/assets/app.png" ]]; then
+  HERE_ABS="$(cd "$OUT" && pwd)"
+  cat > "$OUT/Aufzeichnen-Transcript.desktop" <<EOF
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Aufzeichnen Transcript
+Comment=PC transcript GUI for Aufzeichnen / WebSDR
+Exec=${HERE_ABS}/Aufzeichnen-Transcript.sh
+Icon=${HERE_ABS}/assets/app.png
+Path=${HERE_ABS}
+Terminal=false
+Categories=AudioVideo;Utility;
+StartupNotify=true
+EOF
+fi
 
 BYTES=$(du -sb "$OUT" | awk '{print $1}')
 echo "Paketgröße (unpacked): $((BYTES/1024/1024)) MB"

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""Hauptfenster der PC-Transkript-GUI (minimale Einstellungen)."""
+"""Hauptfenster der PC-Transkript-GUI (Multi-Pi)."""
 
 from __future__ import annotations
 
@@ -9,6 +9,7 @@ from typing import Any, Optional
 from PySide6.QtCore import QTimer, Qt
 from PySide6.QtGui import QFont, QPalette
 from PySide6.QtWidgets import (
+    QAbstractItemView,
     QCheckBox,
     QComboBox,
     QDialog,
@@ -32,9 +33,17 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from .engines import detect_device, ensure_engine_ready, faster_whisper_available
+from .engines import ensure_engine_ready
 from .i18n import set_locale, t
-from .settings import load_settings, save_settings
+from .settings import (
+    enabled_pis,
+    load_settings,
+    new_pi_id,
+    normalize_pi_entry,
+    normalize_pis,
+    pi_settings_probe,
+    save_settings,
+)
 from .ssh_bridge import connect_and_discover
 from .worker import TranscriptWorker, WorkerThread
 
@@ -65,6 +74,13 @@ def _model_labels(*, compact: bool) -> list[tuple[str, str]]:
     ]
 
 
+def _lang_labels() -> list[tuple[str, str]]:
+    return [
+        ("de", t("settings.lang_de")),
+        ("en", t("settings.lang_en")),
+    ]
+
+
 def _is_dark_palette(widget: QWidget) -> bool:
     c = widget.palette().color(QPalette.ColorRole.Window)
     return int(c.lightness()) < 128
@@ -88,35 +104,102 @@ def _refill_combo(box: QComboBox, items: list[tuple[str, str]], current: Any) ->
     box.blockSignals(False)
 
 
+class PiEditDialog(QDialog):
+    def __init__(self, pi: dict[str, Any] | None = None, parent=None) -> None:
+        super().__init__(parent)
+        self.setWindowTitle(t("settings.pi_edit_title"))
+        self._id = str((pi or {}).get("id") or new_pi_id())
+        layout = QVBoxLayout(self)
+        form = QFormLayout()
+        self.name = QLineEdit(str((pi or {}).get("name") or ""))
+        self.host = QLineEdit(str((pi or {}).get("host") or ""))
+        self.user = QLineEdit(str((pi or {}).get("user") or "dk8de"))
+        self.password = QLineEdit(str((pi or {}).get("password") or ""))
+        self.password.setEchoMode(QLineEdit.EchoMode.Password)
+        self.port = QSpinBox()
+        self.port.setRange(1, 65535)
+        self.port.setValue(int((pi or {}).get("port") or 22))
+        self.enabled = QCheckBox(t("settings.pi_enabled"))
+        self.enabled.setChecked(bool((pi or {}).get("enabled", True)))
+        form.addRow(t("settings.pi_name"), self.name)
+        form.addRow(t("settings.host"), self.host)
+        form.addRow(t("settings.user"), self.user)
+        form.addRow(t("settings.password"), self.password)
+        form.addRow(t("settings.pi_port"), self.port)
+        form.addRow(self.enabled)
+        layout.addLayout(form)
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
+        )
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+
+    def values(self) -> dict[str, Any] | None:
+        return normalize_pi_entry(
+            {
+                "id": self._id,
+                "name": self.name.text().strip() or self.host.text().strip(),
+                "host": self.host.text().strip(),
+                "user": self.user.text().strip() or "dk8de",
+                "password": self.password.text(),
+                "port": int(self.port.value()),
+                "enabled": bool(self.enabled.isChecked()),
+            }
+        )
+
+
 class SettingsDialog(QDialog):
     def __init__(self, settings: dict[str, Any], parent=None) -> None:
         super().__init__(parent)
         self.setWindowTitle(t("settings.title"))
+        self.resize(640, 560)
         self._s = dict(settings)
-        self._discovered: dict[str, Any] = {}
+        self._pis: list[dict[str, Any]] = [dict(p) for p in normalize_pis(self._s)]
         layout = QVBoxLayout(self)
 
         pi = QGroupBox(t("settings.pi_group"))
-        form = QFormLayout(pi)
-        self.host = QLineEdit(str(self._s.get("pi_host") or ""))
-        self.user = QLineEdit(str(self._s.get("ssh_user") or "dk8de"))
-        self.password = QLineEdit(str(self._s.get("ssh_password") or ""))
-        self.password.setEchoMode(QLineEdit.EchoMode.Password)
-        self.storage_lbl = QLabel(
-            str(self._s.get("storage_label") or t("settings.storage_unknown"))
+        pv = QVBoxLayout(pi)
+        self.pi_table = QTableWidget(0, 5)
+        self.pi_table.setHorizontalHeaderLabels(
+            [
+                t("settings.col_name"),
+                t("settings.col_host"),
+                t("settings.col_user"),
+                t("settings.col_enabled"),
+                t("settings.col_storage"),
+            ]
         )
-        self.storage_lbl.setWordWrap(True)
-        self.btn_connect = QPushButton(t("settings.connect"))
-        self.btn_connect.clicked.connect(self._on_connect)
-        form.addRow(t("settings.host"), self.host)
-        form.addRow(t("settings.user"), self.user)
-        form.addRow(t("settings.password"), self.password)
-        form.addRow(t("settings.storage"), self.storage_lbl)
-        form.addRow("", self.btn_connect)
+        self.pi_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.pi_table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self.pi_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.pi_table.verticalHeader().setVisible(False)
+        hdr = self.pi_table.horizontalHeader()
+        hdr.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        hdr.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
+        hdr.setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
+        hdr.setSectionResizeMode(3, QHeaderView.ResizeMode.ResizeToContents)
+        hdr.setSectionResizeMode(4, QHeaderView.ResizeMode.Stretch)
+        pv.addWidget(self.pi_table)
+        row = QHBoxLayout()
+        self.btn_pi_add = QPushButton(t("settings.pi_add"))
+        self.btn_pi_edit = QPushButton(t("settings.pi_edit"))
+        self.btn_pi_del = QPushButton(t("settings.pi_del"))
+        self.btn_pi_test = QPushButton(t("settings.pi_test"))
+        for b in (self.btn_pi_add, self.btn_pi_edit, self.btn_pi_del, self.btn_pi_test):
+            row.addWidget(b)
+        row.addStretch(1)
+        pv.addLayout(row)
         hint = QLabel(t("settings.pi_hint"))
         hint.setWordWrap(True)
-        form.addRow(hint)
+        pv.addWidget(hint)
         layout.addWidget(pi)
+
+        self.btn_pi_add.clicked.connect(self._on_pi_add)
+        self.btn_pi_edit.clicked.connect(self._on_pi_edit)
+        self.btn_pi_del.clicked.connect(self._on_pi_del)
+        self.btn_pi_test.clicked.connect(self._on_pi_test)
+        self.pi_table.doubleClicked.connect(lambda *_: self._on_pi_edit())
 
         eng = QGroupBox(t("settings.eng_group"))
         eform = QFormLayout(eng)
@@ -138,7 +221,11 @@ class SettingsDialog(QDialog):
         self.threads = QSpinBox()
         self.threads.setRange(1, 16)
         self.threads.setValue(int(self._s.get("threads") or 4))
-        self.language = QLineEdit(str(self._s.get("language") or "de"))
+        self.language = QComboBox()
+        for val, lab in _lang_labels():
+            self.language.addItem(lab, val)
+        lidx = self.language.findData(str(self._s.get("language") or "de"))
+        self.language.setCurrentIndex(max(0, lidx))
         self.ui_lang = QComboBox()
         for val, key in (
             ("system", "settings.ui_lang_system"),
@@ -182,77 +269,121 @@ class SettingsDialog(QDialog):
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
+        self._reload_pi_table()
 
-    def _on_connect(self) -> None:
-        host = self.host.text().strip()
-        user = self.user.text().strip()
-        pw = self.password.text()
-        if not host or not user or not pw:
-            QMessageBox.warning(
-                self, t("settings.connect_title"), t("settings.connect_need")
-            )
+    def _reload_pi_table(self) -> None:
+        self.pi_table.setRowCount(0)
+        for pi in self._pis:
+            r = self.pi_table.rowCount()
+            self.pi_table.insertRow(r)
+            vals = [
+                str(pi.get("name") or ""),
+                str(pi.get("host") or ""),
+                str(pi.get("user") or ""),
+                t("settings.yes") if pi.get("enabled") else t("settings.no"),
+                str(pi.get("storage_label") or "—"),
+            ]
+            for c, v in enumerate(vals):
+                self.pi_table.setItem(r, c, QTableWidgetItem(v))
+
+    def _selected_pi_index(self) -> int:
+        rows = self.pi_table.selectionModel().selectedRows()
+        if not rows:
+            return -1
+        return int(rows[0].row())
+
+    def _on_pi_add(self) -> None:
+        dlg = PiEditDialog(None, self)
+        if dlg.exec() != QDialog.DialogCode.Accepted:
             return
-        self.btn_connect.setEnabled(False)
-        self.storage_lbl.setText(t("settings.connecting"))
+        vals = dlg.values()
+        if not vals:
+            QMessageBox.warning(self, t("settings.pi_edit_title"), t("settings.connect_need"))
+            return
+        self._pis.append(vals)
+        self._reload_pi_table()
+
+    def _on_pi_edit(self) -> None:
+        idx = self._selected_pi_index()
+        if idx < 0 or idx >= len(self._pis):
+            return
+        dlg = PiEditDialog(self._pis[idx], self)
+        if dlg.exec() != QDialog.DialogCode.Accepted:
+            return
+        vals = dlg.values()
+        if not vals:
+            QMessageBox.warning(self, t("settings.pi_edit_title"), t("settings.connect_need"))
+            return
+        # keep storage fields
+        for k in ("ssh_recordings_root", "storage_target", "storage_label"):
+            if self._pis[idx].get(k) and not vals.get(k):
+                vals[k] = self._pis[idx].get(k)
+        self._pis[idx] = vals
+        self._reload_pi_table()
+
+    def _on_pi_del(self) -> None:
+        idx = self._selected_pi_index()
+        if idx < 0 or idx >= len(self._pis):
+            return
+        name = self._pis[idx].get("name") or self._pis[idx].get("host")
+        ret = QMessageBox.question(
+            self, t("settings.pi_del"), t("settings.pi_del_confirm", name=name)
+        )
+        if ret != QMessageBox.StandardButton.Yes:
+            return
+        del self._pis[idx]
+        self._reload_pi_table()
+
+    def _on_pi_test(self) -> None:
+        idx = self._selected_pi_index()
+        if idx < 0 or idx >= len(self._pis):
+            QMessageBox.information(self, t("settings.connect_title"), t("settings.pi_select"))
+            return
+        pi = self._pis[idx]
+        if not pi.get("host") or not pi.get("user") or not pi.get("password"):
+            QMessageBox.warning(self, t("settings.connect_title"), t("settings.connect_need"))
+            return
+        self.btn_pi_test.setEnabled(False)
         try:
-            probe = {
-                "pi_host": host,
-                "ssh_user": user,
-                "ssh_password": pw,
-                "ssh_port": 22,
-            }
-            bridge, info = connect_and_discover(probe)
+            bridge, info = connect_and_discover(pi_settings_probe(pi))
             bridge.close()
-            self._discovered = info
             label = f"{info.get('target')}: {info.get('rec_root')}"
-            self.storage_lbl.setText(label)
+            pi["ssh_recordings_root"] = str(info.get("rec_root") or "")
+            pi["storage_target"] = str(info.get("target") or "")
+            pi["storage_label"] = label
+            self._reload_pi_table()
             QMessageBox.information(
                 self,
                 t("settings.connected_title"),
                 t("settings.connected_body", label=label),
             )
         except Exception as exc:  # noqa: BLE001
-            self.storage_lbl.setText(t("settings.error"))
             QMessageBox.warning(self, t("settings.connect_title"), str(exc))
         finally:
-            self.btn_connect.setEnabled(True)
+            self.btn_pi_test.setEnabled(True)
 
     def values(self) -> dict[str, Any]:
-        out = {
-            "pi_host": self.host.text().strip(),
-            "ssh_user": self.user.text().strip() or "dk8de",
-            "ssh_password": self.password.text(),
-            "ssh_port": 22,
+        return {
+            "pis": [dict(p) for p in self._pis],
             "audio_mode": "ssh",
             "engine": self.engine.currentData(),
             "model": self.model.currentData(),
             "device": self.device.currentData(),
             "threads": int(self.threads.value()),
-            "language": self.language.text().strip() or "de",
+            "language": self.language.currentData() or "de",
             "ui_lang": self.ui_lang.currentData() or "system",
             "auto_process_enabled": bool(self.auto_enabled.isChecked()),
             "auto_process_threshold": int(self.auto_threshold.value()),
             "auto_refresh_sec": int(self.refresh_sec.value()),
         }
-        if self._discovered:
-            out["ssh_recordings_root"] = str(self._discovered.get("rec_root") or "")
-            out["storage_target"] = str(self._discovered.get("target") or "")
-            out["storage_label"] = (
-                f"{self._discovered.get('target')}: {self._discovered.get('rec_root')}"
-            )
-        elif self._s.get("ssh_recordings_root"):
-            out["ssh_recordings_root"] = self._s.get("ssh_recordings_root")
-            out["storage_target"] = self._s.get("storage_target")
-            out["storage_label"] = self._s.get("storage_label")
-        return out
 
 
 class MainWindow(QMainWindow):
     def __init__(self) -> None:
         super().__init__()
         self.setWindowTitle(t("app.title"))
-        self.resize(560, 720)
-        self.setMinimumWidth(480)
+        self.resize(640, 740)
+        self.setMinimumWidth(520)
         self.settings = load_settings()
         set_locale(str(self.settings.get("ui_lang") or "system"))
         self.worker = TranscriptWorker()
@@ -261,6 +392,7 @@ class MainWindow(QMainWindow):
         self._last_queue_count = 0
         self._quiet_errors = False
         self._auto_kick_pending = False
+        self._last_status_summary = ""
 
         root = QWidget()
         self.setCentralWidget(root)
@@ -284,20 +416,24 @@ class MainWindow(QMainWindow):
         for val, lab in _model_labels(compact=True):
             self.model_box.addItem(lab, val)
         self.model_box.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-        self._eng_form = eng_row
+        self.lang_box = QComboBox()
+        for val, lab in _lang_labels():
+            self.lang_box.addItem(lab, val)
+        self.lang_box.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self._engine_row_label = QLabel(t("main.engine"))
         self._model_row_label = QLabel(t("main.model"))
+        self._lang_row_label = QLabel(t("main.language"))
         eng_row.addRow(self._engine_row_label, self.engine_box)
         eng_row.addRow(self._model_row_label, self.model_box)
+        eng_row.addRow(self._lang_row_label, self.lang_box)
         ctrl_l.addLayout(eng_row)
 
         meta_row = QHBoxLayout()
-        self.device_lbl = QLabel("")
         self.queue_count_lbl = QLabel(t("main.open_dash"))
         self.queue_count_lbl.setAlignment(
             Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
         )
-        meta_row.addWidget(self.device_lbl, 1)
+        meta_row.addStretch(1)
         meta_row.addWidget(self.queue_count_lbl)
         ctrl_l.addLayout(meta_row)
 
@@ -344,9 +480,10 @@ class MainWindow(QMainWindow):
         layout.addWidget(self.status_lbl)
         self._apply_meta_label_styles()
 
-        self.table = QTableWidget(0, 5)
+        self.table = QTableWidget(0, 6)
         self.table.setHorizontalHeaderLabels(
             [
+                t("main.col_pi"),
                 t("main.col_stem"),
                 t("main.col_relay"),
                 t("main.col_day"),
@@ -360,11 +497,12 @@ class MainWindow(QMainWindow):
         self.table.verticalHeader().setVisible(False)
         self.table.setShowGrid(False)
         hdr = self.table.horizontalHeader()
-        hdr.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
-        hdr.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
+        hdr.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
+        hdr.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
         hdr.setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
         hdr.setSectionResizeMode(3, QHeaderView.ResizeMode.ResizeToContents)
         hdr.setSectionResizeMode(4, QHeaderView.ResizeMode.ResizeToContents)
+        hdr.setSectionResizeMode(5, QHeaderView.ResizeMode.ResizeToContents)
         layout.addWidget(self.table, 3)
 
         self.log = QTextEdit()
@@ -380,6 +518,7 @@ class MainWindow(QMainWindow):
         self.btn_settings.clicked.connect(self.on_settings)
         self.engine_box.currentIndexChanged.connect(self._sync_toolbar_to_settings)
         self.model_box.currentIndexChanged.connect(self._sync_toolbar_to_settings)
+        self.lang_box.currentIndexChanged.connect(self._sync_toolbar_to_settings)
         self.auto_chk.toggled.connect(self._on_auto_toggled)
         self.auto_threshold.valueChanged.connect(self._on_auto_threshold_changed)
 
@@ -387,6 +526,7 @@ class MainWindow(QMainWindow):
         self.worker.error.connect(self._on_error)
         self.worker.queue_updated.connect(self._fill_table)
         self.worker.storage_updated.connect(self._on_storage)
+        self.worker.status_summary.connect(self._on_status_summary)
         self.worker.job_started.connect(
             lambda s: self.status_lbl.setText(t("main.running", stem=s))
         )
@@ -397,21 +537,22 @@ class MainWindow(QMainWindow):
         self._poll_timer.timeout.connect(self._on_poll_tick)
 
         self._apply_settings_to_ui()
-        self._update_device_hint()
         self._restart_poll_timer()
         if not self._need_credentials():
             QTimer.singleShot(400, self._silent_refresh)
 
     def _retranslate_ui(self) -> None:
-        """UI-Texte nach Sprachwechsel ohne Neustart."""
         self.setWindowTitle(t("app.title"))
         self.ctrl.setTitle(t("main.control"))
         self._engine_row_label.setText(t("main.engine"))
         self._model_row_label.setText(t("main.model"))
+        self._lang_row_label.setText(t("main.language"))
         cur_e = self.engine_box.currentData()
         cur_m = self.model_box.currentData()
+        cur_l = self.lang_box.currentData()
         _refill_combo(self.engine_box, _engine_labels(compact=True), cur_e)
         _refill_combo(self.model_box, _model_labels(compact=True), cur_m)
+        _refill_combo(self.lang_box, _lang_labels(), cur_l)
         self.auto_chk.setText(t("main.auto"))
         self.auto_chk.setToolTip(t("main.auto_tip"))
         self.auto_threshold.setToolTip(t("main.auto_thr_tip"))
@@ -424,6 +565,7 @@ class MainWindow(QMainWindow):
         self.log.setPlaceholderText(t("main.log_ph"))
         self.table.setHorizontalHeaderLabels(
             [
+                t("main.col_pi"),
                 t("main.col_stem"),
                 t("main.col_relay"),
                 t("main.col_day"),
@@ -433,11 +575,9 @@ class MainWindow(QMainWindow):
         )
         self.queue_count_lbl.setText(t("main.open_count", n=self._last_queue_count))
         self._update_auto_status()
-        self._update_device_hint()
         self._apply_settings_to_ui()
 
     def _apply_meta_label_styles(self) -> None:
-        self.device_lbl.setStyleSheet(_meta_label_style(self, weight=600))
         self.queue_count_lbl.setStyleSheet(_meta_label_style(self, weight=700, size_px=13))
         self.auto_status_lbl.setStyleSheet(_meta_label_style(self, weight=600))
         self.status_lbl.setStyleSheet(_meta_label_style(self, weight=600))
@@ -452,30 +592,40 @@ class MainWindow(QMainWindow):
         if event.type() in (QEvent.Type.PaletteChange, QEvent.Type.ApplicationPaletteChange):
             self._apply_meta_label_styles()
 
+    def _pi_status_text(self) -> str:
+        pis = enabled_pis(self.settings)
+        if not pis:
+            return t("main.no_pis")
+        if len(pis) == 1:
+            p = pis[0]
+            stor = p.get("storage_label") or self.settings.get("storage_label") or "—"
+            return t("main.status_pi", host=p.get("name") or p.get("host"), stor=stor)
+        return t("main.status_multi", n=len(pis))
+
     def _apply_settings_to_ui(self) -> None:
         eidx = self.engine_box.findData(str(self.settings.get("engine") or "faster_whisper"))
         self.engine_box.setCurrentIndex(max(0, eidx))
         midx = self.model_box.findData(str(self.settings.get("model") or "small"))
         self.model_box.setCurrentIndex(max(0, midx))
+        lidx = self.lang_box.findData(str(self.settings.get("language") or "de"))
+        self.lang_box.setCurrentIndex(max(0, lidx))
         self.auto_chk.blockSignals(True)
         self.auto_threshold.blockSignals(True)
         self.auto_chk.setChecked(bool(self.settings.get("auto_process_enabled")))
         self.auto_threshold.setValue(int(self.settings.get("auto_process_threshold") or 4))
         self.auto_chk.blockSignals(False)
         self.auto_threshold.blockSignals(False)
-        host = self.settings.get("pi_host") or "?"
-        stor = self.settings.get("storage_label") or t("main.storage_unknown")
-        self.status_lbl.setText(t("main.status_pi", host=host, stor=stor))
+        self.status_lbl.setText(self._pi_status_text())
         self._update_auto_status()
 
     def _sync_toolbar_to_settings(self) -> None:
         self.settings["engine"] = self.engine_box.currentData()
         self.settings["model"] = self.model_box.currentData()
+        self.settings["language"] = self.lang_box.currentData() or "de"
         self.settings["auto_process_enabled"] = bool(self.auto_chk.isChecked())
         self.settings["auto_process_threshold"] = int(self.auto_threshold.value())
         save_settings(self.settings)
         self.worker.configure(self.settings)
-        self._update_device_hint()
         self._update_auto_status()
 
     def _on_auto_toggled(self, checked: bool) -> None:
@@ -513,20 +663,6 @@ class MainWindow(QMainWindow):
         self._poll_timer.stop()
         self._poll_timer.start(max(5, sec) * 1000)
 
-    def _update_device_hint(self) -> None:
-        eng = self.engine_box.currentData()
-        if eng != "faster_whisper":
-            self.device_lbl.setText(t("main.device_cpp"))
-            return
-        if not faster_whisper_available():
-            self.device_lbl.setText(t("main.device_fw_missing"))
-            return
-        try:
-            dev, ctype = detect_device(str(self.settings.get("device") or "auto"))
-            self.device_lbl.setText(f"{dev} / {ctype}")
-        except Exception as exc:  # noqa: BLE001
-            self.device_lbl.setText(str(exc)[:40])
-
     def _append_log(self, msg: str) -> None:
         self.log.append(msg)
 
@@ -536,13 +672,23 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, t("main.error_title"), msg)
 
     def _on_storage(self, info: dict) -> None:
+        pi_id = str(info.get("pi_id") or "")
         label = f"{info.get('target')}: {info.get('rec_root')}"
-        self.settings["ssh_recordings_root"] = str(info.get("rec_root") or "")
-        self.settings["storage_target"] = str(info.get("target") or "")
-        self.settings["storage_label"] = label
+        pis = normalize_pis(self.settings)
+        for p in pis:
+            if pi_id and p.get("id") == pi_id:
+                p["ssh_recordings_root"] = str(info.get("rec_root") or "")
+                p["storage_target"] = str(info.get("target") or "")
+                p["storage_label"] = label
+                break
+        self.settings["pis"] = pis
         save_settings(self.settings)
-        host = self.settings.get("pi_host") or "?"
-        self.status_lbl.setText(t("main.status_pi", host=host, stor=label))
+        self.status_lbl.setText(self._pi_status_text())
+
+    def _on_status_summary(self, text: str) -> None:
+        self._last_status_summary = text
+        if not self._busy():
+            self.status_lbl.setText(text or self._pi_status_text())
 
     def _on_job_finished(self, stem: str, ok: bool, msg: str) -> None:
         mark = t("main.ok") if ok else t("main.fail")
@@ -563,6 +709,7 @@ class MainWindow(QMainWindow):
             dur = float(job.get("duration_s") or 0)
             dur_s = f"{dur:.0f}s" if dur else "—"
             vals = [
+                str(job.get("pi_name") or job.get("pi_host") or "—"),
                 str(job.get("stem") or ""),
                 str(job.get("relay_name") or job.get("relay") or ""),
                 str(job.get("day") or ""),
@@ -576,11 +723,10 @@ class MainWindow(QMainWindow):
         n = len(jobs)
         self._last_queue_count = n
         self.queue_count_lbl.setText(t("main.open_count", n=n))
-        host = self.settings.get("pi_host") or "?"
-        stor = self.settings.get("storage_label") or ""
-        line = t("main.status_jobs", n=n, host=host)
-        if stor:
-            line += f" · {stor}"
+        pis_n = len(enabled_pis(self.settings))
+        line = t("main.status_jobs_multi", n=n, pis=pis_n)
+        if self._last_status_summary:
+            line = self._last_status_summary
         self.status_lbl.setText(line)
         self._update_auto_status()
         if not self._busy():
@@ -619,13 +765,17 @@ class MainWindow(QMainWindow):
         self._thread.start()
 
     def _need_credentials(self) -> bool:
-        if not str(self.settings.get("pi_host") or "").strip():
+        pis = enabled_pis(self.settings)
+        if not pis:
             return True
-        if not str(self.settings.get("ssh_user") or "").strip():
-            return True
-        if not str(self.settings.get("ssh_password") or ""):
-            return True
-        return False
+        for p in pis:
+            if (
+                str(p.get("host") or "").strip()
+                and str(p.get("user") or "").strip()
+                and str(p.get("password") or "")
+            ):
+                return False
+        return True
 
     def _silent_refresh(self) -> None:
         if self._busy() or self._need_credentials():
@@ -683,7 +833,6 @@ class MainWindow(QMainWindow):
         eng = self.engine_box.currentData()
         model = self.model_box.currentData()
         device = str(self.settings.get("device") or "auto")
-        # Fehlende Parts (whisper-cli/Modelle) automatisch nachziehen
         if not silent and eng == "whisper_cpp":
             self._append_log(t("eng.fetch_start"))
         err = ensure_engine_ready(
@@ -738,6 +887,7 @@ class MainWindow(QMainWindow):
         old_lang = str(self.settings.get("ui_lang") or "system")
         self.settings.update(new_vals)
         save_settings(self.settings)
+        self.settings = load_settings()
         self.worker.configure(self.settings)
         new_lang = str(self.settings.get("ui_lang") or "system")
         if new_lang != old_lang:
@@ -745,7 +895,6 @@ class MainWindow(QMainWindow):
             self._retranslate_ui()
         else:
             self._apply_settings_to_ui()
-            self._update_device_hint()
         self._restart_poll_timer()
         self._append_log(t("settings.saved"))
         if not self._need_credentials():

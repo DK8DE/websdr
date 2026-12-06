@@ -96,16 +96,28 @@
   </div>
 </div>
 
+{% set tr_remote = (transcript.mode or 'local') == 'remote' %}
 <div class="card" id="transcript">
   <h2>{{ _('services.transcript_h') }}</h2>
-  <p class="muted">{{ _('services.transcript_help') }}</p>
-  <form method="post" action="{{ url_for('transcript_settings_save') }}" class="notify-form">
+  <p class="muted">{% if tr_remote %}{{ _('services.transcript_help_remote') }}{% else %}{{ _('services.transcript_help') }}{% endif %}</p>
+  {% if tr_remote and transcript.enabled %}
+  <p class="flash ok" style="margin:.4rem 0 .8rem">{{ _('services.transcript_remote_banner') }}</p>
+  {% endif %}
+  <form method="post" action="{{ url_for('transcript_settings_save') }}" class="notify-form" id="tr-settings-form">
     <input type="hidden" name="csrf" value="{{ csrf_token }}">
     <label class="row-check">
       <input type="checkbox" name="tr_enabled" value="1" {% if transcript.enabled %}checked{% endif %}>
       {{ _('services.transcript_enable') }}
     </label>
     <div class="notify-fields notify-nums">
+      <div class="field">
+        <label for="tr_mode">{{ _('services.transcript_mode') }}</label>
+        <select id="tr_mode" name="tr_mode">
+          <option value="local" {% if not tr_remote %}selected{% endif %}>{{ _('services.transcript_mode_local') }}</option>
+          <option value="remote" {% if tr_remote %}selected{% endif %}>{{ _('services.transcript_mode_remote') }}</option>
+        </select>
+        <p class="muted">{{ _('services.transcript_mode_help') }}</p>
+      </div>
       <div class="field">
         <label for="tr_language">{{ _('services.transcript_lang') }}</label>
         <select id="tr_language" name="tr_language">
@@ -115,53 +127,83 @@
         </select>
       </div>
       <div class="field">
-        <label for="tr_model">{{ _('services.transcript_model') }}</label>
-        <select id="tr_model" name="tr_model">
-          {% for m in ['tiny', 'base', 'small'] %}
-          <option value="{{ m }}" {% if transcript.model == m %}selected{% endif %}>{{ m }}</option>
-          {% endfor %}
-        </select>
-        <p class="muted">{{ _('services.transcript_model_help') }}</p>
-      </div>
-      <div class="field">
-        <label for="tr_nice">{{ _('services.transcript_nice') }}</label>
-        <input id="tr_nice" name="tr_nice" type="number" min="0" max="19" value="{{ transcript.nice }}">
-        <p class="muted">{{ _('services.transcript_nice_help') }}</p>
-      </div>
-      <div class="field">
-        <label for="tr_threads">{{ _('services.transcript_threads') }}</label>
-        <input id="tr_threads" name="tr_threads" type="number" min="1" max="4" value="{{ transcript.threads }}">
-        <p class="muted">{{ _('services.transcript_threads_help') }}</p>
-      </div>
-      <div class="field">
-        <label for="tr_threads_max">{{ _('services.transcript_threads_max') }}</label>
-        <input id="tr_threads_max" name="tr_threads_max" type="number" min="1" max="4" value="{{ transcript.threads_max }}">
-        <p class="muted">{{ _('services.transcript_threads_max_help') }}</p>
-      </div>
-      <div class="field">
-        <label for="tr_dyn_pending">{{ _('services.transcript_dyn_pending') }}</label>
-        <input id="tr_dyn_pending" name="tr_dyn_pending" type="number" min="2" max="200" value="{{ transcript.dynamic_pending }}">
-        <p class="muted">{{ _('services.transcript_dyn_pending_help') }}</p>
-      </div>
-    </div>
-    <label class="row-check">
-      <input type="checkbox" name="tr_dynamic" value="1" {% if transcript.dynamic %}checked{% endif %}>
-      {{ _('services.transcript_dynamic') }}
-    </label>
-    <p class="muted">{{ _('services.transcript_dynamic_help') }}</p>
-    <div class="notify-fields notify-nums">
-      <div class="field">
         <label for="tr_min_dur">{{ _('services.transcript_min_dur') }}</label>
         <input id="tr_min_dur" name="tr_min_dur" type="number" min="0" max="60" step="0.5" value="{{ transcript.min_duration_s }}">
       </div>
-      <div class="field">
-        <label for="tr_vad_thr">{{ _('services.transcript_vad_threshold') }}</label>
-        <input id="tr_vad_thr" name="tr_vad_thr" type="number" min="0.15" max="0.95" step="0.05" value="{{ transcript.vad.threshold }}">
+    </div>
+    <div id="tr-local-opts" {% if tr_remote %}hidden{% endif %}>
+      <div class="notify-fields notify-nums">
+        <div class="field">
+          <label for="tr_model">{{ _('services.transcript_model') }}</label>
+          <select id="tr_model" name="tr_model">
+            {% for m in ['tiny', 'base', 'small'] %}
+            <option value="{{ m }}" {% if transcript.model == m %}selected{% endif %}>{{ m }}</option>
+            {% endfor %}
+          </select>
+          <p class="muted">{{ _('services.transcript_model_help') }}</p>
+        </div>
+        <div class="field">
+          <label for="tr_nice">{{ _('services.transcript_nice') }}</label>
+          <input id="tr_nice" name="tr_nice" type="number" min="0" max="19" value="{{ transcript.nice }}">
+          <p class="muted">{{ _('services.transcript_nice_help') }}</p>
+        </div>
+        <div class="field">
+          <label for="tr_threads">{{ _('services.transcript_threads') }}</label>
+          <input id="tr_threads" name="tr_threads" type="number" min="1" max="4" value="{{ transcript.threads }}">
+          <p class="muted">{{ _('services.transcript_threads_help') }}</p>
+        </div>
+        <div class="field">
+          <label for="tr_threads_max">{{ _('services.transcript_threads_max') }}</label>
+          <input id="tr_threads_max" name="tr_threads_max" type="number" min="1" max="4" value="{{ transcript.threads_max }}">
+          <p class="muted">{{ _('services.transcript_threads_max_help') }}</p>
+        </div>
+        <div class="field">
+          <label for="tr_dyn_pending">{{ _('services.transcript_dyn_pending') }}</label>
+          <input id="tr_dyn_pending" name="tr_dyn_pending" type="number" min="2" max="200" value="{{ transcript.dynamic_pending }}">
+          <p class="muted">{{ _('services.transcript_dyn_pending_help') }}</p>
+        </div>
       </div>
-      <div class="field">
-        <label for="tr_vad_ms">{{ _('services.transcript_vad_min_ms') }}</label>
-        <input id="tr_vad_ms" name="tr_vad_ms" type="number" min="80" max="5000" step="10" value="{{ transcript.vad.min_speech_ms }}">
+      <label class="row-check">
+        <input type="checkbox" name="tr_dynamic" value="1" {% if transcript.dynamic %}checked{% endif %}>
+        {{ _('services.transcript_dynamic') }}
+      </label>
+      <p class="muted">{{ _('services.transcript_dynamic_help') }}</p>
+      <div class="notify-fields notify-nums">
+        <div class="field">
+          <label for="tr_vad_thr">{{ _('services.transcript_vad_threshold') }}</label>
+          <input id="tr_vad_thr" name="tr_vad_thr" type="number" min="0.15" max="0.95" step="0.05" value="{{ transcript.vad.threshold }}">
+        </div>
+        <div class="field">
+          <label for="tr_vad_ms">{{ _('services.transcript_vad_min_ms') }}</label>
+          <input id="tr_vad_ms" name="tr_vad_ms" type="number" min="80" max="5000" step="10" value="{{ transcript.vad.min_speech_ms }}">
+        </div>
       </div>
+      <label class="row-check">
+        <input type="checkbox" name="tr_vad" value="1" {% if transcript.vad.enabled %}checked{% endif %}>
+        {{ _('services.transcript_vad') }}
+      </label>
+      <p class="muted">{{ _('services.transcript_vad_help') }}</p>
+      <label class="row-check">
+        <input type="checkbox" name="tr_vad_pre" value="1" {% if transcript.vad.prefilter %}checked{% endif %}>
+        {{ _('services.transcript_vad_prefilter') }}
+      </label>
+      <p class="muted">{{ _('services.transcript_vad_prefilter_help') }}</p>
+      <p class="muted">{{ _('services.transcript_model_path') }}: <code>{{ transcript.model_path }}</code>
+        {% if transcript.model_present %}<span class="badge on">{{ _('common.ok') }}</span>
+        {% else %}<span class="badge off">{{ _('services.transcript_model_missing') }}</span>{% endif %}
+      </p>
+      <p class="muted">{{ _('services.transcript_models_local') }}:
+        {% for m in ['tiny', 'base', 'small'] %}
+          {% set mf = (transcript.model_files or {}).get(m) or {} %}
+          <code>{{ m }}</code>{% if mf.present %}<span class="badge on">{{ _('common.ok') }}</span>{% else %}<span class="badge off">{{ _('services.transcript_model_missing') }}</span>{% endif %}{% if not loop.last %} · {% endif %}
+        {% endfor %}
+      </p>
+      <p class="muted">{{ _('services.transcript_vad_model_path') }}: <code>{{ transcript.vad.model_path }}</code>
+        {% if transcript.vad_model_present %}<span class="badge on">{{ _('common.ok') }}</span>
+        {% else %}<span class="badge off">{{ _('services.transcript_model_missing') }}</span>{% endif %}
+      </p>
+    </div>
+    <div class="notify-fields notify-nums">
       <div class="field">
         <label for="tr_bf_batch">{{ _('services.transcript_bf_batch') }}</label>
         <input id="tr_bf_batch" name="tr_bf_batch" type="number" min="1" max="200" value="{{ transcript.backfill.batch_size }}">
@@ -175,16 +217,6 @@
       </div>
     </div>
     <label class="row-check">
-      <input type="checkbox" name="tr_vad" value="1" {% if transcript.vad.enabled %}checked{% endif %}>
-      {{ _('services.transcript_vad') }}
-    </label>
-    <p class="muted">{{ _('services.transcript_vad_help') }}</p>
-    <label class="row-check">
-      <input type="checkbox" name="tr_vad_pre" value="1" {% if transcript.vad.prefilter %}checked{% endif %}>
-      {{ _('services.transcript_vad_prefilter') }}
-    </label>
-    <p class="muted">{{ _('services.transcript_vad_prefilter_help') }}</p>
-    <label class="row-check">
       <input type="checkbox" name="tr_backfill" value="1" {% if transcript.backfill.enabled %}checked{% endif %}>
       {{ _('services.transcript_bf_enable') }}
     </label>
@@ -193,26 +225,27 @@
       {{ _('services.transcript_publish') }}
     </label>
     <p class="muted">{{ _('services.transcript_publish_help') }}</p>
-    <p class="muted">{{ _('services.transcript_model_path') }}: <code>{{ transcript.model_path }}</code>
-      {% if transcript.model_present %}<span class="badge on">{{ _('common.ok') }}</span>
-      {% else %}<span class="badge off">{{ _('services.transcript_model_missing') }}</span>{% endif %}
-    </p>
-    <p class="muted">{{ _('services.transcript_models_local') }}:
-      {% for m in ['tiny', 'base', 'small'] %}
-        {% set mf = (transcript.model_files or {}).get(m) or {} %}
-        <code>{{ m }}</code>{% if mf.present %}<span class="badge on">{{ _('common.ok') }}</span>{% else %}<span class="badge off">{{ _('services.transcript_model_missing') }}</span>{% endif %}{% if not loop.last %} · {% endif %}
-      {% endfor %}
-    </p>
-    <p class="muted">{{ _('services.transcript_vad_model_path') }}: <code>{{ transcript.vad.model_path }}</code>
-      {% if transcript.vad_model_present %}<span class="badge on">{{ _('common.ok') }}</span>
-      {% else %}<span class="badge off">{{ _('services.transcript_model_missing') }}</span>{% endif %}
-    </p>
     <div class="actions notify-actions">
       <button class="btn" type="submit" name="action" value="save">{{ _('common.save') }}</button>
-      <button class="btn secondary" type="submit" name="action" value="save_restart">{{ _('services.transcript_save_restart') }}</button>
+      <button class="btn secondary" type="submit" name="action" value="save_restart" id="tr-save-restart" {% if tr_remote %}hidden{% endif %}>{{ _('services.transcript_save_restart') }}</button>
       <button class="btn secondary" type="submit" name="action" value="backfill_now">{{ _('services.transcript_backfill_now') }}</button>
     </div>
   </form>
+  <script>
+  (function () {
+    const mode = document.getElementById('tr_mode');
+    const local = document.getElementById('tr-local-opts');
+    const restart = document.getElementById('tr-save-restart');
+    if (!mode || !local) return;
+    function sync() {
+      const remote = mode.value === 'remote';
+      local.hidden = remote;
+      if (restart) restart.hidden = remote;
+    }
+    mode.addEventListener('change', sync);
+    sync();
+  })();
+  </script>
 </div>
 
 <div class="card" id="notify">

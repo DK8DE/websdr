@@ -7,8 +7,8 @@ Nicht enthalten (bewusst): CUDA-DLLs, whisper.cpp, vorab geladene Whisper-Modell
 
 ## Start
 
-- **Windows:** `Aufzeichnen-Transcript.exe`
-- **Linux:** `./Aufzeichnen-Transcript.sh`
+- **Windows:** `Aufzeichnen-Transcript.exe` (grünes Radio-Icon)
+- **Linux:** `./Aufzeichnen-Transcript.sh` (Fenster-Icon: `assets/app.png`; optional `.desktop` im Paket)
 
 ## Einrichtung
 

@@ -36,8 +36,12 @@ DEFAULT_VAD: dict[str, Any] = {
     "model_path": str(HOME / "models" / "ggml-silero-v6.2.0.bin"),
 }
 
+TRANSCRIPT_MODES = ("local", "remote")
+
 DEFAULT_CFG: dict[str, Any] = {
     "enabled": False,
+    # local = Whisper auf dem Pi; remote = nur Queue, Transkription per PC-GUI
+    "mode": "local",
     "engine": "whisper_cpp",
     "model": "base",
     "language": "de",
@@ -122,6 +126,8 @@ def transcript_cfg(raw: Optional[dict[str, Any]] = None) -> dict[str, Any]:
     block["dynamic_pending"] = max(2, min(200, pend))
     block["nice"] = max(0, min(19, int(block.get("nice") or 15)))
     block["enabled"] = bool(block.get("enabled"))
+    mode = str(block.get("mode") or "local").strip().lower() or "local"
+    block["mode"] = mode if mode in TRANSCRIPT_MODES else "local"
     lang = str(block.get("language") or "de").strip().lower() or "de"
     if lang not in ("de", "en", "auto", "fr", "nl", "it", "es", "pl", "cs"):
         lang = "de"
@@ -156,6 +162,24 @@ def transcript_cfg(raw: Optional[dict[str, Any]] = None) -> dict[str, Any]:
     )
     block["vad"] = vd
     return block
+
+
+def transcript_mode(cfg: dict[str, Any] | None = None) -> str:
+    """local | remote – aus normalisierter transcript_cfg."""
+    if cfg is None:
+        return "local"
+    mode = str(cfg.get("mode") or "local").strip().lower()
+    return mode if mode in TRANSCRIPT_MODES else "local"
+
+
+def transcript_queue_enabled(cfg: dict[str, Any] | None = None) -> bool:
+    """Jobs einreihen (Relais-Auswahl) – lokal und remote."""
+    return bool((cfg or {}).get("enabled"))
+
+
+def transcript_local_worker_enabled(cfg: dict[str, Any] | None = None) -> bool:
+    """Lokaler whisper.cpp-Dienst soll laufen."""
+    return transcript_queue_enabled(cfg) and transcript_mode(cfg) == "local"
 
 
 def _vad_probe_model(cfg: dict[str, Any]) -> Optional[Path]:

@@ -225,13 +225,27 @@ def all_statuses() -> list[dict[str, Any]]:
     return _STATUS_CACHE.get("all", _all_statuses_uncached)
 
 
+def _transcript_is_remote() -> bool:
+    try:
+        from config_loader import load_config
+        from transcripts import transcript_cfg, transcript_mode
+
+        return transcript_mode(transcript_cfg(load_config().raw)) == "remote"
+    except Exception:
+        return False
+
+
 def _sync_transcript_config_enabled(enabled: bool) -> None:
-    """transcript.enabled in config.json an Dienststeuerung anpassen."""
+    """transcript.enabled in config.json an Dienststeuerung anpassen (nur mode=local)."""
     try:
         from config_loader import load_config, save_config
+        from transcripts import transcript_mode
 
         cfg = load_config()
         block = dict(cfg.raw.get("transcript") or {})
+        # Remote: Queue bleibt an, auch wenn der lokale systemd-Worker aus ist
+        if transcript_mode(block) == "remote":
+            return
         if bool(block.get("enabled")) == bool(enabled):
             return
         block["enabled"] = bool(enabled)
@@ -241,7 +255,8 @@ def _sync_transcript_config_enabled(enabled: bool) -> None:
         pass
 
 
-def _ensure_transcript_backfill_timer(on: bool) -> None:
+def ensure_transcript_backfill_timer(on: bool) -> None:
+    """Backfill-Timer unabhängig vom lokalen Whisper-Worker (z. B. mode=remote)."""
     unit = f"{SERVICE_PREFIX}-transcript-backfill.timer"
     if on:
         _run(["systemctl", "enable", unit], sudo=True, timeout=30)
@@ -249,6 +264,10 @@ def _ensure_transcript_backfill_timer(on: bool) -> None:
     else:
         _run(["systemctl", "stop", unit], sudo=True, timeout=30)
         _run(["systemctl", "disable", unit], sudo=True, timeout=30)
+
+
+# Alias für bestehende Aufrufer
+_ensure_transcript_backfill_timer = ensure_transcript_backfill_timer
 
 
 def control(key: str, action: str) -> tuple[bool, str]:
@@ -260,6 +279,9 @@ def control(key: str, action: str) -> tuple[bool, str]:
     # Config-Web muss laufen bleiben (kein Stop / Autostart-Umschalten)
     if key == "web" and action in ("stop", "disable", "enable"):
         return False, "Config-Web kann nicht gestoppt oder im Autostart geändert werden."
+    # Remote-Modus: lokaler Whisper-Dienst nicht manuell starten
+    if key == "transcript" and action in ("start", "restart", "enable") and _transcript_is_remote():
+        return False, "Transkript läuft remote (PC-GUI) – lokaler Whisper-Dienst bleibt aus."
     # Start-Limit / alte Fail-Anzeige zurücksetzen
     if action in ("start", "restart", "stop", "disable"):
         _run(["systemctl", "reset-failed", unit], sudo=True, timeout=30)
@@ -273,13 +295,14 @@ def control(key: str, action: str) -> tuple[bool, str]:
         return False, base
     if key == "multi-rx" and action in ("start", "restart"):
         clear_restart_needed()
-    # Transkript: Config-Schalter mit Autostart/Start mitziehen
+    # Transkript: Config-Schalter mit Autostart/Start mitziehen (nur lokal)
     if key == "transcript" and action in ("enable", "disable", "start", "stop"):
         _sync_transcript_config_enabled(action in ("enable", "start"))
         if action in ("enable", "start"):
             _ensure_transcript_backfill_timer(True)
         elif action == "disable":
-            _ensure_transcript_backfill_timer(False)
+            if not _transcript_is_remote():
+                _ensure_transcript_backfill_timer(False)
     label = SERVICE_LABELS.get(key, unit)
     verbs = {
         "start": "gestartet",

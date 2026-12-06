@@ -673,9 +673,12 @@ def deliver_ftp_pending(
         stem, meta_path, meta = db.row_item(cfg.recordings_dir, row)
         relay, day = _relay_day(meta)
         mp3 = Path(meta["_dir"]) / meta["filename"]
-        if not mp3.is_file():
-            db.set_local_missing(stem)
-            log(f"FTP: {stem} lokal nicht mehr vorhanden – übersprungen")
+        if not mp3.is_file() or not meta_path.is_file():
+            # Remote-Purge: Quelle muss auf NAS/USB liegen – sonst später erneut versuchen
+            if int(row["local_present"] or 0) == 1:
+                db.set_local_missing(stem)
+            db.mark(stem, "ftp", "error", error="Quelle fehlt (Ramdisk/NAS/USB)", bump=True)
+            log(f"FTP: {stem} Quelle fehlt (Ramdisk/NAS/USB) – später erneut")
             continue
         if rem is None:
             db.mark(stem, "ftp", "error", error="FTP-Verbindung fehlt", bump=True)
@@ -685,7 +688,8 @@ def deliver_ftp_pending(
             deliver_ftp_one(rem, cfg, meta_path, meta)
             db.mark(stem, "ftp", "completed", verified=True)
             n_ok += 1
-            log(f"FTP: {stem} -> {remote_recording_dir(relay, day)}/")
+            src = "lokal" if int(row["local_present"] or 0) == 1 else "Archiv"
+            log(f"FTP: {stem} -> {remote_recording_dir(relay, day)}/ ({src})")
         except Exception as exc:  # noqa: BLE001
             db.mark(stem, "ftp", "error", error=str(exc), bump=True)
             log(f"FTP-Fehler {stem}: {exc}")
@@ -757,6 +761,26 @@ def _deliver_fs_target(
                 pass
             n_ok += 1
             log(f"{target.upper()}: {stem} zugestellt")
+            # Remote-Transkript: Ramdisk sofort freigeben, sobald Pflichtziele fertig
+            try:
+                _hold, purge_asap = _transcript_storage_policy(cfg.raw)
+                if purge_asap:
+                    from sd_guard import _is_tmpfs
+
+                    if _is_tmpfs(Path(cfg.recordings_dir)):
+                        req = db.required_targets(
+                            enabled, bool(storage.get("ignore_nas_if_ftp_ok"))
+                        )
+                        # FTP ist kein Ramdisk-Halt – nur USB/NAS zählen fürs Freigeben
+                        fs_req = [t for t in req if t in ("usb", "nas")]
+                        check = fs_req or req
+                        if db.stem_required_targets_done(stem, check):
+                            n_rm = _purge_local_recording_files(Path(cfg.recordings_dir), row)
+                            db.set_local_missing(stem)
+                            if n_rm:
+                                log(f"Ramdisk freigegeben (remote/ohne lokal): {stem}")
+            except Exception as purge_exc:  # noqa: BLE001
+                log(f"Ramdisk-Freigabe {stem}: {purge_exc}")
         except Exception as exc:  # noqa: BLE001
             db.mark(stem, target, "error", error=str(exc), bump=True)
             log(f"{target.upper()}-Fehler {stem}: {exc}")
@@ -1106,9 +1130,54 @@ def _rmdir_quiet(path: Path, root: Path) -> None:
             return
 
 
+def _purge_local_recording_files(root: Path, row) -> int:
+    """Lokale MP3/Waveform/Sidecar/Meta löschen (nur unter recordings_root, nie NAS/USB)."""
+    rel = str(row["rel_dir"] or "")
+    d = root / rel if rel else root / db.rel_dir_for(str(row["relay"] or ""), str(row["day"] or ""))
+    # Nur unter dem echten recordings_root löschen – nie NAS/USB-Archiv anfassen
+    try:
+        d_res = d.resolve()
+        root_res = root.resolve()
+        if root_res not in d_res.parents and d_res != root_res:
+            return 0
+    except OSError:
+        return 0
+    removed = 0
+    extra = [f"{row['stem']}.transcript.json", str(row["meta"] or "")]
+    for name in (row["mp3"], row["waveform"], *extra):
+        if name and (d / name).is_file():
+            try:
+                (d / name).unlink()
+                removed += 1
+            except OSError:
+                pass
+    return removed
+
+
+def _transcript_storage_policy(raw: dict | None) -> tuple[bool, bool]:
+    """(hold_open_local, purge_ram_asap) für Cleanup/Deliver."""
+    try:
+        from transcripts import transcript_cfg, transcript_mode
+        from sd_guard import _is_tmpfs
+
+        tcfg = transcript_cfg(raw or {})
+        mode = transcript_mode(tcfg)
+        enabled = bool(tcfg.get("enabled"))
+        hold = enabled and mode == "local"
+        # Remote oder Transkript aus: Ramdisk wie ohne Transkript freigeben
+        purge_asap = (not enabled or mode == "remote")
+        return hold, purge_asap
+    except Exception:
+        return False, True
+
+
 def cleanup_local(cfg: AppConfig, st: dict, local_days: int, remote_days: int) -> None:
     """MP3/Waveform nach local_days löschen, Meta + Zeile nach remote_days – nur wenn alle
-    Pflichtziele fertig sind. DB-gestützt (kein Datei-Scan), höchstens alle 10 Min."""
+    Pflichtziele fertig sind. DB-gestützt (kein Datei-Scan), höchstens alle 10 Min.
+
+    Remote-Transkript + Ramdisk: sofort nach NAS/USB-Zustellung freigeben (local_days=0),
+    damit die Queue die Ramdisk nicht füllt – PC liest von NAS/USB.
+    """
     now_ts = time.time()
     if now_ts - float(db.kv_get("last_cleanup_local_ts", 0) or 0) < CLEANUP_LOCAL_MIN_S:
         return
@@ -1119,21 +1188,28 @@ def cleanup_local(cfg: AppConfig, st: dict, local_days: int, remote_days: int) -
     root = Path(cfg.recordings_dir)
     removed = 0
 
-    for row in db.local_cleanup_rows(_day_limit(local_days), req):
-        d = db.locate_dir(root, row)
-        extra = [f"{row['stem']}.transcript.json"]
-        for name in (row["mp3"], row["waveform"], *extra):
-            if name and (d / name).is_file():
-                try:
-                    (d / name).unlink()
-                    removed += 1
-                except OSError:
-                    pass
+    hold_open, purge_asap = _transcript_storage_policy(cfg.raw)
+    eff_days = local_days
+    try:
+        from sd_guard import _is_tmpfs
+
+        if purge_asap and _is_tmpfs(root):
+            # Sofort alles zustellfertig von der Ramdisk nehmen (wie ohne Transkript)
+            eff_days = 0
+    except Exception:
+        pass
+
+    for row in db.local_cleanup_rows(
+        _day_limit(eff_days), req, hold_transcript_open=hold_open
+    ):
+        removed += _purge_local_recording_files(root, row)
         db.set_local_missing(row["stem"])
 
     n_rows = 0
     for row in db.expired_rows(_day_limit(remote_days), req):
-        d = db.locate_dir(root, row)
+        # Nur lokales recordings-Verzeichnis (Ramdisk/SD), nicht NAS/USB
+        rel = str(row["rel_dir"] or "")
+        d = root / rel if rel else root / db.rel_dir_for(str(row["relay"] or ""), str(row["day"] or ""))
         extra = [f"{row['stem']}.transcript.json"]
         for name in (row["mp3"], row["waveform"], row["meta"], *extra):
             if name:
@@ -2019,6 +2095,38 @@ def run_once(cfg: AppConfig, cred: dict) -> None:
                 save_state(st)
                 if n_idx:
                     log(f"Index: {n_idx} Dateien aktualisiert")
+                # Remote-Transkript: Sidecars nachreichen (MP3 war schon ohne Text online)
+                try:
+                    from transcripts import transcript_cfg, transcript_mode
+
+                    tcfg = transcript_cfg(cfg.raw)
+                    if (
+                        bool(tcfg.get("enabled"))
+                        and transcript_mode(tcfg) == "remote"
+                        and (now_ts - float(st.get("last_tr_ftp_catchup_ts") or 0)) >= 120
+                    ):
+                        from transcript_worker import catchup_ftp_sidecars
+
+                        since = (
+                            datetime.now(timezone.utc) - timedelta(hours=6)
+                        ).strftime("%Y-%m-%dT%H:%M:%SZ")
+                        stats = catchup_ftp_sidecars(
+                            Path(cfg.recordings_dir),
+                            cfg.raw,
+                            limit=40,
+                            write_missing=True,
+                            update_index=True,
+                            since_utc=since,
+                        )
+                        st["last_tr_ftp_catchup_ts"] = now_ts
+                        save_state(st)
+                        if stats.get("uploaded") or stats.get("written"):
+                            log(
+                                "Transkript-FTP-Nachzug: "
+                                f"uploaded={stats.get('uploaded')} written={stats.get('written')}"
+                            )
+                except Exception as exc:  # noqa: BLE001
+                    log(f"Transkript-FTP-Nachzug: {exc}")
                 cleanup_remote(rem, st, remote_days, max_files=max_files)
 
             # USB/NAS Aufbewahrung (rollierend) – höchstens stündlich

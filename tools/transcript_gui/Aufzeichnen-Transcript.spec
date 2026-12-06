@@ -15,8 +15,11 @@ REPO = SPECDIR.parent.parent
 TOOLS = REPO / "tools"
 BIN = TOOLS / "bin"
 I18N = SPECDIR / "i18n"
+ASSETS = SPECDIR / "assets"
 PI = REPO / "pi"
 STAGING_BIN = SPECDIR / "_staging_bin"
+ICON_ICO = ASSETS / "app.ico"
+ICON_PNG = ASSETS / "app.png"
 
 SLIM = os.environ.get("TRANSCRIPT_GUI_SLIM", "").strip() in ("1", "true", "yes")
 WITH_CUDA = (not SLIM) and os.environ.get("TRANSCRIPT_GUI_WITH_CUDA", "1").strip() not in (
@@ -53,6 +56,9 @@ hiddenimports = [
 
 if I18N.is_dir():
     datas.append((str(I18N), "transcript_gui_i18n"))
+
+if ASSETS.is_dir():
+    datas.append((str(ASSETS), "assets"))
 
 for name in ("transcripts.py", "runtime_home.py"):
     p = PI / name
@@ -188,6 +194,8 @@ a.datas = [d for d in a.datas if _keep(str(d[0])) and _keep(str(d[1]))]
 
 pyz = PYZ(a.pure, a.zipped_data, cipher=block_cipher)
 
+_exe_icon = str(ICON_ICO) if ICON_ICO.is_file() else (str(ICON_PNG) if ICON_PNG.is_file() else None)
+
 exe = EXE(
     pyz,
     a.scripts,
@@ -204,6 +212,7 @@ exe = EXE(
     target_arch=None,
     codesign_identity=None,
     entitlements_file=None,
+    icon=_exe_icon,
 )
 
 coll = COLLECT(

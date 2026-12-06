@@ -387,8 +387,8 @@ def _refresh_index_and_deliver(
 
 def finalize_remote_transcript(stem: str) -> dict[str, Any]:
     """
-    Nach PC-/Remote-Complete: Index + Such-Export + FTP-Sidecar (wenn Website/FTP aktiv).
-    Sidecar muss bereits neben der Aufnahme liegen.
+    Nach PC-/Remote-Complete: Sidecar sicherstellen, Index + Such-Export,
+    FTP-Sidecar nachziehen (Aufnahme kann schon ohne Transkript online sein).
     """
     stem = str(stem or "").strip()
     out: dict[str, Any] = {
@@ -416,14 +416,19 @@ def finalize_remote_transcript(stem: str) -> dict[str, Any]:
     day_dir = db.locate_dir(rec_root, row)
     try:
         meta_name = row["meta"] if "meta" in row.keys() else f"{stem}.json"
-        out["index"] = (day_dir / meta_name).is_file()
-        # Sidecar-Upload-Ergebnis direkt mitnehmen (eine FTP-Session)
-        meta_ok = out["index"]
-        if meta_ok:
+        # Sidecar neben der Aufnahme (NAS/USB) aus DB schreiben falls PC nur DB gefüllt hat
+        side = _find_sidecar_file(day_dir, stem, row, rec_root, raw)
+        if side is None:
+            side = _ensure_sidecar_from_db(day_dir, stem)
+        if side is not None and side.parent != day_dir:
+            _mirror_sidecar_local(day_dir, stem, side)
+        meta_path = day_dir / meta_name
+        out["index"] = meta_path.is_file()
+        if out["index"]:
             try:
                 from json_index import update_index_after_recording
 
-                update_index_after_recording(day_dir / meta_name)
+                update_index_after_recording(meta_path)
             except Exception as exc:  # noqa: BLE001
                 log.debug("Index nach Remote-Transkript: %s", exc)
         try:
@@ -432,6 +437,7 @@ def finalize_remote_transcript(stem: str) -> dict[str, Any]:
             mark_search_export_dirty()
         except Exception:
             pass
+        # FTP: Sidecar nachreichen (MP3 kann schon online sein); Index ist dirty → Sync-Lauf
         out["ftp_sidecar"] = bool(_upload_ftp_sidecar(day_dir, stem, row, rec_root, raw))
         out["ok"] = True
     except Exception as exc:  # noqa: BLE001
@@ -477,10 +483,12 @@ def catchup_ftp_sidecars(
     limit: int = 500,
     write_missing: bool = True,
     update_index: bool = True,
+    since_utc: str | None = None,
 ) -> dict[str, int]:
     """
     Erledigte Transkripte: Sidecar auf FTP nachliefern.
     write_missing: fehlende Dateien aus der DB erzeugen.
+    since_utc: nur Transkripte mit updated_utc >= … (periodischer Nachzug).
     Returns: {scanned, written, uploaded, skipped, errors}
     """
     from ftp_creds import load_cred
@@ -488,14 +496,20 @@ def catchup_ftp_sidecars(
     from json_index import update_index_after_recording
 
     lim = max(1, min(20000, int(limit or 500)))
+    params: list[Any] = []
+    since_sql = ""
+    if since_utc:
+        since_sql = " AND t.updated_utc>=?"
+        params.append(str(since_utc))
+    params.append(lim)
     rows = db.get_conn().execute(
-        """SELECT t.stem
+        f"""SELECT t.stem
            FROM transcripts t
            JOIN deliveries d ON d.stem=t.stem AND d.target='ftp' AND d.status='completed'
-           WHERE t.status='done'
+           WHERE t.status='done'{since_sql}
            ORDER BY t.updated_utc DESC
            LIMIT ?""",
-        (lim,),
+        tuple(params),
     ).fetchall()
     stats = {"scanned": 0, "written": 0, "uploaded": 0, "skipped": 0, "errors": 0}
     try:
@@ -575,12 +589,15 @@ def run_backfill(cfg: dict, raw: dict | None = None) -> dict:
     allow = None
     if raw is not None:
         allow = lambda rid, _raw=raw: relay_wants_transcript(_raw, rid)
+    # Remote: Jobs auch für Aufnahmen einreihen, die schon nur noch auf NAS/USB liegen
+    include_archive = str(cfg.get("mode") or "local").lower() == "remote"
     stats = db.backfill_transcripts(
         batch_size=int(bf.get("batch_size") or 30),
         min_duration_s=float(cfg.get("min_duration_s") or 2.5),
         order=str(bf.get("order") or "newest"),
         force=False,
         allow_relay=allow,
+        include_archive=include_archive,
     )
     log.info(
         "Backfill: scanned=%s queued=%s skipped=%s already=%s",
@@ -847,11 +864,21 @@ def main() -> int:
         log.info("transcript.enabled=false – Worker beendet")
         return 0
 
-    try:
-        target_nice = max(0, min(19, int(cfg.get("nice") or 15)))
-        os.setpriority(os.PRIO_PROCESS, 0, target_nice)
-    except (OSError, PermissionError, AttributeError, ValueError):
-        pass
+    from transcripts import transcript_mode as _tr_mode
+
+    remote_mode = _tr_mode(cfg) == "remote"
+
+    # Remote: kein lokaler Whisper – Backfill-Timer darf trotzdem nur einreihen.
+    if remote_mode and not (args.backfill and args.once):
+        log.info("transcript.mode=remote – lokaler Whisper-Worker beendet (PC-GUI)")
+        return 0
+
+    if not remote_mode:
+        try:
+            target_nice = max(0, min(19, int(cfg.get("nice") or 15)))
+            os.setpriority(os.PRIO_PROCESS, 0, target_nice)
+        except (OSError, PermissionError, AttributeError, ValueError):
+            pass
 
     # Wichtig: --backfill --once (Timer) darf running-Jobs des Dauer-Workers
     # NICHT auf pending setzen – sonst zeigt das Dashboard 0/1 statt 2 und

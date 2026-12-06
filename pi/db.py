@@ -425,7 +425,7 @@ def register_recording(
 
 
 def _recording_search_roots(rec_root: Path) -> list[Path]:
-    """Aufnahme-Wurzeln: aktuell (z. B. Ramdisk) plus Legacy-SD-Archive."""
+    """Aufnahme-Wurzeln: Ramdisk/SD, Legacy, dann USB/NAS rec/ (für FTP nach Remote-Purge)."""
     roots: list[Path] = []
     seen: set[str] = set()
 
@@ -444,13 +444,24 @@ def _recording_search_roots(rec_root: Path) -> list[Path]:
     for name in ("websdr", "aufzeichnen"):
         _add(Path.home() / name / "recordings")
     _add(HOME / "recordings")
+    # Dauerhafte Speicher (Remote-Transkript: Ramdisk schon leer, FTP liest von hier)
+    try:
+        from config_loader import load_config
+        from player_sources import fs_roots
+
+        for _name, root in fs_roots(load_config().raw):
+            _add(Path(root) / "rec")
+            _add(Path(root))
+    except Exception:
+        pass
     return roots
 
 
 def locate_dir(rec_root: Path, row: sqlite3.Row) -> Path:
     """Verzeichnis der Aufnahme: rel_dir, sonst Alternative (flach ↔ Relais/Tag).
 
-    Sucht auch in Legacy-Archiven, wenn recordings auf der Ramdisk liegen.
+    Sucht Legacy- und USB/NAS-Archive. Bevorzugt Ordner mit MP3 (nach Remote-Purge
+    kann Meta noch auf der Ramdisk liegen, Audio nur auf NAS).
     """
     rel = str(row["rel_dir"] or "")
     relay = str(row["relay"] or "")
@@ -458,25 +469,33 @@ def locate_dir(rec_root: Path, row: sqlite3.Row) -> Path:
     mp3_name = str(row["mp3"] or "")
     meta_name = str(row["meta"] or "")
 
-    def _has(d: Path) -> bool:
+    def _has_mp3(d: Path) -> bool:
         try:
-            return (d / meta_name).is_file() or (d / mp3_name).is_file()
+            return bool(mp3_name) and (d / mp3_name).is_file()
         except OSError:
             return False
 
+    def _has_meta(d: Path) -> bool:
+        try:
+            return bool(meta_name) and (d / meta_name).is_file()
+        except OSError:
+            return False
+
+    candidates: list[Path] = []
     for root in _recording_search_roots(rec_root):
         primary = root / rel if rel else root
-        if _has(primary):
-            return primary
         alt = root if rel else root / rel_dir_for(relay, day)
-        if alt != primary and _has(alt):
-            return alt
-        # Fallback Layout relay/day auch wenn rel_dir gesetzt aber Datei woanders
         laid = root / rel_dir_for(relay, day)
-        if laid != primary and laid != alt and _has(laid):
-            return laid
-    primary = rec_root / rel if rel else rec_root
-    return primary
+        for d in (primary, alt, laid):
+            if d not in candidates:
+                candidates.append(d)
+    for d in candidates:
+        if _has_mp3(d):
+            return d
+    for d in candidates:
+        if _has_meta(d):
+            return d
+    return rec_root / rel if rel else rec_root / rel_dir_for(relay, day)
 
 
 def row_item(rec_root: Path, row: sqlite3.Row) -> tuple[str, Path, dict[str, Any]]:
@@ -1011,20 +1030,23 @@ def backfill_transcripts(
     order: str = "newest",
     force: bool = False,
     allow_relay=None,
+    include_archive: bool = False,
 ) -> dict[str, int]:
     """
     Alte Aufnahmen ohne Transkript einreihen.
     allow_relay: optional callable(relay_id) → bool
+    include_archive: auch local_present=0 (NAS/USB) – für Remote-Modus
     Returns: {queued, skipped, already_done, scanned}
     """
     batch_size = max(1, min(500, int(batch_size)))
     order_sql = "DESC" if str(order).lower() != "oldest" else "ASC"
     # Mehr Zeilen lesen, falls Relais-Filter viele überspringt
     fetch_n = batch_size * 3 if allow_relay else batch_size
+    local_clause = "1=1" if include_archive else "r.local_present=1"
     sql = (
         "SELECT r.stem, r.duration_s, r.relay FROM recordings r "
         "LEFT JOIN transcripts t ON t.stem=r.stem "
-        "WHERE r.local_present=1 "
+        f"WHERE {local_clause} "
     )
     if not force:
         # Nur echte Fehler erneut versuchen – VAD-/bewusst skipped nicht recyclen
@@ -1135,6 +1157,21 @@ def has_flat_rows() -> bool:
     )
 
 
+def _source_ready_sql(target: str) -> str:
+    """
+    Quelle für Zustellung: lokal ODER (bei FTP) schon auf USB/NAS.
+    Remote-Transkript leert die Ramdisk früh – FTP muss vom Archiv lesen können.
+    """
+    if target == "ftp":
+        return (
+            "(r.local_present=1 OR EXISTS ("
+            "SELECT 1 FROM deliveries x WHERE x.stem=d.stem "
+            "AND x.target IN ('usb','nas') AND x.status='completed'"
+            "))"
+        )
+    return "r.local_present=1"
+
+
 def pending_rows(
     target: str,
     *,
@@ -1143,9 +1180,10 @@ def pending_rows(
     honor_backoff: bool = True,
 ) -> list[sqlite3.Row]:
     """Offene Zustellungen eines Ziels, neueste zuerst."""
+    src = _source_ready_sql(target)
     sql = (
         "SELECT r.* FROM deliveries d JOIN recordings r ON r.stem=d.stem "
-        "WHERE d.target=? AND d.status IN ('pending','error','') AND r.local_present=1"
+        f"WHERE d.target=? AND d.status IN ('pending','error','') AND {src}"
     )
     params: list[Any] = [target]
     if honor_backoff:
@@ -1163,9 +1201,10 @@ def pending_rows(
 
 
 def pending_count(target: str) -> int:
+    src = _source_ready_sql(target)
     row = get_conn().execute(
-        """SELECT COUNT(*) FROM deliveries d JOIN recordings r ON r.stem=d.stem
-           WHERE d.target=? AND d.status IN ('pending','error','') AND r.local_present=1""",
+        f"""SELECT COUNT(*) FROM deliveries d JOIN recordings r ON r.stem=d.stem
+           WHERE d.target=? AND d.status IN ('pending','error','') AND {src}""",
         (target,),
     ).fetchone()
     return int(row[0])
@@ -1175,6 +1214,15 @@ def any_open(targets: Iterable[str]) -> bool:
     ts = list(targets)
     if not ts:
         return False
+    # FTP darf Archiv-Quellen zählen; reine FS-Ziele weiter nur lokal
+    if len(ts) == 1 and ts[0] == "ftp":
+        src = _source_ready_sql("ftp")
+        row = get_conn().execute(
+            f"""SELECT 1 FROM deliveries d JOIN recordings r ON r.stem=d.stem
+                WHERE d.target='ftp' AND d.status IN ('pending','error','')
+                  AND {src} LIMIT 1"""
+        ).fetchone()
+        return row is not None
     q = ",".join("?" for _ in ts)
     row = get_conn().execute(
         f"""SELECT 1 FROM deliveries d JOIN recordings r ON r.stem=d.stem
@@ -1189,6 +1237,13 @@ def open_count(targets: Iterable[str]) -> int:
     ts = list(targets)
     if not ts:
         return 0
+    if len(ts) == 1 and ts[0] == "ftp":
+        src = _source_ready_sql("ftp")
+        row = get_conn().execute(
+            f"""SELECT COUNT(DISTINCT d.stem) FROM deliveries d JOIN recordings r ON r.stem=d.stem
+                WHERE d.target='ftp' AND d.status IN ('pending','error','') AND {src}"""
+        ).fetchone()
+        return int(row[0])
     q = ",".join("?" for _ in ts)
     row = get_conn().execute(
         f"""SELECT COUNT(DISTINCT d.stem) FROM deliveries d JOIN recordings r ON r.stem=d.stem
@@ -1277,13 +1332,48 @@ def _done_clause(req: list[str]) -> tuple[str, list[Any]]:
     )
 
 
-def local_cleanup_rows(local_cutoff_day: str, req: list[str], limit: int = 2000) -> list[sqlite3.Row]:
-    """Lokal vorhandene Aufnahmen älter als local_days, alle Pflichtziele fertig."""
+def local_cleanup_rows(
+    local_cutoff_day: str,
+    req: list[str],
+    limit: int = 2000,
+    *,
+    hold_transcript_open: bool = False,
+) -> list[sqlite3.Row]:
+    """Lokal vorhandene Aufnahmen älter als local_days, alle Pflichtziele fertig.
+
+    hold_transcript_open: bei lokalem Whisper pending/running nicht von der Ramdisk
+    nehmen (Remote-Modus: False → wie ohne Transkript).
+    """
     clause, params = _done_clause(req)
+    hold_sql = ""
+    if hold_transcript_open:
+        hold_sql = (
+            " AND NOT EXISTS ("
+            "SELECT 1 FROM transcripts t WHERE t.stem=r.stem "
+            "AND t.status IN ('pending','running')"
+            ")"
+        )
     return get_conn().execute(
-        f"SELECT r.* FROM recordings r WHERE r.local_present=1 AND r.day<? AND {clause} LIMIT ?",
+        f"SELECT r.* FROM recordings r WHERE r.local_present=1 AND r.day<? AND {clause}"
+        f"{hold_sql} LIMIT ?",
         [local_cutoff_day, *params, int(limit)],
     ).fetchall()
+
+
+def stem_required_targets_done(stem: str, req: list[str]) -> bool:
+    """True wenn alle Pflichtziele für stem auf completed stehen."""
+    if not req:
+        return True
+    stem = str(stem or "").strip()
+    if not stem:
+        return False
+    q = ",".join("?" for _ in req)
+    row = get_conn().execute(
+        f"SELECT COUNT(*) AS n FROM deliveries WHERE stem=? AND target IN ({q}) "
+        f"AND status='completed'",
+        (stem, *req),
+    ).fetchone()
+    return int(row["n"] if row else 0) >= len(req)
 
 
 def expired_rows(remote_cutoff_day: str, req: list[str], limit: int = 2000) -> list[sqlite3.Row]:

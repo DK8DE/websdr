@@ -28,6 +28,7 @@ Copyright © DK8DE and contributors · Apache License 2.0
 18. [Public player](#18-public-player)
 19. [Using the touch display](#19-using-the-touch-display)
 20. [Tips & troubleshooting](#20-tips--troubleshooting)
+21. [PC transcript software](#21-pc-transcript-software)
 
 ---
 
@@ -41,6 +42,7 @@ It can:
 - **live-listen** in the browser or on a local USB speaker / touch display
 - store recordings on **USB**, **NAS** and/or **FTP**
 - offer a **player** on the web
+- optionally produce **transcripts** (text for recordings) – locally on the Pi or remotely with the **PC transcript software** (chapter 21)
 
 ### Important for beginners: listen without a storage target
 
@@ -544,7 +546,7 @@ Below the form: **Embed (iframe)** – one snippet per active relay (`RELAY.html
 
 ### Transcripts (optional)
 
-Worker under **Services** (chapter 11); per relay under **Relays → Edit** separate checkboxes **Transcript output** and **Transcript input** (input off by default). Text as scrolling caption in the player; online search via FTP SQLite (magnifier). Windows/Linux PC GUI and self-contained package: [archiv-transkript-windows.md](archiv-transkript-windows.md).
+Under **Services** (chapter 11) you can choose local on the Pi or **remote** via the PC app (chapter 21). Per relay under **Relays → Edit**: separate checkboxes **Transcript output** and **Transcript input** (input off by default). Text as scrolling caption in the player; online search via FTP SQLite (magnifier).
 
 ---
 
@@ -636,25 +638,27 @@ Table per service (reception, upload, web, display):
 
 Reception ends recordings cleanly (SIGTERM). Stopping web disconnects your config page. The transcript worker runs at low priority and does not disturb reception.
 
-### Transcript (whisper.cpp)
+### Transcript
 
-Card below the services table (needs Whisper installed – installer or `sudo ~/websdr/bin/install_whisper.sh`).
+Card below the services table. Two execution modes:
+
+| Mode | Meaning |
+|---|---|
+| **Local on the Pi (whisper.cpp)** | Whisper service runs on the Raspberry Pi (installer or `install_whisper.sh`) |
+| **Remote (PC GUI)** | Pi only fills the queue; speech recognition on a Windows/Linux PC (chapter 21). Ramdisk is freed after NAS/USB; FTP continues and transcript files are backfilled later |
 
 | Element | Effect |
 |---|---|
-| Transcript service active | Worker on/off |
-| Language | Recognition language |
-| Model | **tiny** (fast), **base** (default), **small** (more accurate/slower). Install/update place `ggml-tiny/base/small.bin` under `models/` |
-| Nice / parallel jobs / maximum / dynamic | CPU sparing and scale-up on backlog (while recording, prefer base) |
+| Transcript enabled (queue) | Enqueue new recordings (relay checkboxes) on/off |
+| Execution | Local or remote (see above) |
+| Language | Default for local recognition / metadata |
+| Model / nice / parallel jobs / dynamic / VAD … | Only relevant for **Local** |
 | Minimum duration (s) | Skip shorter clips |
-| Speech detection first (VAD) | Silero VAD: skip noise/IDs without speech |
-| Fast prefilter | Light PCM analysis before Whisper |
-| VAD threshold / min. speech (ms) | Sensitivity |
-| Backfill archive + batch/order | Process older recordings |
+| Backfill archive + batch/order | Enqueue older recordings |
 | Publish online search | Search SQLite via FTP for the player magnifier |
-| Save & restart service / Backfill now | Apply or start backfill |
+| Save / Save & restart service / Backfill now | Apply; restart only for the local worker |
 
-On **Status** you see the queue, running jobs (VAD/Whisper %), errors and actions (retry / discard / junk).
+On **Status**: queue; for Local, running jobs (VAD/Whisper %); for Remote, the mode hint; errors and actions (retry / discard / junk).
 
 ### Fault alerts via Telegram
 
@@ -974,5 +978,59 @@ Listen selection, volume and mute are saved and restored automatically after eve
 | Display black, touch does not wake | Restart display service; on hang the watchdog restarts itself (SPI recover) |
 | Local audio stutters, network stream OK | Display service / USB sound; after updates check Status → local audio |
 | No network after change | 120 s confirm / rollback |
+| PC GUI shows no jobs / cannot find MP3s | On the Pi: transcript **Remote** and enabled? Relay transcript checkboxes? NAS/USB mounted? SSH from the PC to the Pi working? |
 
 Deeper technical notes: `DOKU.md`. Short install also in `README.md`.
+
+---
+
+## 21. PC transcript software
+
+**Aufzeichnen Transcript** is a standalone app for **Windows** and **Linux**. It runs speech recognition of relay recordings on the PC (CPU or GPU) while the Raspberry Pi only manages the queue and storage.
+
+Release packages ship with the [GitHub releases](https://github.com/DK8DE/websdr/releases) next to the Pi update (`Aufzeichnen-Transcript-…-windows-x64` / `…-linux-x64`).
+
+### Purpose
+
+- Keep Whisper **off** the Pi (CPU/RAM, free ramdisk).
+- Under **Services → Transcript**, set execution to **Remote (PC GUI)**; relays can still enable transcript.
+- New recordings enter the **database queue**; audio still goes to **NAS/USB** and **FTP** (even before a transcript exists).
+- The PC app claims jobs, transcribes, and writes results back; sidecars and the player index are updated, and missing transcript files are pushed to FTP.
+
+### What the UI provides
+
+| Area | Function |
+|---|---|
+| **Pi list** | Several Raspberry Pis: name, IP, user, password, enabled/disabled; connection test; one shared engine for all |
+| **Engine** | **faster-whisper** (default, GPU/CPU) or **whisper.cpp**; GPU/CPU shown in the engine label |
+| **Model** | tiny / base / small |
+| **Transcription language** | German or English (Whisper code), global for all Pis |
+| **UI language** | System / Deutsch / English – independent of recognition language |
+| **Queue** | Open jobs with **Pi** column, relay, day, duration, start; refresh manually or on a timer |
+| **Process / Stop** | Jobs one after another; Stop returns the current job to the queue |
+| **Auto** | Start automatically when open jobs reach a threshold |
+| **Log** | Connection, download and recognition messages |
+| **Status line** | Open jobs, reachable Pis, current stem |
+
+### Flow (remote)
+
+1. Recording ends → queue entry (if relay and transcript are on).
+2. Pi delivers audio to **NAS/USB** and frees the ramdisk; **FTP** runs in parallel without waiting for the transcript.
+3. PC GUI polls the queue over SSH, fetches the MP3 over SFTP (preferring durable storage), runs recognition.
+4. Result back to the Pi: database, sidecar next to the file, index/caption; sidecar and search DB on FTP are updated.
+
+Local on the Pi (whisper.cpp) remains available – then the Pi computes itself and the PC GUI is not required.
+
+### Engines and hardware
+
+| Engine | Note |
+|---|---|
+| faster-whisper | Models download on first use; NVIDIA GPUs are often much faster (CUDA libs depend on package/install) |
+| whisper.cpp | CPU alternative; binaries/models can be fetched by the app when needed |
+
+Without a suitable GPU, recognition runs on the CPU (slower, but works).
+
+### Scope
+
+- The PC GUI does **not** control reception/SDR and does not replace the Pi config UI.
+- Batch archive tools that only write to a share without the Pi DB are separate developer utilities; for normal use the GUI with remote mode on the Pi is enough.

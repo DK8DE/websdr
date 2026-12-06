@@ -134,6 +134,7 @@ if not isinstance(tr, dict):
     tr = raw["transcript"]
 tr_defs = {
     "enabled": False,
+    "mode": "local",
     "engine": "whisper_cpp",
     "model": "base",
     "language": "de",
@@ -478,18 +479,27 @@ if [[ -f "$ROOT/install/install-whisper.sh" ]]; then
     bash "$WEBSDR_HOME/bin/install_whisper.sh" "$WEBSDR_HOME" "$REAL_USER" \
     || echo "Hinweis: whisper-Installation fehlgeschlagen – Transkript später nachziehbar (bin/install_whisper.sh)."
 fi
-# Transkript-Worker nur wenn in Config aktiv
-if [[ -f "$WEBSDR_HOME/config.json" ]] && python3 -c "
+# Transkript: lokal = Worker; remote = nur Queue/Backfill; aus = alles aus
+if [[ -f "$WEBSDR_HOME/config.json" ]]; then
+  _tr_mode=$(python3 -c "
 import json,sys
-c=json.load(open(sys.argv[1]))
-sys.exit(0 if (c.get('transcript') or {}).get('enabled') else 1)
-" "$WEBSDR_HOME/config.json" 2>/dev/null; then
-  systemctl enable "${PREFIX}-transcript.service" "${PREFIX}-transcript-backfill.timer" 2>/dev/null || true
-  systemctl restart "${PREFIX}-transcript.service" || systemctl start "${PREFIX}-transcript.service" || true
-  systemctl restart "${PREFIX}-transcript-backfill.timer" || systemctl start "${PREFIX}-transcript-backfill.timer" || true
-else
-  systemctl disable --now "${PREFIX}-transcript.service" 2>/dev/null || true
-  systemctl disable --now "${PREFIX}-transcript-backfill.timer" 2>/dev/null || true
+t=json.load(open(sys.argv[1])).get('transcript') or {}
+en=bool(t.get('enabled'))
+mode=str(t.get('mode') or 'local').lower()
+print('local' if en and mode!='remote' else ('remote' if en else 'off'))
+" "$WEBSDR_HOME/config.json" 2>/dev/null || echo off)
+  if [[ "$_tr_mode" == "local" ]]; then
+    systemctl enable "${PREFIX}-transcript.service" "${PREFIX}-transcript-backfill.timer" 2>/dev/null || true
+    systemctl restart "${PREFIX}-transcript.service" || systemctl start "${PREFIX}-transcript.service" || true
+    systemctl restart "${PREFIX}-transcript-backfill.timer" || systemctl start "${PREFIX}-transcript-backfill.timer" || true
+  elif [[ "$_tr_mode" == "remote" ]]; then
+    systemctl disable --now "${PREFIX}-transcript.service" 2>/dev/null || true
+    systemctl enable "${PREFIX}-transcript-backfill.timer" 2>/dev/null || true
+    systemctl restart "${PREFIX}-transcript-backfill.timer" || systemctl start "${PREFIX}-transcript-backfill.timer" || true
+  else
+    systemctl disable --now "${PREFIX}-transcript.service" 2>/dev/null || true
+    systemctl disable --now "${PREFIX}-transcript-backfill.timer" 2>/dev/null || true
+  fi
 fi
 systemctl restart "${PREFIX}-web.service" || systemctl start "${PREFIX}-web.service"
 systemctl restart "${PREFIX}-upload.service" || systemctl start "${PREFIX}-upload.service"

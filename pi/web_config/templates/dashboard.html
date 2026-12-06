@@ -261,13 +261,21 @@
       </div>
     </div>
     <div class="status-item">
+      <div class="k">{{ _('dash.transcript_mode') }}</div>
+      <div class="v" data-k="tr_mode">
+        {% if tr.remote %}<span class="badge on">{{ _('dash.transcript_mode_remote') }}</span>
+        {% else %}<span class="badge on">{{ _('dash.transcript_mode_local') }}</span>{% endif %}
+      </div>
+    </div>
+    <div class="status-item">
       <div class="k">{{ _('dash.transcript_svc') }}</div>
       <div class="v" data-k="tr_svc">
-        {% if tr.service_active %}<span class="badge on">{{ tr.service_state }}</span>
+        {% if tr.remote %}<span class="badge off">{{ _('dash.transcript_mode_remote') }}</span>
+        {% elif tr.service_active %}<span class="badge on">{{ tr.service_state }}</span>
         {% else %}<span class="badge off">{{ tr.service_state or '—' }}</span>{% endif %}
       </div>
     </div>
-    <div class="status-item"><div class="k">{{ _('dash.transcript_model') }}</div><div class="v" data-k="tr_model">{{ tr.model or '—' }}{% if tr.language %} · {{ tr.language }}{% endif %}{% if tr.dynamic %} · {{ tr.slots or tr.threads }}–{{ tr.threads_max }}×{% elif tr.threads %} · {{ tr.threads }}×{% endif %}</div></div>
+    <div class="status-item"><div class="k">{{ _('dash.transcript_model') }}</div><div class="v" data-k="tr_model">{% if tr.remote %}{{ _('dash.transcript_mode_remote') }}{% if tr.language %} · {{ tr.language }}{% endif %}{% else %}{{ tr.model or '—' }}{% if tr.language %} · {{ tr.language }}{% endif %}{% if tr.dynamic %} · {{ tr.slots or tr.threads }}–{{ tr.threads_max }}×{% elif tr.threads %} · {{ tr.threads }}×{% endif %}{% endif %}</div></div>
   </div>
   <table style="margin-top:.75rem">
     <thead><tr>
@@ -762,27 +770,44 @@
       row.querySelector('.conn-detail').textContent = t('dash.autostart_label') + ' ' + (s.enabled ? t('common.on') : t('common.off'));
     }
     const tr = d.transcript || {};
+    const trRemote = !!tr.remote || String(tr.mode || '') === 'remote';
     const trEn = document.querySelector('[data-k="tr_enabled"]');
     if (trEn) {
       trEn.innerHTML = tr.enabled
         ? '<span class="badge on">'+t('common.on')+'</span>'
         : '<span class="badge off">'+t('common.off')+'</span>';
     }
+    const trMode = document.querySelector('[data-k="tr_mode"]');
+    if (trMode) {
+      trMode.innerHTML = trRemote
+        ? '<span class="badge on">'+esc(t('dash.transcript_mode_remote'))+'</span>'
+        : '<span class="badge on">'+esc(t('dash.transcript_mode_local'))+'</span>';
+    }
     const trSvc = document.querySelector('[data-k="tr_svc"]');
     if (trSvc) {
-      const st = tr.service_state || '—';
-      trSvc.innerHTML = tr.service_active
-        ? '<span class="badge on">'+st+'</span>'
-        : '<span class="badge off">'+st+'</span>';
+      if (trRemote) {
+        trSvc.innerHTML = '<span class="badge off">'+esc(t('dash.transcript_mode_remote'))+'</span>';
+      } else {
+        const st = tr.service_state || '—';
+        trSvc.innerHTML = tr.service_active
+          ? '<span class="badge on">'+st+'</span>'
+          : '<span class="badge off">'+st+'</span>';
+      }
     }
-    const modelBits = [tr.model || '—'];
-    if (tr.language) modelBits.push(tr.language);
-    if (tr.dynamic) {
-      let dyn = String(tr.slots_target || tr.threads || 1) + '–' + String(tr.threads_max || tr.threads || 1) + '×';
-      if (tr.sorter) dyn += '+VAD';
-      modelBits.push(dyn);
-    } else if (tr.threads) {
-      modelBits.push(String(tr.threads) + '×' + (tr.sorter ? '+VAD' : ''));
+    let modelBits;
+    if (trRemote) {
+      modelBits = [t('dash.transcript_mode_remote')];
+      if (tr.language) modelBits.push(tr.language);
+    } else {
+      modelBits = [tr.model || '—'];
+      if (tr.language) modelBits.push(tr.language);
+      if (tr.dynamic) {
+        let dyn = String(tr.slots_target || tr.threads || 1) + '–' + String(tr.threads_max || tr.threads || 1) + '×';
+        if (tr.sorter) dyn += '+VAD';
+        modelBits.push(dyn);
+      } else if (tr.threads) {
+        modelBits.push(String(tr.threads) + '×' + (tr.sorter ? '+VAD' : ''));
+      }
     }
     setText('[data-k="tr_model"]', modelBits.join(' · '));
     const trc = tr.counts || {};

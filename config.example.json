@@ -93,6 +93,7 @@
 
   "transcript": {
     "enabled": false,
+    "mode": "local",
     "engine": "whisper_cpp",
     "model": "base",
     "language": "de",

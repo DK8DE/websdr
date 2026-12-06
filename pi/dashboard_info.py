@@ -949,8 +949,11 @@ def transcript_status(cfg) -> dict[str, Any]:
     from transcripts import transcript_cfg
 
     tcfg = transcript_cfg(cfg.raw if hasattr(cfg, "raw") else cfg)
+    mode = str(tcfg.get("mode") or "local")
     out: dict[str, Any] = {
         "enabled": bool(tcfg.get("enabled")),
+        "mode": mode,
+        "remote": mode == "remote",
         "model": str(tcfg.get("model") or ""),
         "language": str(tcfg.get("language") or ""),
         "threads": max(1, min(4, int(tcfg.get("threads") or 2))),

@@ -132,7 +132,11 @@ def _mp3_search_roots(cfg) -> list[Path]:
 
 
 def resolve_mp3_path(stem: str) -> tuple[Path | None, dict[str, Any]]:
-    """Absolute MP3-Pfad suchen (Ramdisk, dann NAS/USB)."""
+    """Absolute MP3-Pfad suchen.
+
+    Remote-Modus: NAS/USB zuerst (Ramdisk soll leer bleiben).
+    Lokal: Ramdisk/Legacy zuerst, dann NAS/USB.
+    """
     import db
 
     stem = str(stem or "").strip()
@@ -153,28 +157,69 @@ def resolve_mp3_path(stem: str) -> tuple[Path | None, dict[str, Any]]:
             "rel_dir": str(row["rel_dir"] or ""),
         }
     )
-    # Primär: locate_dir (Ramdisk/Legacy)
-    d = db.locate_dir(Path(cfg.recordings_dir), row)
-    cand = d / mp3_name
-    if cand.is_file():
-        meta["root"] = str(d)
-        return cand, meta
-    # Explizit alle Speicher-Wurzeln
+    prefer_durable = False
+    try:
+        from transcripts import transcript_cfg, transcript_mode
+
+        tcfg = transcript_cfg(cfg.raw)
+        prefer_durable = bool(tcfg.get("enabled")) and transcript_mode(tcfg) == "remote"
+    except Exception:
+        prefer_durable = False
+
     rel = str(row["rel_dir"] or "")
     relay = str(row["relay"] or "")
     day = str(row["day"] or "")
-    for root in _mp3_search_roots(cfg):
-        for sub in (
-            root / rel if rel else None,
-            root / relay / day if relay and day else None,
-            root,
-        ):
-            if sub is None:
-                continue
-            p = sub / mp3_name
-            if p.is_file():
-                meta["root"] = str(sub)
-                return p, meta
+
+    def _from_roots(roots: list[Path]) -> Path | None:
+        for root in roots:
+            for sub in (
+                root / rel if rel else None,
+                root / relay / day if relay and day else None,
+                root,
+            ):
+                if sub is None:
+                    continue
+                p = sub / mp3_name
+                if p.is_file():
+                    meta["root"] = str(sub)
+                    return p
+        return None
+
+    rec_root = Path(cfg.recordings_dir)
+    try:
+        rec_key = str(rec_root.resolve())
+    except OSError:
+        rec_key = str(rec_root)
+
+    def _is_rec_root(p: Path) -> bool:
+        try:
+            return str(p.resolve()) == rec_key
+        except OSError:
+            return str(p) == str(rec_root)
+
+    durable_roots = [r for r in _mp3_search_roots(cfg) if not _is_rec_root(r)]
+    local_dir = db.locate_dir(rec_root, row)
+    local_cand = local_dir / mp3_name
+
+    if prefer_durable:
+        found = _from_roots(durable_roots)
+        if found is not None:
+            meta["source"] = "durable"
+            return found, meta
+        if local_cand.is_file():
+            meta["root"] = str(local_dir)
+            meta["source"] = "local"
+            return local_cand, meta
+    else:
+        if local_cand.is_file():
+            meta["root"] = str(local_dir)
+            meta["source"] = "local"
+            return local_cand, meta
+        found = _from_roots(durable_roots)
+        if found is not None:
+            meta["source"] = "durable"
+            return found, meta
+
     meta["error"] = "mp3_missing"
     return None, meta
 
@@ -282,11 +327,14 @@ def cmd_complete(args: argparse.Namespace) -> int:
     try:
         row = db.get_recording(stem)
         if row is not None:
-            cfg = _cfg()
-            d = db.locate_dir(cfg.recordings_dir, row)
-            mp3_name = Path(str(row["mp3"] or f"{stem}.mp3")).name
-            mp3 = d / mp3_name
-            side = sidecar_path(d if not mp3.is_file() else mp3, stem)
+            # Sidecar neben der echten MP3 (NAS/USB bei Remote), nicht nur Ramdisk
+            mp3_path, _meta = resolve_mp3_path(stem)
+            if mp3_path is not None and mp3_path.is_file():
+                side = sidecar_path(mp3_path, stem)
+            else:
+                cfg = _cfg()
+                d = db.locate_dir(cfg.recordings_dir, row)
+                side = sidecar_path(d, stem)
             write_sidecar(side, stem=stem, text=text, segments=segments, lang=lang, model=model)
             sidecar_written = True
     except Exception as exc:  # noqa: BLE001
