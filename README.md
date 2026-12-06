@@ -4,7 +4,7 @@ Relais-Aufzeichnung mit RTL-SDR, HackRF und weiteren SoapySDR-Geräten: Multi-Ka
 
 Optional: **PC-Transkript-Software** (Windows/Linux GUI und Linux-CLI) – Spracherkennung der Aufnahmen auf dem PC (GPU/CPU) statt auf dem Pi; Queue und Ergebnisse laufen über den Pi, Audio von NAS/USB. Fertigpakete liegen bei den [GitHub-Releases](https://github.com/DK8DE/websdr/releases). Funktionen: siehe Bedienungsanleitung (Kapitel 21).
 
-Läuft **im Prinzip auf jedem Linux-PC mit Debian/Ubuntu** (apt), nicht nur auf dem Raspberry Pi. Empfohlen und getestet: **Raspberry Pi ab Modell 3B** mit Raspberry Pi OS.
+Läuft **im Prinzip auf jedem Linux-PC mit Debian/Ubuntu** (apt), nicht nur auf dem Raspberry Pi. **Empfohlen: Raspberry Pi 5 mit 4 GB RAM** (Ramdisk, SD-Schonung); Mindestvoraussetzung ab Modell **3B**.
 
 ---
 
@@ -12,7 +12,7 @@ Läuft **im Prinzip auf jedem Linux-PC mit Debian/Ubuntu** (apt), nicht nur auf 
 
 | | |
 |---|---|
-| Hardware | Raspberry Pi **3B oder neuer** (4 / 5 empfohlen), microSD (mind. 8 GB, besser 16 GB+), Netzteil, SDR-Stick (z. B. RTL-SDR) |
+| Hardware | **Empfohlen: Raspberry Pi 5 mit 4 GB RAM** – dann richtet die Installation eine Ramdisk ein und schont die microSD. Mindest: Pi **3B oder neuer** (mit weniger als 3 GiB RAM laufen Aufnahmen auf der SD). microSD (mind. 8 GB, besser 16 GB+), Netzteil, SDR-Stick (z. B. RTL-SDR) |
 | Betriebssystem | **Raspberry Pi OS (Legacy) Lite** (64-bit oder 32-bit), ohne Desktop |
 | Netzwerk | LAN und/oder WLAN, damit der Pi erreichbar ist |
 | PC zum Einrichten | Windows/macOS/Linux zum Schreiben der SD-Karte |
@@ -96,7 +96,7 @@ Der Installer richtet u. a. ein:
 - apt-Pakete (Python, RTL-SDR, HackRF/SoapySDR, …)
 - udev-Regeln und RTL-Kernel-Blacklist
 - Benutzergruppen, Mount-Punkte, journald-Limit
-- Swap dauerhaft aus; 1 GB-Ramdisk `/mnt/websdr-ram` als Aufnahme-Zwischenspeicher (SD-Schonung; undelivered Aufnahmen sind bei Reboot weg – USB/NAS/FTP sind die Ablage)
+- Swap dauerhaft aus; bei **≥ 3 GiB RAM** 1 GB-Ramdisk `/mnt/websdr-ram` als Aufnahme-Zwischenspeicher (SD-Schonung; undelivered Aufnahmen sind bei Reboot weg – USB/NAS/FTP sind die Ablage). Bei **weniger als 3 GiB RAM** keine Ramdisk – Aufnahmen laufen unter `~/websdr/recordings` auf der SD-Karte
 - Python-venv unter `~/websdr/`
 - systemd-Dienste und sudoers
 - bei Bedarf `ftp.json` / `nas.json` aus den Beispielen
@@ -191,10 +191,11 @@ python -m tools.transcript_gui.cli status
 
 Release-Pakete (GitHub Actions / `tools/transcript_gui/build_linux_cli.sh`):
 
-| Datei | Ziel |
+| Datei | Ziel (`uname -m`) |
 |---|---|
-| `Aufzeichnen-Transcript-cli-…-linux-x64.tar.gz` | Intel/AMD-PC |
-| `Aufzeichnen-Transcript-cli-…-linux-arm64.tar.gz` | Raspberry Pi 4/5 (64-bit), ARM-Server |
+| `Aufzeichnen-Transcript-cli-…-linux-x64.tar.gz` | Intel/AMD-PC (`x86_64`) |
+| `Aufzeichnen-Transcript-cli-…-linux-arm64.tar.gz` | Pi mit 64-bit-OS (`aarch64`) |
+| `Aufzeichnen-Transcript-cli-…-linux-armv7.tar.gz` | Pi mit 32-bit-OS (`armv7l`) – Engine whisper.cpp |
 
 Start (ohne `sudo`): `./Aufzeichnen-Transcript-cli.sh setup|run|status`
 

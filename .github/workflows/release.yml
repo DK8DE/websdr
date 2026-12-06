@@ -286,8 +286,58 @@ jobs:
           path: dist/Aufzeichnen-Transcript-cli-*-linux-arm64.tar.gz
           if-no-files-found: error
 
+  # 32-bit ARM (Raspberry Pi OS armhf / armv7l) via QEMU
+  transcript-linux-armv7:
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Build Linux CLI (armv7 / armhf)
+        uses: uraimo/run-on-arch-action@v2
+        with:
+          arch: armv7
+          distro: ubuntu22.04
+          githubToken: ${{ github.token }}
+          install: |
+            apt-get update -q
+            DEBIAN_FRONTEND=noninteractive apt-get install -y -q \
+              python3 python3-pip python3-venv python3-dev \
+              build-essential cmake git curl xz-utils file
+          run: |
+            set -euo pipefail
+            uname -m
+            rm -f tools/bin/linux/ffmpeg tools/bin/linux/ffprobe tools/bin/linux/whisper-cli \
+              tools/bin/ffmpeg tools/bin/ffprobe tools/bin/whisper-cli || true
+            chmod +x tools/transcript_gui/build_linux_cli.sh tools/transcript_gui/ci_fetch_bins.sh
+            export TRANSCRIPT_GUI_SLIM=1
+            export FORCE_WHISPER_BUILD=1
+            ./tools/transcript_gui/build_linux_cli.sh
+            test -f dist/Aufzeichnen-Transcript-cli-linux-armv7.tar.gz
+
+      - name: Rename artifact with version
+        run: |
+          if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
+            V="${GITHUB_REF_NAME#v}"
+          elif [[ -n "${{ inputs.version }}" ]]; then
+            V="${{ inputs.version }}"
+          else
+            V="$(date -u +%Y%m%d%H%M)"
+          fi
+          src="dist/Aufzeichnen-Transcript-cli-linux-armv7.tar.gz"
+          dst="dist/Aufzeichnen-Transcript-cli-${V}-linux-armv7.tar.gz"
+          mv -f "$src" "$dst"
+          echo "CLI armv7: $dst"
+          ls -lh dist/Aufzeichnen-Transcript-cli-*-linux-armv7.tar.gz
+
+      - uses: actions/upload-artifact@v6
+        with:
+          name: transcript-cli-linux-armv7
+          path: dist/Aufzeichnen-Transcript-cli-*-linux-armv7.tar.gz
+          if-no-files-found: error
+
   publish:
-    needs: [package, transcript-windows, transcript-linux, transcript-linux-arm]
+    needs: [package, transcript-windows, transcript-linux, transcript-linux-arm, transcript-linux-armv7]
     runs-on: ubuntu-latest
     if: github.ref_type == 'tag'
     steps:
@@ -313,6 +363,12 @@ jobs:
         uses: actions/download-artifact@v7
         with:
           name: transcript-cli-linux-arm64
+          path: release/
+
+      - name: Download Linux CLI armv7
+        uses: actions/download-artifact@v7
+        with:
+          name: transcript-cli-linux-armv7
           path: release/
 
       - name: List release files

@@ -73,13 +73,13 @@ Unter **SDR** legst du Empfänger an, unter **Relais** wählst du pro Kanal den 
 
 Dieser Abschnitt entspricht der Installationsanleitung in der `README.md`.
 
-Läuft **im Prinzip auf jedem Linux-PC mit Debian/Ubuntu** (apt), nicht nur auf dem Raspberry Pi. Empfohlen und getestet: **Raspberry Pi ab Modell 3B** mit Raspberry Pi OS.
+Läuft **im Prinzip auf jedem Linux-PC mit Debian/Ubuntu** (apt), nicht nur auf dem Raspberry Pi. **Empfohlen: Raspberry Pi 5 mit 4 GB RAM** (Ramdisk, SD-Schonung); Mindestvoraussetzung ab Modell **3B**.
 
 ### Voraussetzungen (Raspberry Pi)
 
 | | |
 |---|---|
-| Hardware | Raspberry Pi **3B oder neuer** (4 / 5 geeignet), microSD (mind. 8 GB, besser 16 GB+), Netzteil, SDR-Stick (z. B. RTL-SDR) |
+| Hardware | **Empfohlen: Raspberry Pi 5 mit 4 GB RAM** – dann richtet die Installation eine Ramdisk ein und schont die microSD. Mindest: Pi **3B oder neuer** (mit weniger als 3 GiB RAM laufen Aufnahmen auf der SD). microSD (mind. 8 GB, besser 16 GB+), Netzteil, SDR-Stick (z. B. RTL-SDR) |
 | Betriebssystem | **Raspberry Pi OS (Legacy) Lite** (64-bit oder 32-bit), ohne Desktop |
 | Netzwerk | LAN und/oder WLAN, damit der Pi erreichbar ist |
 | PC zum Einrichten | Windows/macOS/Linux zum Schreiben der SD-Karte |
@@ -155,6 +155,7 @@ Der Installer richtet u. a. ein:
 - apt-Pakete (Python, RTL-SDR, HackRF/SoapySDR, …)
 - udev-Regeln und RTL-Kernel-Blacklist
 - Benutzergruppen, Mount-Punkte, journald-Limit
+- Swap aus; bei **≥ 3 GiB RAM** Ramdisk `/mnt/websdr-ram` für Aufnahmen, bei **weniger als 3 GiB** Aufnahmen auf der SD unter `~/websdr/recordings` (wird bei Install/Update anhand von `/proc/meminfo` gesetzt)
 - Python-venv unter `~/websdr/`
 - systemd-Dienste und sudoers
 - bei Bedarf `ftp.json` / `nas.json` aus den Beispielen
@@ -988,7 +989,7 @@ Technische Vertiefung: `DOKU.md`. Kurzinstallation auch in `README.md`.
 
 Die **PC-Transkript-Software** (*Aufzeichnen Transcript*) ist eine eigenständige Anwendung für **Windows** und **Linux**. Sie übernimmt die Spracherkennung der Relais-Aufnahmen auf dem PC (CPU oder GPU), während der Raspberry Pi nur die Warteschlange und die Ablage verwaltet.
 
-Fertigpakete erscheinen bei den [GitHub-Releases](https://github.com/DK8DE/websdr/releases) neben dem Pi-Update (`Aufzeichnen-Transcript-…-windows-x64` / `…-linux-x64`, Linux-CLI `…-cli-linux-x64` und `…-cli-linux-arm64`).
+Fertigpakete erscheinen bei den [GitHub-Releases](https://github.com/DK8DE/websdr/releases) neben dem Pi-Update (`Aufzeichnen-Transcript-…-windows-x64` / `…-linux-x64`, Linux-CLI `…-cli-linux-x64`, `…-cli-linux-arm64`, `…-cli-linux-armv7`).
 
 ### Linux-CLI (ohne GUI)
 
@@ -1009,12 +1010,13 @@ python -m tools.transcript_gui.cli status
 | `run` | Warteschlange abarbeiten; Live-Log wie in der GUI; Ctrl+C = Stop |
 | `status` | Offene Jobs anzeigen |
 
-**Release-Pakete** (Build: `tools/transcript_gui/build_linux_cli.sh`, CI x64 + ARM64):
+**Release-Pakete** (Build: `tools/transcript_gui/build_linux_cli.sh`, CI x64 + ARM64 + ARMv7):
 
-| Datei | Architektur |
+| Datei | Architektur (`uname -m`) |
 |---|---|
-| `Aufzeichnen-Transcript-cli-…-linux-x64.tar.gz` | Intel/AMD-PC |
-| `Aufzeichnen-Transcript-cli-…-linux-arm64.tar.gz` | Raspberry Pi 4/5 (64-bit OS), ARM-Server |
+| `Aufzeichnen-Transcript-cli-…-linux-x64.tar.gz` | Intel/AMD-PC (`x86_64`) |
+| `Aufzeichnen-Transcript-cli-…-linux-arm64.tar.gz` | Pi mit 64-bit-OS (`aarch64`) |
+| `Aufzeichnen-Transcript-cli-…-linux-armv7.tar.gz` | Pi mit 32-bit-OS (`armv7l`) – Engine whisper.cpp |
 
 Passendes Paket entpacken und ohne `sudo`: `./Aufzeichnen-Transcript-cli.sh setup|run|status`. Falsche Architektur → Startskript bricht mit Hinweis ab.
 

@@ -2,16 +2,17 @@
 
 Konsolenversion ohne GUI: Setup-TUI, Abarbeiten, Status.
 
-Es gibt zwei Release-Pakete:
+Es gibt drei Release-Pakete:
 
 | Paket | Architektur | Typische Geräte |
 |---|---|---|
 | `…-linux-x64` | Intel/AMD (x86_64) | Desktop/Server-PC |
-| `…-linux-arm64` | ARM64 (aarch64) | Raspberry Pi 4/5 (64-bit OS), ARM-Server |
+| `…-linux-arm64` | ARM64 (aarch64) | Raspberry Pi 4/5 mit **64-bit** OS |
+| `…-linux-armv7` | ARM 32-bit (armv7l / armhf) | Raspberry Pi mit **32-bit** OS |
 
-Falsches Paket → `Exec format error` bzw. Hinweis vom Startskript.
+Falsches Paket → Hinweis vom Startskript bzw. `Exec format error`. Prüfen: `uname -m` (`x86_64` / `aarch64` / `armv7l`).
 
-Enthalten: **ffmpeg**, **faster-whisper**, **Paramiko**, **Textual**.
+Enthalten: **ffmpeg**, **Paramiko**, **Textual**. x64/arm64 zusätzlich **faster-whisper**; armv7 nutzt **whisper.cpp** (mitgeliefert).
 
 ## Befehle
 
@@ -29,4 +30,5 @@ Stop während `run`: **Ctrl+C**
 
 ## Modelle
 
-Beim ersten Transkript lädt faster-whisper das Modell nach `hf_cache/` (Internet einmalig). Auf dem Pi eher langsam – Remote-Modus + PC-x64 bleibt die bevorzugte Variante für viele Relais.
+- **x64 / arm64:** faster-whisper lädt Modelle beim ersten Lauf nach `hf_cache/`.
+- **armv7:** ggml-Modelle liegen unter `models/`; Engine standardmäßig whisper.cpp.

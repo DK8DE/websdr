@@ -51,18 +51,23 @@ if [[ -f "$APP_HOME/upload_state.json" && ! -f "$APP_HOME/upload_state.json.pre-
 fi
 mkdir -p "$APP_HOME/db" "$APP_HOME/db_backups"
 
-# Swap aus + 1G-Ramdisk (/mnt/websdr-ram) – vor Dienst-Neustarts
-if [[ -x "$STAGING/bin/storage_ram_swap.sh" ]]; then
-  bash "$STAGING/bin/storage_ram_swap.sh" "$USER_NAME" || echo "WARNUNG: storage_ram_swap.sh fehlgeschlagen" >&2
-elif [[ -f "$STAGING/bin/storage_ram_swap.sh" ]]; then
-  bash "$STAGING/bin/storage_ram_swap.sh" "$USER_NAME" || echo "WARNUNG: storage_ram_swap.sh fehlgeschlagen" >&2
-elif [[ -f "$APP_HOME/bin/storage_ram_swap.sh" ]]; then
-  bash "$APP_HOME/bin/storage_ram_swap.sh" "$USER_NAME" || echo "WARNUNG: storage_ram_swap.sh fehlgeschlagen" >&2
-fi
-
 systemctl stop "${PREFIX}-multi-rx.service" "${PREFIX}-upload.service" || true
 systemctl stop "${PREFIX}-display.service" 2>/dev/null || true
 # Web kurz laufen lassen bis Replace fertig – dann restart
+
+# Swap aus; Ramdisk nur bei ≥3 GiB, sonst SD (nach Stop → Umount möglich)
+_RAM_SWAP=""
+if [[ -x "$STAGING/bin/storage_ram_swap.sh" ]]; then
+  _RAM_SWAP="$STAGING/bin/storage_ram_swap.sh"
+elif [[ -f "$STAGING/bin/storage_ram_swap.sh" ]]; then
+  _RAM_SWAP="$STAGING/bin/storage_ram_swap.sh"
+elif [[ -f "$APP_HOME/bin/storage_ram_swap.sh" ]]; then
+  _RAM_SWAP="$APP_HOME/bin/storage_ram_swap.sh"
+fi
+if [[ -n "$_RAM_SWAP" ]]; then
+  bash "$_RAM_SWAP" "$USER_NAME" "$APP_HOME/recordings" \
+    || echo "WARNUNG: storage_ram_swap.sh fehlgeschlagen" >&2
+fi
 
 rsync -a --delete --exclude '__pycache__' --exclude '*.pyc' "$STAGING/bin/" "$APP_HOME/bin/"
 rsync -a --delete "$STAGING/site/" "$APP_HOME/site/"
@@ -343,8 +348,19 @@ if "interval_days" not in b:
 if "times" not in b or not isinstance(b.get("times"), list) or not b.get("times"):
     b["times"] = ["03:00"]
     changed = True
-# Aufnahmen → 1G-Ramdisk (nur Legacy-Defaults umstellen)
+# Aufnahmen: Ramdisk nur bei ≥3 GiB, sonst SD (Legacy + Zwang weg von Ramdisk)
 import re
+mem_kb = 0
+try:
+    for line in open("/proc/meminfo", encoding="utf-8"):
+        if line.startswith("MemTotal:"):
+            mem_kb = int(line.split()[1])
+            break
+except OSError:
+    mem_kb = 0
+want_ram = mem_kb >= (3 * 1024 * 1024)
+sd_rec = str(p.parent / "recordings")
+ram_rec = "/mnt/websdr-ram"
 paths = raw.setdefault("paths", {})
 if not isinstance(paths, dict):
     raw["paths"] = {}
@@ -356,9 +372,13 @@ legacy = (
     or rec in ("~/websdr/recordings", "~/aufzeichnen/recordings")
     or bool(re.match(r"^/home/[^/]+/(websdr|aufzeichnen)/recordings/?$", rec))
 )
-if legacy and rec != "/mnt/websdr-ram":
-    paths["recordings"] = "/mnt/websdr-ram"
+if want_ram and legacy and rec != ram_rec:
+    paths["recordings"] = ram_rec
     changed = True
+elif not want_ram and (legacy or rec == ram_rec or rec.rstrip("/") == ram_rec):
+    if paths.get("recordings") != sd_rec:
+        paths["recordings"] = sd_rec
+        changed = True
 if changed:
     p.write_text(json.dumps(raw, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
 PY

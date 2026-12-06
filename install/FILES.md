@@ -34,7 +34,7 @@ Diese Dateien müssen im Git und im Release-`tar.gz` liegen:
 | `pi/live_publish.py` | Öffentlicher Live-Push (Pi → Webspace, nur ausgehend; Encoder `lame`) |
 | `pi/notify_telegram.py` | Telegram: Störungen, Auto-Neustarts, Tagesbericht (Mitternacht) |
 | `pi/fan_sensor.py` | Lüfter-Drehzahl (hwmon/`cooling_fan`, Pi-5-Active-Cooler) |
-| `pi/storage_ram_swap.sh` | Swap aus + 1G-tmpfs `/mnt/websdr-ram` für Aufnahmen (Install + Update) |
+| `pi/storage_ram_swap.sh` | Swap aus; bei ≥3 GiB RAM 1G-tmpfs `/mnt/websdr-ram`, sonst SD-Aufnahmen (Install + Update) |
 | `pi/sd_notify.py` | systemd READY/WATCHDOG für Dauer-Dienste |
 | `packaging/systemd/websdr-*.service` | Units mit `Type=notify` + `WatchdogSec` (Install + Update) |
 | `site/live-ingest.php`, `site/live-stream.php`, `site/live/.htaccess` | Webspace-Seite des Live-Push (Annahme, Dauerstream, Schutz) |

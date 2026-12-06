@@ -6,6 +6,7 @@ BIN="$ROOT/tools/bin/linux"
 mkdir -p "$BIN"
 
 # Slim-CI braucht nur ffmpeg; whisper.cpp wird zur Laufzeit nachgezogen.
+# Ausnahme armv7: faster-whisper fehlt → whisper-cli muss mitgebaut werden.
 SKIP_WHISPER=0
 if [[ "${TRANSCRIPT_GUI_SLIM:-}" == "1" || "${SKIP_WHISPER:-}" == "1" ]]; then
   SKIP_WHISPER=1
@@ -14,8 +15,13 @@ fi
 ARCH="$(uname -m 2>/dev/null || echo x86_64)"
 case "$ARCH" in
   aarch64|arm64) FF_ARCH="arm64" ;;
+  armv7l|armv6l|armhf) FF_ARCH="armv7" ;;
   *) FF_ARCH="x64" ;;
 esac
+
+if [[ "$FF_ARCH" == "armv7" && "${FORCE_WHISPER_BUILD:-}" == "1" ]]; then
+  SKIP_WHISPER=0
+fi
 
 _is_xz() {
   # xz-Magic: FD 37 7A 58 5A 00
@@ -32,17 +38,28 @@ _download() {
   curl -fL --retry 3 --retry-delay 2 -o "$dest" "$url"
 }
 
+_ffmpeg_wrong_arch() {
+  local info="$1"
+  case "$FF_ARCH" in
+    arm64)
+      echo "$info" | grep -qiE 'x86-64|Intel 80386|ARM, EABI5|armv7'
+      ;;
+    armv7)
+      echo "$info" | grep -qiE 'x86-64|Intel 80386|aarch64'
+      ;;
+    *)
+      echo "$info" | grep -qiE 'aarch64|ARM, EABI5|armv7|ARM'
+      ;;
+  esac
+}
+
 fetch_ffmpeg() {
   if [[ -x "$BIN/ffmpeg" ]]; then
-    # Verhindert x64-Binary auf ARM-Runner (oder umgekehrt) aus Cache/Rest
     if command -v file >/dev/null 2>&1; then
       local info
       info="$(file -b "$BIN/ffmpeg" 2>/dev/null || true)"
-      if [[ "$FF_ARCH" == "arm64" ]] && echo "$info" | grep -qiE 'x86-64|Intel 80386'; then
-        echo "ffmpeg falsch (x86 auf ARM) – neu laden"
-        rm -f "$BIN/ffmpeg" "$BIN/ffprobe"
-      elif [[ "$FF_ARCH" == "x64" ]] && echo "$info" | grep -qiE 'aarch64|ARM'; then
-        echo "ffmpeg falsch (ARM auf x86) – neu laden"
+      if _ffmpeg_wrong_arch "$info"; then
+        echo "ffmpeg falsch für $FF_ARCH – neu laden"
         rm -f "$BIN/ffmpeg" "$BIN/ffprobe"
       else
         echo "ffmpeg vorhanden ($FF_ARCH)"
@@ -64,6 +81,10 @@ fetch_ffmpeg() {
       "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-n8.1-latest-linuxarm64-gpl-8.1.tar.xz"
       "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-linuxarm64-gpl.tar.xz"
       "https://johnvansickle.com/ffmpeg/releases/ffmpeg-release-arm64-static.tar.xz"
+    )
+  elif [[ "$FF_ARCH" == "armv7" ]]; then
+    urls=(
+      "https://johnvansickle.com/ffmpeg/releases/ffmpeg-release-armhf-static.tar.xz"
     )
   else
     urls=(
@@ -122,7 +143,7 @@ build_whisper() {
   echo "Clone/build whisper.cpp ..."
   git clone --depth 1 https://github.com/ggml-org/whisper.cpp.git "$tmp/src"
   cmake -S "$tmp/src" -B "$tmp/build" -DGGML_NATIVE=OFF -DCMAKE_BUILD_TYPE=Release
-  cmake --build "$tmp/build" -j"$(nproc)"
+  cmake --build "$tmp/build" -j"$(nproc 2>/dev/null || echo 2)"
   local cli
   cli="$(find "$tmp/build" -type f -name whisper-cli | head -n1)"
   [[ -n "$cli" ]] || { echo "whisper-cli Build fehlgeschlagen"; exit 1; }
@@ -133,7 +154,7 @@ build_whisper() {
   rm -rf "$tmp"
 }
 
-echo "== ci_fetch_bins arch=$ARCH ($FF_ARCH)"
+echo "== ci_fetch_bins arch=$ARCH ($FF_ARCH) skip_whisper=$SKIP_WHISPER"
 fetch_ffmpeg
 build_whisper
 echo "OK tools/bin/linux:"

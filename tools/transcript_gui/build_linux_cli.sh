@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
 # Linux-CLI-Paket (ohne PySide6, Textual-Setup + run/status).
-# ARCH: x86_64 → linux-x64, aarch64/arm64 → linux-arm64
+# ARCH: x86_64 → linux-x64, aarch64 → linux-arm64, armv7l → linux-armv7
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 GUI="$ROOT/tools/transcript_gui"
 BIN_LINUX="$ROOT/tools/bin/linux"
 BIN="$ROOT/tools/bin"
+MODELS="$ROOT/tools/models"
 STAGING="$GUI/_staging_bin"
 DIST="$ROOT/dist"
 OUT_NAME="Aufzeichnen-Transcript-cli"
@@ -17,11 +18,21 @@ case "$HOST_ARCH" in
   aarch64|arm64)
     ARCH_TAG="arm64"
     EXPECTED_UNAME="aarch64|arm64"
+    REQ_FILE="$GUI/requirements-cli.txt"
+    ;;
+  armv7l|armv6l|armhf)
+    ARCH_TAG="armv7"
+    EXPECTED_UNAME="armv7l|armv6l|armhf"
+    REQ_FILE="$GUI/requirements-cli-armv7.txt"
+    # kein faster-whisper → whisper.cpp mitpacken
+    export FORCE_WHISPER_BUILD=1
+    export TRANSCRIPT_DEFAULT_ENGINE=whisper_cpp
     ;;
   *)
     ARCH_TAG="x64"
     EXPECTED_UNAME="x86_64|amd64"
     HOST_ARCH="x86_64"
+    REQ_FILE="$GUI/requirements-cli.txt"
     ;;
 esac
 
@@ -29,22 +40,30 @@ cd "$ROOT"
 echo "== Repo: $ROOT  CLI slim=$TRANSCRIPT_GUI_SLIM  arch=$ARCH_TAG ($HOST_ARCH)"
 
 python3 -m pip install -q -U pip
-python3 -m pip install -q -r "$GUI/requirements-cli.txt"
+python3 -m pip install -q -r "$REQ_FILE"
 python3 -m pip install -q "pyinstaller>=6.3"
 
 mkdir -p "$BIN_LINUX" "$BIN"
 # Altes ffmpeg anderer Architektur nicht wiederverwenden
 if [[ -x "$BIN_LINUX/ffmpeg" ]] && command -v file >/dev/null 2>&1; then
   info="$(file -b "$BIN_LINUX/ffmpeg" 2>/dev/null || true)"
-  if [[ "$ARCH_TAG" == "arm64" ]] && echo "$info" | grep -qiE 'x86-64|Intel 80386'; then
-    rm -f "$BIN_LINUX/ffmpeg" "$BIN_LINUX/ffprobe" "$BIN/ffmpeg" "$BIN/ffprobe"
-  elif [[ "$ARCH_TAG" == "x64" ]] && echo "$info" | grep -qiE 'aarch64|ARM'; then
-    rm -f "$BIN_LINUX/ffmpeg" "$BIN_LINUX/ffprobe" "$BIN/ffmpeg" "$BIN/ffprobe"
+  bad=0
+  case "$ARCH_TAG" in
+    arm64) echo "$info" | grep -qiE 'x86-64|Intel 80386|armv7|EABI5' && bad=1 ;;
+    armv7) echo "$info" | grep -qiE 'x86-64|Intel 80386|aarch64' && bad=1 ;;
+    x64) echo "$info" | grep -qiE 'aarch64|ARM' && bad=1 ;;
+  esac
+  if [[ "$bad" -eq 1 ]]; then
+    rm -f "$BIN_LINUX/ffmpeg" "$BIN_LINUX/ffprobe" "$BIN/ffmpeg" "$BIN/ffprobe" \
+      "$BIN_LINUX/whisper-cli" "$BIN/whisper-cli"
   fi
 fi
 if [[ ! -x "$BIN_LINUX/ffmpeg" && ! -x "$BIN/ffmpeg" ]]; then
   chmod +x "$GUI/ci_fetch_bins.sh"
   "$GUI/ci_fetch_bins.sh"
+elif [[ "$ARCH_TAG" == "armv7" && ! -x "$BIN_LINUX/whisper-cli" && ! -x "$BIN/whisper-cli" ]]; then
+  chmod +x "$GUI/ci_fetch_bins.sh"
+  FORCE_WHISPER_BUILD=1 SKIP_WHISPER=0 "$GUI/ci_fetch_bins.sh"
 fi
 FFMPEG=""
 for c in "$BIN_LINUX/ffmpeg" "$BIN/ffmpeg"; do
@@ -56,12 +75,37 @@ rm -rf "$STAGING"
 mkdir -p "$STAGING"
 cp -f "$FFMPEG" "$STAGING/ffmpeg"
 chmod +x "$STAGING/ffmpeg"
+for c in "$BIN_LINUX/whisper-cli" "$BIN/whisper-cli"; do
+  if [[ -x "$c" ]]; then
+    cp -f "$c" "$STAGING/whisper-cli"
+    chmod +x "$STAGING/whisper-cli"
+    find "$(dirname "$c")" -maxdepth 1 -type f \( -name 'lib*.so*' -o -name '*.so*' \) \
+      -exec cp -a {} "$STAGING/" \; 2>/dev/null || true
+    break
+  fi
+done
+if [[ "$ARCH_TAG" == "armv7" && ! -x "$STAGING/whisper-cli" ]]; then
+  echo "ERROR: armv7-CLI braucht whisper-cli (faster-whisper fehlt auf armhf)" >&2
+  exit 1
+fi
+
+# ggml-Modelle für armv7 mitpacken (Runtime-Download langsam)
+if [[ "$ARCH_TAG" == "armv7" ]]; then
+  mkdir -p "$MODELS"
+  GGML_BASE="https://huggingface.co/ggerganov/whisper.cpp/resolve/main"
+  for m in tiny base small; do
+    [[ -f "$MODELS/ggml-$m.bin" ]] \
+      || curl -fL --retry 3 -o "$MODELS/ggml-$m.bin" "$GGML_BASE/ggml-$m.bin" || true
+  done
+fi
+
 mkdir -p "$BIN"
 cp -f "$STAGING/ffmpeg" "$BIN/ffmpeg"
 chmod +x "$BIN/ffmpeg"
 
 WORK="$GUI/build_pyi_cli"
 mkdir -p "$WORK"
+export TRANSCRIPT_CLI_ARCH="$ARCH_TAG"
 python3 -m PyInstaller --noconfirm --clean \
   --distpath "$DIST" --workpath "$WORK" \
   "$GUI/Aufzeichnen-Transcript-cli.spec"
@@ -69,18 +113,28 @@ python3 -m PyInstaller --noconfirm --clean \
 OUT="$DIST/$OUT_NAME"
 test -x "$OUT/$OUT_NAME" || test -f "$OUT/$OUT_NAME"
 
-python3 "$GUI/prune_bundle.py" "$OUT"
+if [[ "$ARCH_TAG" == "armv7" ]]; then
+  mkdir -p "$OUT/models"
+  for m in tiny base small; do
+    [[ -f "$MODELS/ggml-$m.bin" ]] && cp -f "$MODELS/ggml-$m.bin" "$OUT/models/"
+  done
+  python3 "$GUI/prune_bundle.py" "$OUT" --keep-whisper
+else
+  python3 "$GUI/prune_bundle.py" "$OUT"
+fi
 
 cp -f "$GUI/dist_readme_cli.md" "$OUT/README.md"
-# Arch-Hinweis in README
 {
   echo ""
   echo "## Architektur"
   echo ""
   echo "Dieses Paket: **linux-${ARCH_TAG}** (\`uname -m\` = ${HOST_ARCH})."
+  if [[ "$ARCH_TAG" == "armv7" ]]; then
+    echo ""
+    echo "32-bit ARM: Engine **whisper.cpp** (faster-whisper/ctranslate2 nicht verfügbar)."
+  fi
 } >> "$OUT/README.md"
 
-# EXPECTED_UNAME zur Buildzeit einbetten
 cat > "$OUT/Aufzeichnen-Transcript-cli.sh" <<EOF
 #!/usr/bin/env bash
 set -euo pipefail
@@ -97,7 +151,7 @@ done
 if [[ "\$ok" -ne 1 ]]; then
   echo "Dieses Paket ist für Linux \${ARCH_TAG} gebaut (erwartet: \${EXPECTED})." >&2
   echo "Aktuelle Architektur: \${arch:-unbekannt}." >&2
-  echo "Passendes Release laden: Aufzeichnen-Transcript-cli-…-linux-x64 bzw. …-linux-arm64." >&2
+  echo "Passendes Release: …-linux-x64 / …-linux-arm64 / …-linux-armv7." >&2
   exit 1
 fi
 if [[ ! -x "\$BIN" ]]; then
@@ -107,6 +161,9 @@ fi
 export LD_LIBRARY_PATH="\$HERE:\${HERE}/_internal:\${HERE}/_internal/bin:\${LD_LIBRARY_PATH:-}"
 export HF_HOME="\${HF_HOME:-\$HERE/hf_cache}"
 export HUGGINGFACE_HUB_CACHE="\${HUGGINGFACE_HUB_CACHE:-\$HF_HOME/hub}"
+if [[ "\${ARCH_TAG}" == "armv7" ]]; then
+  export TRANSCRIPT_DEFAULT_ENGINE="\${TRANSCRIPT_DEFAULT_ENGINE:-whisper_cpp}"
+fi
 exec "\$BIN" "\$@"
 EOF
 chmod +x "$OUT/Aufzeichnen-Transcript-cli.sh" "$OUT/$OUT_NAME" || true

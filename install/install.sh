@@ -70,11 +70,13 @@ usermod -aG plugdev,video "$REAL_USER" || true
 # (audio/spi/i2c/gpio-Gruppen: siehe packaging/setup-display-hw.sh)
 mkdir -p /mnt/websdr-usb /mnt/websdr-nas
 chown "${REAL_USER}:${REAL_USER}" /mnt/websdr-usb /mnt/websdr-nas || true
-# Swap aus + 1G-Ramdisk für Aufnahmen (vor Config/Diensten)
+# Swap aus; Ramdisk nur bei ≥3 GiB RAM, sonst SD-Aufnahmen (vor Config/Diensten)
 if [[ -x "$ROOT/pi/storage_ram_swap.sh" ]]; then
-  bash "$ROOT/pi/storage_ram_swap.sh" "$REAL_USER" || echo "WARNUNG: storage_ram_swap.sh fehlgeschlagen" >&2
+  bash "$ROOT/pi/storage_ram_swap.sh" "$REAL_USER" "${WEBSDR_HOME}/recordings" \
+    || echo "WARNUNG: storage_ram_swap.sh fehlgeschlagen" >&2
 elif [[ -f "$ROOT/pi/storage_ram_swap.sh" ]]; then
-  bash "$ROOT/pi/storage_ram_swap.sh" "$REAL_USER" || echo "WARNUNG: storage_ram_swap.sh fehlgeschlagen" >&2
+  bash "$ROOT/pi/storage_ram_swap.sh" "$REAL_USER" "${WEBSDR_HOME}/recordings" \
+    || echo "WARNUNG: storage_ram_swap.sh fehlgeschlagen" >&2
 fi
 
 echo "[4/8] journald begrenzen …"
@@ -256,8 +258,19 @@ if "times" not in b or not isinstance(b.get("times"), list) or not b.get("times"
 if b_changed:
     p.write_text(json.dumps(raw, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     print("Config: backup-Zeitplan Defaults ergänzt.")
-# Aufnahmen → 1G-Ramdisk (nur Legacy-Defaults umstellen)
+# Aufnahmen: Ramdisk nur bei ≥3 GiB RAM, sonst SD (Legacy + Zwang weg von Ramdisk bei wenig RAM)
 import re
+mem_kb = 0
+try:
+    for line in open("/proc/meminfo", encoding="utf-8"):
+        if line.startswith("MemTotal:"):
+            mem_kb = int(line.split()[1])
+            break
+except OSError:
+    mem_kb = 0
+want_ram = mem_kb >= (3 * 1024 * 1024)
+sd_rec = str(p.parent / "recordings")
+ram_rec = "/mnt/websdr-ram"
 paths = raw.setdefault("paths", {})
 if not isinstance(paths, dict):
     raw["paths"] = {}
@@ -268,10 +281,17 @@ legacy = (
     or rec in ("~/websdr/recordings", "~/aufzeichnen/recordings")
     or bool(re.match(r"^/home/[^/]+/(websdr|aufzeichnen)/recordings/?$", rec))
 )
-if legacy:
-    paths["recordings"] = "/mnt/websdr-ram"
+target = ram_rec if want_ram else sd_rec
+changed_rec = False
+if want_ram and legacy:
+    paths["recordings"] = ram_rec
+    changed_rec = True
+elif not want_ram and (legacy or rec == ram_rec or rec.rstrip("/") == ram_rec):
+    paths["recordings"] = sd_rec
+    changed_rec = True
+if changed_rec:
     p.write_text(json.dumps(raw, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-    print("Config: paths.recordings → /mnt/websdr-ram")
+    print(f"Config: paths.recordings → {paths['recordings']} (RAM={mem_kb // 1024} MiB)")
 PY
 fi
 if [[ ! -f "$WEBSDR_HOME/ftp.json" && -f "$ROOT/ftp.example.json" ]]; then

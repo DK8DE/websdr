@@ -1,0 +1,6 @@
+# Linux CLI für 32-bit ARM (Raspberry Pi OS armhf / armv7l)
+# faster-whisper/ctranslate2 haben keine armv7-Wheels → Engine whisper.cpp
+requests>=2.31
+paramiko>=3.4
+numpy>=1.24
+textual>=0.80

@@ -1,6 +1,7 @@
 #!/bin/bash
-# Swap dauerhaft aus + 1G-tmpfs für Aufnahmen (/mnt/websdr-ram).
-# Usage (root): storage_ram_swap.sh [USER]
+# Swap dauerhaft aus; bei genug RAM (≥3 GiB) 1G-tmpfs /mnt/websdr-ram,
+# sonst Aufnahmen auf SD (kein Ramdisk-Mount / fstab-Eintrag entfernen).
+# Usage (root): storage_ram_swap.sh [USER] [SD_RECORDINGS_DIR]
 # Idempotent – Install und Update.
 set -euo pipefail
 
@@ -23,12 +24,36 @@ if ! id "$USER_NAME" &>/dev/null; then
 fi
 UID_NUM="$(id -u "$USER_NAME")"
 GID_NUM="$(id -g "$USER_NAME")"
+USER_HOME="$(getent passwd "$USER_NAME" | cut -d: -f6)"
+SD_REC="${2:-}"
+if [[ -z "$SD_REC" ]]; then
+  if [[ -d "${USER_HOME}/websdr" ]]; then
+    SD_REC="${USER_HOME}/websdr/recordings"
+  elif [[ -d "${USER_HOME}/aufzeichnen" ]]; then
+    SD_REC="${USER_HOME}/aufzeichnen/recordings"
+  else
+    SD_REC="${USER_HOME}/websdr/recordings"
+  fi
+fi
+
 FSTAB="/etc/fstab"
 RAM_MNT="/mnt/websdr-ram"
 RAM_BEGIN="# BEGIN websdr-ram"
 RAM_END="# END websdr-ram"
 SWAP_BEGIN="# BEGIN websdr-noswap"
 SWAP_END="# END websdr-noswap"
+
+# Weniger als 3 GiB Gesamtspeicher → keine Ramdisk (SD-Aufnahmen)
+MIN_RAM_KB=$((3 * 1024 * 1024))
+MEM_KB="$(awk '/^MemTotal:/ {print $2}' /proc/meminfo 2>/dev/null || echo 0)"
+WANT_RAMDISK=1
+if [[ -z "$MEM_KB" || "$MEM_KB" -lt "$MIN_RAM_KB" ]]; then
+  WANT_RAMDISK=0
+fi
+MEM_MB=$((MEM_KB / 1024))
+echo "RAM: ${MEM_MB} MiB (Schwelle Ramdisk: ≥$((MIN_RAM_KB / 1024)) MiB) → $(
+  [[ "$WANT_RAMDISK" -eq 1 ]] && echo "Ramdisk" || echo "SD-Aufnahmen"
+)"
 
 remove_block() {
   local begin="$1" end="$2" tmp
@@ -48,7 +73,6 @@ if systemctl list-unit-files dphys-swapfile.service &>/dev/null; then
   systemctl mask dphys-swapfile.service 2>/dev/null || true
   echo "dphys-swapfile: disabled+masked"
 fi
-# dphys-swapfile Config (falls vorhanden) auf 0
 if [[ -f /etc/dphys-swapfile ]]; then
   if grep -q '^CONF_SWAPSIZE=' /etc/dphys-swapfile; then
     sed -i 's/^CONF_SWAPSIZE=.*/CONF_SWAPSIZE=0/' /etc/dphys-swapfile
@@ -57,7 +81,6 @@ if [[ -f /etc/dphys-swapfile ]]; then
   fi
 fi
 
-# Aktive Swap-Zeilen in fstab auskommentieren (einmalig, außerhalb unseres Markers)
 tmp=$(mktemp)
 awk '
   /^[[:space:]]*#/ { print; next }
@@ -81,27 +104,51 @@ remove_block "$SWAP_BEGIN" "$SWAP_END"
 mv /etc/fstab.new "$FSTAB"
 echo "fstab: swap-Zeilen deaktiviert"
 
-echo "== Ramdisk ${RAM_MNT} (tmpfs 1G) =="
-mkdir -p "$RAM_MNT"
-chown "${USER_NAME}:${USER_NAME}" "$RAM_MNT" || true
-remove_block "$RAM_BEGIN" "$RAM_END"
-{
-  cat "$FSTAB"
-  echo "$RAM_BEGIN"
-  echo "tmpfs ${RAM_MNT} tmpfs size=1G,mode=0755,uid=${UID_NUM},gid=${GID_NUM},noatime 0 0"
-  echo "$RAM_END"
-} > /etc/fstab.new
-mv /etc/fstab.new "$FSTAB"
+if [[ "$WANT_RAMDISK" -eq 1 ]]; then
+  echo "== Ramdisk ${RAM_MNT} (tmpfs 1G) =="
+  mkdir -p "$RAM_MNT"
+  chown "${USER_NAME}:${USER_NAME}" "$RAM_MNT" || true
+  remove_block "$RAM_BEGIN" "$RAM_END"
+  {
+    cat "$FSTAB"
+    echo "$RAM_BEGIN"
+    echo "tmpfs ${RAM_MNT} tmpfs size=1G,mode=0755,uid=${UID_NUM},gid=${GID_NUM},noatime 0 0"
+    echo "$RAM_END"
+  } > /etc/fstab.new
+  mv /etc/fstab.new "$FSTAB"
 
-if findmnt "$RAM_MNT" &>/dev/null; then
-  # bereits gemountet – Optionen ggf. neu (Remount size)
-  mount -o remount,size=1G,mode=0755,uid="${UID_NUM}",gid="${GID_NUM}",noatime "$RAM_MNT" 2>/dev/null \
-    || echo "Hinweis: Remount übersprungen (bereits gemountet)"
+  if findmnt "$RAM_MNT" &>/dev/null; then
+    mount -o remount,size=1G,mode=0755,uid="${UID_NUM}",gid="${GID_NUM}",noatime "$RAM_MNT" 2>/dev/null \
+      || echo "Hinweis: Remount übersprungen (bereits gemountet)"
+  else
+    mount "$RAM_MNT" || mount -t tmpfs -o "size=1G,mode=0755,uid=${UID_NUM},gid=${GID_NUM},noatime" tmpfs "$RAM_MNT"
+  fi
+  chown "${USER_NAME}:${USER_NAME}" "$RAM_MNT" || true
+  chmod 755 "$RAM_MNT" || true
+  echo "OK: swap=$( { swapon --show --noheadings 2>/dev/null | wc -l; } || echo 0 ) Zeilen; ramdisk:"
+  findmnt -no TARGET,FSTYPE,OPTIONS "$RAM_MNT" || df -h "$RAM_MNT"
+  echo "WEBSDR_RECORDINGS_TARGET=${RAM_MNT}"
+  echo "WEBSDR_WANT_RAMDISK=1"
 else
-  mount "$RAM_MNT" || mount -t tmpfs -o "size=1G,mode=0755,uid=${UID_NUM},gid=${GID_NUM},noatime" tmpfs "$RAM_MNT"
-fi
-chown "${USER_NAME}:${USER_NAME}" "$RAM_MNT" || true
-chmod 755 "$RAM_MNT" || true
+  echo "== Wenig RAM: keine Ramdisk, Aufnahmen auf SD (${SD_REC}) =="
+  remove_block "$RAM_BEGIN" "$RAM_END"
+  mkdir -p "$SD_REC"
+  chown "${USER_NAME}:${USER_NAME}" "$SD_REC" || true
+  chmod 755 "$SD_REC" || true
 
-echo "OK: swap=$( { swapon --show --noheadings 2>/dev/null | wc -l; } || echo 0 ) Zeilen; ramdisk:"
-findmnt -no TARGET,FSTYPE,OPTIONS "$RAM_MNT" || df -h "$RAM_MNT"
+  if findmnt "$RAM_MNT" &>/dev/null; then
+    echo "Bestehende Ramdisk → SD spiegeln (falls Dateien vorhanden) …"
+    rsync -a --ignore-errors "${RAM_MNT}/" "${SD_REC}/" 2>/dev/null || true
+    chown -R "${USER_NAME}:${USER_NAME}" "$SD_REC" 2>/dev/null || true
+    if umount "$RAM_MNT" 2>/dev/null; then
+      echo "Ramdisk ausgehängt: $RAM_MNT"
+    else
+      echo "WARNUNG: $RAM_MNT noch belegt – nach Reboot ohne fstab-Eintrag weg. Config zeigt bereits auf SD." >&2
+    fi
+  fi
+  # leeres Mountpoint-Verzeichnis belassen (kein tmpfs)
+  mkdir -p "$RAM_MNT" 2>/dev/null || true
+  echo "OK: swap aus; recordings → ${SD_REC} (SD)"
+  echo "WEBSDR_RECORDINGS_TARGET=${SD_REC}"
+  echo "WEBSDR_WANT_RAMDISK=0"
+fi

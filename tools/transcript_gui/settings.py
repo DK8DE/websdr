@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import os
+import platform
 import uuid
 from pathlib import Path
 from typing import Any
@@ -15,6 +16,18 @@ MODELS = ("small", "base", "tiny")
 DEVICES = ("auto", "cuda", "cpu")
 UI_LANGS = ("system", "de", "en")
 TRANSCRIPT_LANGS = ("de", "en")
+
+
+def _default_engine() -> str:
+    """armv7/armhf: kein ctranslate2-Wheel → whisper.cpp als Default."""
+    forced = str(os.environ.get("TRANSCRIPT_DEFAULT_ENGINE") or "").strip().lower()
+    if forced in ENGINES:
+        return forced
+    mach = (platform.machine() or "").lower()
+    if mach in ("armv7l", "armv6l", "armhf"):
+        return "whisper_cpp"
+    return "faster_whisper"
+
 
 DEFAULTS: dict[str, Any] = {
     "pi_host": "192.168.0.40",
@@ -28,7 +41,7 @@ DEFAULTS: dict[str, Any] = {
     "ssh_recordings_root": "",
     "storage_target": "",
     "storage_label": "",
-    "engine": "faster_whisper",
+    "engine": _default_engine(),
     "model": "small",
     "device": "auto",
     "language": "de",
