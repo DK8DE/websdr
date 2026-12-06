@@ -303,7 +303,9 @@ jobs:
             apt-get update -q
             DEBIAN_FRONTEND=noninteractive apt-get install -y -q \
               python3 python3-pip python3-venv python3-dev \
-              build-essential cmake git curl xz-utils file
+              build-essential cmake git curl xz-utils file pkg-config \
+              libffi-dev libssl-dev libsodium-dev \
+              python3-cffi python3-nacl
           run: |
             set -euo pipefail
             uname -m
@@ -312,6 +314,10 @@ jobs:
             chmod +x tools/transcript_gui/build_linux_cli.sh tools/transcript_gui/ci_fetch_bins.sh
             export TRANSCRIPT_GUI_SLIM=1
             export FORCE_WHISPER_BUILD=1
+            export PIP_DEFAULT_TIMEOUT=120
+            export PIP_DISABLE_PIP_VERSION_CHECK=1
+            # QEMU: Binärwheels bevorzugen; Build-Deps für pynacl/cffi sind oben installiert
+            export PIP_PREFER_BINARY=1
             ./tools/transcript_gui/build_linux_cli.sh
             test -f dist/Aufzeichnen-Transcript-cli-linux-armv7.tar.gz
 

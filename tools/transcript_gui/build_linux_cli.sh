@@ -39,9 +39,10 @@ esac
 cd "$ROOT"
 echo "== Repo: $ROOT  CLI slim=$TRANSCRIPT_GUI_SLIM  arch=$ARCH_TAG ($HOST_ARCH)"
 
-python3 -m pip install -q -U pip
-python3 -m pip install -q -r "$REQ_FILE"
-python3 -m pip install -q "pyinstaller>=6.3"
+python3 -m pip install -q -U pip setuptools wheel
+# armv7/QEMU: lange Timeouts, Binärwheels zuerst (sonst cffi/pynacl aus Source)
+python3 -m pip install -q --prefer-binary -r "$REQ_FILE"
+python3 -m pip install -q --prefer-binary "pyinstaller>=6.3"
 
 mkdir -p "$BIN_LINUX" "$BIN"
 # Altes ffmpeg anderer Architektur nicht wiederverwenden
