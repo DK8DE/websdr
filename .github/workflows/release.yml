@@ -286,40 +286,21 @@ jobs:
           path: dist/Aufzeichnen-Transcript-cli-*-linux-arm64.tar.gz
           if-no-files-found: error
 
-  # 32-bit ARM (Raspberry Pi OS armhf / armv7l) via QEMU
+  # 32-bit ARM: portables Paket (ffmpeg armhf + Quellen), kein QEMU/PyInstaller
   transcript-linux-armv7:
     runs-on: ubuntu-latest
-    timeout-minutes: 240
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v5
 
-      - name: Build Linux CLI (armv7 / armhf)
-        uses: uraimo/run-on-arch-action@v2
-        with:
-          arch: armv7
-          distro: ubuntu22.04
-          githubToken: ${{ github.token }}
-          install: |
-            apt-get update -q
-            DEBIAN_FRONTEND=noninteractive apt-get install -y -q \
-              python3 python3-pip python3-venv python3-dev \
-              build-essential cmake git curl xz-utils file pkg-config \
-              libffi-dev libssl-dev libsodium-dev \
-              python3-cffi python3-nacl
-          run: |
-            set -euo pipefail
-            uname -m
-            rm -f tools/bin/linux/ffmpeg tools/bin/linux/ffprobe tools/bin/linux/whisper-cli \
-              tools/bin/ffmpeg tools/bin/ffprobe tools/bin/whisper-cli || true
-            chmod +x tools/transcript_gui/build_linux_cli.sh tools/transcript_gui/ci_fetch_bins.sh
-            export TRANSCRIPT_GUI_SLIM=1
-            export FORCE_WHISPER_BUILD=1
-            export PIP_DEFAULT_TIMEOUT=120
-            export PIP_DISABLE_PIP_VERSION_CHECK=1
-            # QEMU: Binärwheels bevorzugen; Build-Deps für pynacl/cffi sind oben installiert
-            export PIP_PREFER_BINARY=1
-            ./tools/transcript_gui/build_linux_cli.sh
-            test -f dist/Aufzeichnen-Transcript-cli-linux-armv7.tar.gz
+      - name: Build deps
+        run: sudo apt-get update && sudo apt-get install -y curl xz-utils rsync
+
+      - name: Build Linux CLI (armv7 portable)
+        run: |
+          chmod +x tools/transcript_gui/build_linux_cli_armv7.sh
+          ./tools/transcript_gui/build_linux_cli_armv7.sh
+          test -f dist/Aufzeichnen-Transcript-cli-linux-armv7.tar.gz
 
       - name: Rename artifact with version
         run: |

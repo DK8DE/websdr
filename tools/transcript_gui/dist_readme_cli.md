@@ -12,7 +12,8 @@ Es gibt drei Release-Pakete:
 
 Falsches Paket → Hinweis vom Startskript bzw. `Exec format error`. Prüfen: `uname -m` (`x86_64` / `aarch64` / `armv7l`).
 
-Enthalten: **ffmpeg**, **Paramiko**, **Textual**. x64/arm64 zusätzlich **faster-whisper**; armv7 nutzt **whisper.cpp** (mitgeliefert).
+Enthalten: **ffmpeg**, **Paramiko**, **Textual**. x64/arm64: frozen Binary + **faster-whisper**.  
+**armv7:** portables Paket (Python-Quellen + armhf-ffmpeg); beim ersten Start entsteht ein `.venv`. Spracherkennung: einmalig `./build-whisper.sh` (Engine whisper.cpp).
 
 ## Befehle
 

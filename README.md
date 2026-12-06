@@ -195,7 +195,7 @@ Release-Pakete (GitHub Actions / `tools/transcript_gui/build_linux_cli.sh`):
 |---|---|
 | `Aufzeichnen-Transcript-cli-…-linux-x64.tar.gz` | Intel/AMD-PC (`x86_64`) |
 | `Aufzeichnen-Transcript-cli-…-linux-arm64.tar.gz` | Pi mit 64-bit-OS (`aarch64`) |
-| `Aufzeichnen-Transcript-cli-…-linux-armv7.tar.gz` | Pi mit 32-bit-OS (`armv7l`) – Engine whisper.cpp |
+| `Aufzeichnen-Transcript-cli-…-linux-armv7.tar.gz` | Pi mit 32-bit-OS (`armv7l`) – portabel: venv + optional `./build-whisper.sh` |
 
 Start (ohne `sudo`): `./Aufzeichnen-Transcript-cli.sh setup|run|status`
 

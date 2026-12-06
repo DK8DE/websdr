@@ -1016,7 +1016,7 @@ python -m tools.transcript_gui.cli status
 |---|---|
 | `Aufzeichnen-Transcript-cli-…-linux-x64.tar.gz` | Intel/AMD PC (`x86_64`) |
 | `Aufzeichnen-Transcript-cli-…-linux-arm64.tar.gz` | Pi with 64-bit OS (`aarch64`) |
-| `Aufzeichnen-Transcript-cli-…-linux-armv7.tar.gz` | Pi with 32-bit OS (`armv7l`) – engine whisper.cpp |
+| `Aufzeichnen-Transcript-cli-…-linux-armv7.tar.gz` | Pi with 32-bit OS (`armv7l`) – portable (venv on first start; optional `./build-whisper.sh`) |
 
 Unpack the matching package and run without `sudo`: `./Aufzeichnen-Transcript-cli.sh setup|run|status`. Wrong architecture → the wrapper exits with a hint.
 
