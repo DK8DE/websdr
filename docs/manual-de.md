@@ -992,15 +992,24 @@ Fertigpakete erscheinen bei den [GitHub-Releases](https://github.com/DK8DE/websd
 
 ### Linux-CLI (ohne GUI)
 
-Für Server und SSH-Sitzungen ohne Desktop:
+Für Server und SSH-Sitzungen ohne Desktop. Gemeinsame Config mit der GUI: `~/.config/Aufzeichnen/transcript_gui.json`. Fehlt die Config bzw. gültige Pi-Zugangsdaten, melden `run`/`status`, dass zuerst `setup` nötig ist.
+
+**Aus dem Repo:**
+
+```bash
+pip install -r tools/transcript_gui/requirements-cli.txt
+python -m tools.transcript_gui.cli setup   # Textual-TUI: Pis, User/PW, Engine
+python -m tools.transcript_gui.cli run     # Live-Log; Ctrl+C = Stop
+python -m tools.transcript_gui.cli status
+```
 
 | Befehl | Zweck |
 |---|---|
-| `…/Aufzeichnen-Transcript-cli setup` bzw. `python -m tools.transcript_gui.cli setup` | Konsolen-Setup (TUI): Pis, Benutzer/Passwort, Engine |
-| `… run` | Warteschlange abarbeiten; Live-Log in der Konsole; Ctrl+C = Stop |
-| `… status` | Offene Jobs anzeigen |
+| `setup` | Konsolen-Setup (Textual-TUI): Pis, Benutzer/Passwort, Engine/Modell |
+| `run` | Warteschlange abarbeiten; Live-Log wie in der GUI; Ctrl+C = Stop |
+| `status` | Offene Jobs anzeigen |
 
-Gemeinsame Config mit der GUI: `~/.config/Aufzeichnen/transcript_gui.json`. Fehlt die Config, meldet `run`/`status`, dass zuerst `setup` nötig ist.
+**Release-Paket:** `Aufzeichnen-Transcript-cli-…-linux-x64.tar.gz` (neben dem GUI-Linux-Paket bei den GitHub-Releases). Build: `tools/transcript_gui/build_linux_cli.sh` (CI im Release-Workflow). Start aus dem entpackten Paket: `./Aufzeichnen-Transcript-cli.sh setup|run|status`.
 
 ### Wozu sie da ist
 

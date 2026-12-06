@@ -992,15 +992,24 @@ Release packages ship with the [GitHub releases](https://github.com/DK8DE/websdr
 
 ### Linux CLI (no GUI)
 
-For servers and SSH sessions without a desktop:
+For servers and SSH sessions without a desktop. Same config as the GUI: `~/.config/Aufzeichnen/transcript_gui.json`. If the config or valid Pi credentials are missing, `run`/`status` tell you to run `setup` first.
+
+**From the repo:**
+
+```bash
+pip install -r tools/transcript_gui/requirements-cli.txt
+python -m tools.transcript_gui.cli setup   # Textual TUI: Pis, user/password, engine
+python -m tools.transcript_gui.cli run     # live log; Ctrl+C = Stop
+python -m tools.transcript_gui.cli status
+```
 
 | Command | Purpose |
 |---|---|
-| `…/Aufzeichnen-Transcript-cli setup` or `python -m tools.transcript_gui.cli setup` | Console setup (TUI): Pis, user/password, engine |
-| `… run` | Process the queue; live log in the terminal; Ctrl+C = Stop |
-| `… status` | Show open jobs |
+| `setup` | Console setup (Textual TUI): Pis, user/password, engine/model |
+| `run` | Process the queue; live log like the GUI; Ctrl+C = Stop |
+| `status` | Show open jobs |
 
-Same config as the GUI: `~/.config/Aufzeichnen/transcript_gui.json`. If missing, `run`/`status` tell you to run `setup` first.
+**Release package:** `Aufzeichnen-Transcript-cli-…-linux-x64.tar.gz` (next to the Linux GUI package on GitHub Releases). Build: `tools/transcript_gui/build_linux_cli.sh` (CI release workflow). From the unpacked package: `./Aufzeichnen-Transcript-cli.sh setup|run|status`.
 
 ### Purpose
 
