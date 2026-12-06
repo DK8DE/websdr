@@ -130,8 +130,16 @@ function fetchOpts(extra) {
   return o;
 }
 
-// Anzeige-Zeitzone (Dateien/Metas bleiben UTC). Lokal: window.WEBSDR_TZ vom Pi.
-const TZ = (typeof window !== "undefined" && window.WEBSDR_TZ) || "Europe/Berlin";
+// Anzeige-Zeitzone (Dateien/Metas bleiben UTC).
+// Lokal: Inject WEBSDR_TZ; öffentlich: branding.json → branding.js setzt WEBSDR_TZ.
+function displayTz() {
+  const w = typeof window !== "undefined" ? window : null;
+  if (w && w.WEBSDR_TZ) return String(w.WEBSDR_TZ);
+  if (w && w.WEBSDR_BRANDING && w.WEBSDR_BRANDING.timezone) {
+    return String(w.WEBSDR_BRANDING.timezone);
+  }
+  return "Europe/Berlin";
+}
 
 /* Titel/Überschrift: branding.js (WEBSDR_BRANDING / branding.json). */
 const MIN = 60_000;
@@ -191,15 +199,24 @@ function localeTag() {
 
 const pad = n => String(n).padStart(2, "0");
 
-const zoneFmt = new Intl.DateTimeFormat("en-GB", {
-  timeZone: TZ, year: "numeric", month: "2-digit", day: "2-digit",
-  hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23",
-});
+let _zoneFmt = null;
+let _zoneFmtTz = "";
+function zoneFmt() {
+  const tz = displayTz();
+  if (!_zoneFmt || _zoneFmtTz !== tz) {
+    _zoneFmtTz = tz;
+    _zoneFmt = new Intl.DateTimeFormat("en-GB", {
+      timeZone: tz, year: "numeric", month: "2-digit", day: "2-digit",
+      hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23",
+    });
+  }
+  return _zoneFmt;
+}
 
 /** Kalender- und Uhrzeitteile eines Zeitpunkts in der Anzeige-Zeitzone. */
 function zparts(ms) {
   const o = {};
-  for (const p of zoneFmt.formatToParts(new Date(ms))) o[p.type] = p.value;
+  for (const p of zoneFmt().formatToParts(new Date(ms))) o[p.type] = p.value;
   return { y: +o.year, m: +o.month, d: +o.day, h: +o.hour, mi: +o.minute, s: +o.second };
 }
 
@@ -221,7 +238,7 @@ const dayKey = ms => { const p = zparts(ms); return `${p.y}-${pad(p.m)}-${pad(p.
 const fmtClock = ms => { const p = zparts(ms); return `${pad(p.h)}:${pad(p.mi)}:${pad(p.s)}`; };
 const fmtHM = ms => { const p = zparts(ms); return `${pad(p.h)}:${pad(p.mi)}`; };
 const fmtDate = ms => new Date(ms).toLocaleDateString(localeTag(), {
-  timeZone: TZ, weekday: "long", day: "2-digit", month: "2-digit", year: "numeric",
+  timeZone: displayTz(), weekday: "long", day: "2-digit", month: "2-digit", year: "numeric",
 });
 const fmtDur = s => s >= 60
   ? `${Math.floor(s / 60)}:${pad(Math.round(s % 60))}${t("player.dur_min")}`

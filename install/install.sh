@@ -258,6 +258,26 @@ if "times" not in b or not isinstance(b.get("times"), list) or not b.get("times"
 if b_changed:
     p.write_text(json.dumps(raw, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     print("Config: backup-Zeitplan Defaults ergänzt.")
+# Anzeige-Zeitzone (Config-Seite / Webplayer) – fehlenden Key ergänzen
+tblock = raw.setdefault("time", {})
+if not isinstance(tblock, dict):
+    raw["time"] = {}
+    tblock = raw["time"]
+if not str(tblock.get("timezone") or "").strip():
+    sys_tz = ""
+    try:
+        import subprocess
+        r = subprocess.run(
+            ["timedatectl", "show", "-p", "Timezone", "--value"],
+            capture_output=True, text=True, timeout=5, check=False,
+        )
+        if r.returncode == 0:
+            sys_tz = (r.stdout or "").strip()
+    except Exception:
+        sys_tz = ""
+    tblock["timezone"] = sys_tz or "Europe/Berlin"
+    p.write_text(json.dumps(raw, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    print(f"Config: time.timezone → {tblock['timezone']}")
 # Aufnahmen: Ramdisk nur bei ≥3 GiB RAM, sonst SD (Legacy + Zwang weg von Ramdisk bei wenig RAM)
 import re
 mem_kb = 0

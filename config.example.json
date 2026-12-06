@@ -200,6 +200,10 @@
     "volume": 8.0
   },
 
+  "time": {
+    "timezone": "Europe/Berlin"
+  },
+
   "backup": {
     "schedule_enabled": true,
     "interval_days": 1,

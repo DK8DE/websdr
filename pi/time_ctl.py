@@ -139,31 +139,57 @@ def ntp_brief() -> dict[str, Any]:
     }
 
 
-@ttl_cache(60.0, stale=3600.0)
-def display_timezone() -> str:
-    """System-Zeitzone für Anzeigen; /etc/timezone ohne Subprozess bevorzugt."""
-    try:
-        tz = Path("/etc/timezone").read_text(encoding="utf-8").strip()
-        if tz:
-            return tz
-    except OSError:
-        pass
+def system_timezone() -> str:
+    """OS-Zeitzone (timedatectl / localtime); /etc/timezone nur Fallback."""
+    show_tz = (_timedatectl_show().get("Timezone") or "").strip()
+    if show_tz:
+        return show_tz
     try:
         link = os.readlink("/etc/localtime")
         if "zoneinfo/" in link:
             return link.split("zoneinfo/", 1)[1]
     except OSError:
         pass
-    return _timedatectl_show().get("Timezone") or ""
+    try:
+        tz = Path("/etc/timezone").read_text(encoding="utf-8").strip()
+        if tz:
+            return tz
+    except OSError:
+        pass
+    return ""
+
+
+def config_timezone(raw: Optional[dict[str, Any]] = None) -> str:
+    """In der Config-Seite gewählte Anzeige-Zeitzone (`time.timezone`)."""
+    try:
+        data = raw
+        if data is None:
+            from config_loader import load_config
+
+            data = load_config().raw or {}
+        block = data.get("time") if isinstance(data, dict) else None
+        if isinstance(block, dict):
+            z = str(block.get("timezone") or "").strip()
+            if z and re.fullmatch(r"[A-Za-z0-9_+\-]+(?:/[A-Za-z0-9_+\-]+)*", z):
+                return z
+    except Exception:
+        pass
+    return ""
+
+
+@ttl_cache(60.0, stale=3600.0)
+def display_timezone() -> str:
+    """Anzeige-Zeitzone: Config-Seite (`time.timezone`) vor System-Zeitzone."""
+    return config_timezone() or system_timezone()
 
 
 def list_common_zones() -> list[str]:
     available = _available_zones()
     zones = [z for z in COMMON_ZONES if not available or z in available]
     # aktuelle Zone immer anbieten
-    cur = _timedatectl_show().get("Timezone") or ""
-    if cur and cur not in zones:
-        zones.insert(0, cur)
+    for cur in (config_timezone(), system_timezone()):
+        if cur and cur not in zones:
+            zones.insert(0, cur)
     return zones
 
 
@@ -174,9 +200,17 @@ def time_status() -> dict[str, Any]:
     ntp_sync = show.get("NTPSynchronized", "").lower() in ("yes", "true", "1")
     from datetime import datetime, timezone as _tz
 
-    now_local = datetime.now().astimezone()
+    cfg_tz = config_timezone()
+    sys_tz = (show.get("Timezone") or "").strip() or system_timezone()
+    tz_name = cfg_tz or sys_tz or "Europe/Berlin"
+    try:
+        from zoneinfo import ZoneInfo
+
+        now_local = datetime.now(ZoneInfo(tz_name))
+    except Exception:
+        now_local = datetime.now().astimezone()
     return {
-        "timezone": show.get("Timezone") or "",
+        "timezone": tz_name,
         "ntp_enabled": ntp_on,
         "ntp_synchronized": ntp_sync,
         "local_time": now_local.strftime("%Y-%m-%d %H:%M:%S %Z"),

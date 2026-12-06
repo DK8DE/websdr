@@ -85,8 +85,13 @@
       calendar_open: !!b.calendar_open,
       start_zoom_min: parseInt(b.start_zoom_min, 10) || 60,
       default_theme: theme,
+      timezone: String(b.timezone || "").trim() || "Europe/Berlin",
       access_password_enabled: !!b.access_password_enabled,
     });
+    // Anzeige-Zeitzone für Player/Suche/Markiert (öffentlich aus branding.json)
+    if (!window.WEBSDR_TZ) {
+      window.WEBSDR_TZ = window.WEBSDR_BRANDING.timezone || "Europe/Berlin";
+    }
     if (!window.WEBSDR_DEFAULT_THEME) window.WEBSDR_DEFAULT_THEME = theme;
 
     var docTitle = heading;

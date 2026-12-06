@@ -189,7 +189,6 @@ def _inject_player_tz(html: str) -> str:
     snip = (
         f"<script>window.WEBSDR_LOCAL_PLAYER=true;"
         f"window.WEBSDR_TZ={json.dumps(tz)};"
-        f"window.WEBSDR_TIME_UTC=true;"
         f"window.WEBSDR_CALLSIGN={json.dumps(call)};"
         f"window.WEBSDR_DEFAULT_LANG={json.dumps(default_lang)};"
         f"window.WEBSDR_DEFAULT_THEME={json.dumps(theme)};"

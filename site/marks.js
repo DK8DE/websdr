@@ -27,7 +27,14 @@ function mediaUrl(path) {
   return u;
 }
 
-const TZ = (typeof window !== "undefined" && window.WEBSDR_TZ) || "Europe/Berlin";
+function displayTz() {
+  const w = typeof window !== "undefined" ? window : null;
+  if (w && w.WEBSDR_TZ) return String(w.WEBSDR_TZ);
+  if (w && w.WEBSDR_BRANDING && w.WEBSDR_BRANDING.timezone) {
+    return String(w.WEBSDR_BRANDING.timezone);
+  }
+  return "Europe/Berlin";
+}
 (function applyMarksTitle() {
   function paint(call) {
     call = String(call || "").trim().toUpperCase();
@@ -54,14 +61,23 @@ const TZ = (typeof window !== "undefined" && window.WEBSDR_TZ) || "Europe/Berlin
 })();
 const pad = n => String(n).padStart(2, "0");
 
-const zoneFmt = new Intl.DateTimeFormat("en-GB", {
-  timeZone: TZ, year: "numeric", month: "2-digit", day: "2-digit",
-  hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23",
-});
+let _zoneFmt = null;
+let _zoneFmtTz = "";
+function zoneFmt() {
+  const tz = displayTz();
+  if (!_zoneFmt || _zoneFmtTz !== tz) {
+    _zoneFmtTz = tz;
+    _zoneFmt = new Intl.DateTimeFormat("en-GB", {
+      timeZone: tz, year: "numeric", month: "2-digit", day: "2-digit",
+      hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23",
+    });
+  }
+  return _zoneFmt;
+}
 
 function zparts(ms) {
   const o = {};
-  for (const p of zoneFmt.formatToParts(new Date(ms))) {
+  for (const p of zoneFmt().formatToParts(new Date(ms))) {
     if (p.type !== "literal") o[p.type] = p.value;
   }
   return {

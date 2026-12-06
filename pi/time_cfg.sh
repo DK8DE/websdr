@@ -16,6 +16,8 @@ case "$cmd" in
       exit 1
     fi
     timedatectl set-timezone "$arg"
+    # Manche Images lassen /etc/timezone veraltet – Anzeige/Fallback mitziehen
+    printf '%s\n' "$arg" >/etc/timezone
     echo "Zeitzone: $arg"
     ;;
   ntp)

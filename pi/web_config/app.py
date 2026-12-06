@@ -2968,7 +2968,23 @@ def time_page():
     if request.method == "POST":
         action = (request.form.get("action") or "").strip()
         if action == "timezone":
-            ok, msg = set_timezone(request.form.get("timezone") or "")
+            zone = (request.form.get("timezone") or "").strip()
+            ok, msg = set_timezone(zone)
+            if ok and zone:
+                try:
+                    cfg = load_config(CONFIG_PATH)
+                    tblock = cfg.raw.setdefault("time", {})
+                    if not isinstance(tblock, dict):
+                        cfg.raw["time"] = {}
+                        tblock = cfg.raw["time"]
+                    tblock["timezone"] = zone
+                    save_config(cfg, CONFIG_PATH)
+                    from player_branding import write_branding_json
+                    from player_sources import get_player_cfg
+
+                    write_branding_json(get_player_cfg(cfg.raw), cfg.raw)
+                except Exception as exc:  # noqa: BLE001
+                    log.warning("Zeitzone in Config/Branding nicht übernommen: %s", exc)
             flash(msg, "ok" if ok else "err")
             log.info("Zeitzone: %s", msg)
         elif action == "ntp":

@@ -297,6 +297,16 @@ def branding_from_player(player: dict[str, Any], raw: Optional[dict[str, Any]] =
         copyright_ = default_copyright(raw)
     copyright_ = re.sub(r"[\x00-\x1f]", "", copyright_)[:120]
     logos = logo_files_present()
+    display_tz = "Europe/Berlin"
+    try:
+        from time_ctl import config_timezone, display_timezone
+
+        # Config-Seite (`time.timezone`) hat Vorrang vor System-Zeitzone
+        display_tz = (
+            (config_timezone(raw) or display_timezone() or "").strip() or display_tz
+        )
+    except Exception:  # noqa: BLE001
+        pass
     data = {
         "title": title,
         "copyright": copyright_,
@@ -309,6 +319,7 @@ def branding_from_player(player: dict[str, Any], raw: Optional[dict[str, Any]] =
         "start_zoom_min": normalize_zoom_min(player.get("start_zoom_min")),
         "default_theme": normalize_theme(player.get("default_theme")),
         "default_lang": str(player.get("default_lang") or "de"),
+        "timezone": display_tz,
         "logo_v": int(player.get("logo_v") or 0),
         "logo_dark": logos["logo_dark"],
         "logo_light": logos["logo_light"],
