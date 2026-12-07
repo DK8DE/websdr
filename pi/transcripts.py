@@ -966,11 +966,20 @@ def transcribe_mp3(
             "-f", str(wav),
             "-l", lang,
             "-t", str(threads),
+            "-mc", "0",  # kein Vortext-Kontext → weniger Wiederholungsschleifen
             "-oj",
             "-of", str(out_base),
             "-nt",  # no timestamps in stdout
             "-pp",  # Fortschritt für Dashboard
         ]
+        try:
+            from ham_prompt import ham_initial_prompt
+
+            _hp = ham_initial_prompt().strip()
+        except Exception:  # noqa: BLE001
+            _hp = ""
+        if _hp:
+            cmd.extend(["--prompt", _hp])
         vad_model = resolve_vad_model(cfg) if vad_on else None
         if vad_model is not None:
             cmd.extend(
@@ -1058,4 +1067,10 @@ def transcribe_mp3(
             if vad_on:
                 return True, "", [], "SKIP:kein Sprache (Whisper-VAD)"
             return True, "", [], str(model.name)
+        try:
+            from ham_polish import polish_transcript_result
+
+            text, segs = polish_transcript_result(text or "", segs or [])
+        except Exception as exc:  # noqa: BLE001
+            log.debug("ham_polish: %s", exc)
         return True, text, segs, str(model.name)

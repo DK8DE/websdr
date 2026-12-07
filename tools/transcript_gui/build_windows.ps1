@@ -15,7 +15,7 @@ $Bin = Join-Path $Repo "tools\bin"
 $Models = Join-Path $Repo "tools\models"
 $Staging = Join-Path $Gui "_staging_bin"
 $DistRoot = Join-Path $Repo "dist"
-$OutName = "Aufzeichnen-Transcript"
+$OutName = "Transcript"
 $Slim = ($env:TRANSCRIPT_GUI_SLIM -eq "1") -or ($env:GITHUB_ACTIONS -eq "true")
 if ($Slim) { $env:TRANSCRIPT_GUI_SLIM = "1" }
 
@@ -80,7 +80,7 @@ Write-Host "PyInstaller ..."
 $Work = Join-Path $Gui "build_pyi"
 New-Item -ItemType Directory -Force -Path $Work | Out-Null
 python -m PyInstaller --noconfirm --clean --distpath $DistRoot --workpath $Work `
-  (Join-Path $Gui "Aufzeichnen-Transcript.spec")
+  (Join-Path $Gui "Transcript.spec")
 
 $Out = Join-Path $DistRoot $OutName
 if (-not (Test-Path (Join-Path $Out "$OutName.exe"))) {

@@ -33,6 +33,9 @@ html[data-theme="dark"] {
   --play-on-bg: linear-gradient(180deg, #00a347 0%, #00803a 100%);
   --in-toggle-hover: #f0c674;
   --in-toggle-border: #6b5a2e;
+  --border: #3a4c5e;
+  --input-bg: #0b1118;
+  --input-border: #3d5266;
   color-scheme: dark;
 }
 
@@ -68,6 +71,9 @@ html[data-theme="light"] {
   --play-on-bg: linear-gradient(180deg, #00a347 0%, #00803a 100%);
   --in-toggle-hover: #7a5a10;
   --in-toggle-border: #c4a86a;
+  --border: #a9b8c6;
+  --input-bg: #f7fafc;
+  --input-border: #9aabbb;
   color-scheme: light;
 }
 
@@ -255,8 +261,10 @@ html.consent-open body { padding-bottom: 7.5rem; }
 
 .search-link {
   display: inline-flex; align-items: center; justify-content: center;
-  width: 2.1rem; height: 2.1rem; border-radius: 6px;
-  border: 1px solid var(--border); color: var(--muted); text-decoration: none;
+  flex: none;
+  width: 2.1rem; height: 2.1rem; border-radius: 999px;
+  border: 1px solid var(--line); background: var(--card);
+  color: var(--muted); text-decoration: none;
 }
 .search-link:hover, .search-link.is-active {
   border-color: var(--brand); color: var(--text);
@@ -265,29 +273,51 @@ html.consent-open body { padding-bottom: 7.5rem; }
 .search-link:focus-visible { outline: 1px solid var(--brand-light); outline-offset: 2px; }
 
 .search-form {
-  display: flex; flex-wrap: wrap; gap: .65rem; align-items: flex-end;
-  margin-bottom: 1rem;
+  display: flex; flex-wrap: wrap; gap: .75rem; align-items: flex-end;
+  margin-bottom: 1rem; padding: .9rem 1rem;
+  background: var(--card); border: 1px solid var(--line); border-radius: 10px;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, .12);
 }
-.search-q-wrap { flex: 1 1 14rem; min-width: 10rem; }
-.search-q-wrap input {
-  width: 100%; height: 2.2rem; padding: 0 .7rem;
-  border: 1px solid var(--border); border-radius: 6px;
-  background: var(--ctl-bg); color: var(--text);
+.search-q-wrap { position: relative; flex: 1 1 16rem; min-width: 11rem; }
+.search-q-wrap::before {
+  content: ""; position: absolute; left: .8rem; top: 50%;
+  width: 1.15rem; height: 1.15rem; transform: translateY(-50%);
+  background: var(--muted); pointer-events: none;
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.4' stroke-linecap='round'%3E%3Ccircle cx='11' cy='11' r='7'/%3E%3Cline x1='21' y1='21' x2='16.65' y2='16.65'/%3E%3C/svg%3E") center / contain no-repeat;
+          mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.4' stroke-linecap='round'%3E%3Ccircle cx='11' cy='11' r='7'/%3E%3Cline x1='21' y1='21' x2='16.65' y2='16.65'/%3E%3C/svg%3E") center / contain no-repeat;
+}
+.search-q-wrap:focus-within::before { background: var(--accent); }
+.search-q-wrap input,
+.search-date input {
+  height: 2.6rem;
+  border: 1.5px solid var(--input-border); border-radius: 8px;
+  background: var(--input-bg); color: var(--text);
+  font: inherit; font-size: 1rem;
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, .15);
+  transition: border-color .15s, box-shadow .15s;
+}
+.search-q-wrap input { width: 100%; padding: 0 .8rem 0 2.5rem; }
+.search-date input { padding: 0 .6rem; font-size: .92rem; }
+.search-q-wrap input::placeholder { color: var(--muted); opacity: 1; }
+.search-q-wrap input:hover,
+.search-date input:hover { border-color: var(--muted); }
+.search-q-wrap input:focus,
+.search-date input:focus {
+  outline: none; border-color: var(--accent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 28%, transparent);
 }
 .search-date {
-  display: flex; flex-direction: column; gap: .25rem;
-  font-size: .8rem; color: var(--muted);
+  display: flex; flex-direction: column; gap: .3rem;
+  font-size: .8rem; font-weight: 600; color: var(--muted);
 }
-.search-date input {
-  height: 2.2rem; padding: 0 .5rem;
-  border: 1px solid var(--border); border-radius: 6px;
-  background: var(--ctl-bg); color: var(--text);
-}
-.btn-search {
-  height: 2.2rem; padding: 0 1rem;
-  border: 1px solid var(--brand); border-radius: 6px;
+.search-form .btn-search {
+  height: 2.6rem; padding: 0 1.3rem;
+  border: 1px solid var(--brand); border-radius: 8px;
   background: var(--brand); color: #fff; cursor: pointer;
+  font: inherit; font-weight: 600;
 }
+.search-form .btn-search:hover { filter: brightness(1.1); border-color: var(--brand); color: #fff; }
+.search-form .btn-search:focus-visible { outline: none; box-shadow: 0 0 0 3px color-mix(in srgb, var(--brand) 35%, transparent); }
 .marks-table .col-snip {
   max-width: 28rem;
   color: var(--muted); font-size: .88rem;
@@ -840,8 +870,13 @@ html.consent-open body { padding-bottom: 7.5rem; }
 .marks-all { display: inline-flex; align-items: center; gap: .4rem; color: var(--muted); cursor: pointer; }
 .marks-status { margin-left: auto; color: var(--muted); font-size: .9rem; }
 .marks-empty { color: var(--muted); padding: 1.5rem 0; }
-.btn-zip { background: var(--mark-bg); border-color: var(--mark); }
-.btn-zip:hover:not(:disabled) { border-color: var(--mark-accent); }
+.btn-zip {
+  background: var(--play-bg); border-color: var(--play-border); color: var(--text);
+}
+.btn-zip:hover:not(:disabled) {
+  background: var(--play-on-bg); border-color: var(--brand-light); color: #fff;
+}
+.btn-zip:disabled { color: var(--muted); }
 .btn-listen.playing { background: var(--mark-bg); border-color: var(--mark); color: var(--mark-fg); }
 
 .marks-table-wrap { overflow-x: auto; }
@@ -920,16 +955,12 @@ html[data-theme="light"] body { color: var(--text); }
 }
 .p-transcript-text {
   display: inline-block;
-  padding-left: 100%;
+  padding-left: 0;
   color: var(--text, #e8eef4);
   font-size: .85rem;
-  /* Dauer per JS an Textlänge (animationDuration); Fallback 24s */
-  animation: p-tr-marquee 24s linear infinite;
+  /* Position/Geschwindigkeit per JS (Anhängen neuer Segmente ohne Sprung) */
   will-change: transform;
-}
-@keyframes p-tr-marquee {
-  from { transform: translateX(0); }
-  to { transform: translateX(-100%); }
+  transform: translateX(0);
 }
 
 /* --- Audio-Analyse (Archiv-Player + Embeds ohne live.css) --- */

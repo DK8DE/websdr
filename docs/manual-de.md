@@ -1,4 +1,4 @@
-# WebSDR – Bedienungsanleitung
+﻿# WebSDR – Bedienungsanleitung
 
 Für Einsteiger: vom ersten Start bis zur täglichen Nutzung. Jede Seite der Config-Oberfläche, jedes Häkchen und jedes Eingabefeld wird erklärt.
 
@@ -28,7 +28,7 @@ Copyright © DK8DE und Mitwirkende · Apache License 2.0
 18. [Öffentlicher Player](#18-öffentlicher-player)
 19. [Touchdisplay bedienen](#19-touchdisplay-bedienen)
 20. [Tipps & Störungen](#20-tipps--störungen)
-21. [PC-Transkript-Software](#21-pc-transkript-software)
+21. [Transcript](#21-transcript)
 
 ---
 
@@ -42,7 +42,7 @@ Sie kann:
 - **live mithören** im Browser oder am lokalen USB-Lautsprecher / Touchdisplay
 - Aufnahmen auf **USB-Stick**, **NAS** und/oder **FTP-Server** legen
 - einen **Player** im Web anbieten
-- optional **Transkripte** (Text zur Aufnahme) – lokal auf dem Pi oder remote mit der **PC-Transkript-Software** (Kapitel 21)
+- optional **Transkripte** (Text zur Aufnahme) – lokal auf dem Pi oder remote mit **Transcript** (Kapitel 21)
 
 ### Wichtig für Einsteiger: Mithören ohne Speicherziel
 
@@ -547,7 +547,7 @@ Unter dem Formular: **Einbinden (iframe)** – je aktivem Relais ein Snippet (`R
 
 ### Transkripte (optional)
 
-Unter **Dienste** (Kapitel 11) wählbar: lokal auf dem Pi oder **remote** per PC-Software (Kapitel 21). Pro Relais unter **Relais → Bearbeiten** getrennte Haken **Transkript Ausgabe** und **Transkript Eingabe** (Eingabe standardmäßig aus). Text als Laufschrift im Player; Online-Suche über FTP-SQLite (Lupe).
+Unter **Dienste** (Kapitel 11) wählbar: lokal auf dem Pi oder **remote** mit **Transcript** (Kapitel 21). Pro Relais unter **Relais → Bearbeiten** getrennte Haken **Transkript Ausgabe** und **Transkript Eingabe** (Eingabe standardmäßig aus). Text als Laufschrift im Player; Online-Suche über FTP-SQLite (Lupe).
 
 ---
 
@@ -646,7 +646,7 @@ Karte unter der Dienstetabelle. Zwei Ausführungen:
 | Ausführung | Bedeutung |
 |---|---|
 | **Lokal auf dem Pi (whisper.cpp)** | Whisper-Dienst rechnet auf dem Raspberry Pi (Installer bzw. `install_whisper.sh`) |
-| **Remote (PC-GUI)** | Pi füllt nur die Warteschlange; Spracherkennung auf dem Windows-/Linux-PC (Kapitel 21). Ramdisk wird nach NAS/USB freigegeben; FTP läuft weiter, Transkript-Dateien werden nachgezogen |
+| **Remote (Transcript)** | Pi füllt nur die Warteschlange; Spracherkennung auf dem Windows-/Linux-PC mit **Transcript** (Kapitel 21). Ramdisk wird nach NAS/USB freigegeben; FTP läuft weiter, Transkript-Dateien werden nachgezogen |
 
 | Element | Wirkung |
 |---|---|
@@ -979,21 +979,22 @@ Mithör-Auswahl, Lautstärke und Mute werden gespeichert und nach jedem Neustart
 | Keine Telegram‑Nachricht | Kapitel 11 → Testnachricht; bei dem Bot „Start“ gedrückt? Chat‑ID richtig? |
 | Display schwarz, Touch weckt nicht | Display-Dienst neu starten; bei Hang startet der Watchdog von selbst neu (SPI-Recover) |
 | Lokaler Ton stockt, Netz-Stream ok | Display-Dienst / USB-Sound; nach Updates kurz Status → Lokal-Audio prüfen |
-| PC-GUI sieht keine Jobs / findet keine MP3 | Auf dem Pi Transkript **Remote** und aktiv? Relais-Haken Transkript? NAS/USB gemountet und erreichbar? SSH-Zugang vom PC zum Pi? |
+| Transcript sieht keine Jobs / findet keine MP3 | Auf dem Pi Transkript **Remote** und aktiv? Relais-Haken Transkript? NAS/USB gemountet und erreichbar? SSH-Zugang vom PC zum Pi? |
 
 Technische Vertiefung: `DOKU.md`. Kurzinstallation auch in `README.md`.
 
 ---
 
-## 21. PC-Transkript-Software
+## 21. Transcript
 
-Die **PC-Transkript-Software** (*Aufzeichnen Transcript*) ist eine eigenständige Anwendung für **Windows** und **Linux**. Sie übernimmt die Spracherkennung der Relais-Aufnahmen auf dem PC (CPU oder GPU), während der Raspberry Pi nur die Warteschlange und die Ablage verwaltet.
+**Transcript** ist eine eigenständige Anwendung für **Windows** und **Linux**. Sie übernimmt die Spracherkennung der Relais-Aufnahmen auf dem PC (CPU oder GPU), während der Raspberry Pi nur die Warteschlange und die Ablage verwaltet.
 
-Fertigpakete erscheinen bei den [GitHub-Releases](https://github.com/DK8DE/websdr/releases) neben dem Pi-Update (`Aufzeichnen-Transcript-…-windows-x64` / `…-linux-x64`, Linux-CLI `…-cli-linux-x64`, `…-cli-linux-arm64`, `…-cli-linux-armv7`).
+Fertigpakete erscheinen bei den [GitHub-Releases](https://github.com/DK8DE/websdr/releases) neben dem Pi-Update:
+`Transcript-…-windows-x64`, `Transcript-…-linux-x64`, `Transcript-cli-…-linux-x64` / `…-arm64` / `…-armv7`.
 
 ### Linux-CLI (ohne GUI)
 
-Gemeinsame Config mit der GUI: `~/.config/Aufzeichnen/transcript_gui.json`. Fehlt die Config bzw. gültige Pi-Zugangsdaten, melden `run`/`status`, dass zuerst `setup` nötig ist.
+Gemeinsame Config mit der GUI: `~/.config/Transcript/transcript_gui.json`. Fehlt die Config bzw. gültige Pi-Zugangsdaten, melden `run`/`status`, dass zuerst `setup` nötig ist.
 
 **Aus dem Repo:**
 
@@ -1012,20 +1013,20 @@ python -m tools.transcript_gui.cli status
 
 **Release-Pakete** (Build: `tools/transcript_gui/build_linux_cli.sh`, CI x64 + ARM64 + ARMv7):
 
-| Datei | Architektur (`uname -m`) |
+| Datei | Ziel |
 |---|---|
-| `Aufzeichnen-Transcript-cli-…-linux-x64.tar.gz` | Intel/AMD-PC (`x86_64`) |
-| `Aufzeichnen-Transcript-cli-…-linux-arm64.tar.gz` | Pi mit 64-bit-OS (`aarch64`) |
-| `Aufzeichnen-Transcript-cli-…-linux-armv7.tar.gz` | Pi mit 32-bit-OS (`armv7l`) – portabel (venv beim ersten Start; optional `./build-whisper.sh`) |
+| `Transcript-cli-…-linux-x64.tar.gz` | Intel/AMD-PC (`x86_64`) |
+| `Transcript-cli-…-linux-arm64.tar.gz` | Pi mit **64-bit**-OS (`getconf LONG_BIT` = 64) |
+| `Transcript-cli-…-linux-armv7.tar.gz` | Pi mit **32-bit**-OS / armhf – auch wenn `uname -m` = `aarch64` (Raspbian); portabel (venv + optional `./build-whisper.sh`) |
 
-Passendes Paket entpacken und ohne `sudo`: `./Aufzeichnen-Transcript-cli.sh setup|run|status`. Falsche Architektur → Startskript bricht mit Hinweis ab.
+Passendes Paket entpacken und ohne `sudo`: `./Transcript-cli.sh setup|run|status`. Falsche Architektur → Startskript bricht mit Hinweis ab. Entscheidungshilfe: `getconf LONG_BIT` und `dpkg --print-architecture` (nicht nur `uname -m`).
 
 ### Wozu sie da ist
 
 - Der Pi soll **nicht** mit Whisper rechnen (wenig CPU/RAM, Ramdisk bleibt frei).
-- Unter **Dienste → Transkript** steht die Ausführung auf **Remote (PC-GUI)**; Relais können weiterhin „Transkript“ anhaken.
+- Unter **Dienste → Transkript** steht die Ausführung auf **Remote (Transcript)**; Relais können weiterhin „Transkript“ anhaken.
 - Neue Aufnahmen landen in der **Datenbank-Warteschlange**, Audio geht wie gewohnt auf **NAS/USB** und **FTP** (auch ohne fertiges Transkript).
-- Die PC-Software holt offene Jobs ab, erkennt den Text und meldet das Ergebnis zurück; Sidecar und Player-Index werden nachgezogen, fehlende Transkript-Dateien auf dem FTP ergänzt.
+- **Transcript** holt offene Jobs ab, erkennt den Text und meldet das Ergebnis zurück; Sidecar und Player-Index werden nachgezogen, fehlende Transkript-Dateien auf dem FTP ergänzt.
 
 ### Was die Oberfläche bietet
 
@@ -1046,10 +1047,10 @@ Passendes Paket entpacken und ohne `sudo`: `./Aufzeichnen-Transcript-cli.sh setu
 
 1. Aufnahme endet → Eintrag in der Transkript-Queue (wenn Relais und Transkript aktiv).
 2. Pi liefert Audio nach **NAS/USB** und räumt die Ramdisk; **FTP** läuft parallel ohne auf das Transkript zu warten.
-3. PC-GUI pollt die Queue per SSH, lädt die MP3 per SFTP (bevorzugt vom Dauerhaft-Speicher), erkennt den Text.
+3. Transcript pollt die Queue per SSH, lädt die MP3 per SFTP (bevorzugt vom Dauerhaft-Speicher), erkennt den Text.
 4. Ergebnis zurück an den Pi: Datenbank, Sidecar neben der Aufnahme, Index/Laufschrift; Sidecar und Suche auf dem FTP werden nachgezogen.
 
-Lokal auf dem Pi (whisper.cpp) bleibt parallel wählbar – dann rechnet der Pi selbst, die PC-GUI wird nicht benötigt.
+Lokal auf dem Pi (whisper.cpp) bleibt parallel wählbar – dann rechnet der Pi selbst, Transcript wird nicht benötigt.
 
 ### Engines und Hardware
 
@@ -1062,5 +1063,5 @@ Ohne passende GPU läuft die Erkennung auf der CPU (langsamer, aber funktionsfä
 
 ### Abgrenzung
 
-- Die PC-GUI steuert **kein** Empfang/SDR und ersetzt nicht die Config-UI am Pi.
+- Transcript steuert **kein** Empfang/SDR und ersetzt nicht die Config-UI am Pi.
 - Archiv-Batch nur auf einem Share ohne Pi-DB ist ein separates Entwickler-Werkzeug; für den Normalbetrieb reicht die GUI mit Remote-Modus am Pi.

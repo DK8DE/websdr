@@ -429,6 +429,17 @@ def _fmt_db_size(size_kb: Any) -> str:
     return f"{kb} kB"
 
 
+def _fmt_gb(v: Any) -> str:
+    try:
+        return f"{float(v):,.0f}".replace(",", ".")
+    except (TypeError, ValueError):
+        return "—"
+
+
+def _text_right(draw, x1: int, y: int, text: str, font, fill) -> None:
+    _text(draw, (x1 - _text_w(draw, text, font), y), text, font, fill)
+
+
 def draw_system_dashboard(
     img,
     theme: Theme,
@@ -442,244 +453,209 @@ def draw_system_dashboard(
     locale: str = "de",
     ap_active: bool = False,
 ) -> None:
-    """System-Dashboard: Speicher, CPU/RAM/Temp, Netz/Dienste, DB/Zeitserver."""
+    """System-Status im Kachel-Stil: Speicher, CPU/RAM/Temp, Netz/DB/Zeitserver."""
     draw = ImageDraw.Draw(img)
     w, h = img.width, img.height
     pad = 6
     gap = 6
-    y = HEADER_H + 4
-    card = theme.rgb("card")
-    line = theme.rgb("line")
     text = theme.rgb("text")
     muted = theme.rgb("muted")
+    tile_fill = theme.rgb("button")
+    tile_line = theme.rgb("button_border")
     track = theme.rgb("track")
+    ok_col = theme.rgb("status_ok")
+    err_col = theme.rgb("status_error")
 
-    # --- Speicher-Kacheln (nur horizontale Füllstände) ---
-    storage_labels = {
-        "usb": _t(locale, "lcd.usb"),
-        "nas": _t(locale, "lcd.nas"),
-        "sd": _t(locale, "lcd.sd"),
-    }
-    rows: list[tuple[str, float, str, bool]] = []
+    def tile(box: tuple[int, int, int, int]) -> None:
+        draw.rounded_rectangle(list(box), radius=10, fill=tile_fill, outline=tile_line, width=1)
+
+    def head(x0: int, y0: int, x1: int, label: str, ok: Optional[bool]) -> int:
+        lx = x0 + 10
+        if ok is not None:
+            draw.ellipse([x0 + 10, y0 + 10, x0 + 20, y0 + 20], fill=ok_col if ok else err_col)
+            lx = x0 + 26
+        _text(draw, (lx, y0 + 6), fit_text(draw, label, theme.font_name, x1 - lx - 8), theme.font_name, text)
+        return lx
+
+    y = HEADER_H + 4
+    _text(draw, (pad + 4, y), _t(locale, "lcd.status_hint"), theme.font_sm, muted)
+    y += 20
+
+    # --- Zeile 1: Speicherziele (+ FTP) ---
+    labels = {"usb": "lcd.usb", "nas": "lcd.nas", "sd": "lcd.sd"}
+    st_tiles: list[dict[str, Any]] = []
     for key in ("usb", "nas", "sd"):
-        label = storage_labels[key]
         st = storage.get(key) if isinstance(storage, dict) else None
         if not isinstance(st, dict):
             continue
         if key != "sd" and not st.get("enabled"):
             continue
-        free = st.get("free_gb")
-        total = st.get("total_gb")
+        free, total = st.get("free_gb"), st.get("total_gb")
         usable = bool(st.get("usable", True)) if key != "sd" else True
-        pct = 0.0
-        detail = ""
+        pct, detail = 0.0, ""
         if isinstance(free, (int, float)) and isinstance(total, (int, float)) and total > 0:
             pct = max(0.0, min(1.0, 1.0 - float(free) / float(total)))
-            detail = _t(locale, "lcd.free_of", free=f"{free:.0f}", total=f"{total:.0f}")
+            detail = _t(locale, "lcd.free_of", free=_fmt_gb(free), total=_fmt_gb(total))
         elif not usable:
-            detail = str(st.get("message") or _t(locale, "lcd.offline"))[:22]
-        rows.append((label, pct, detail, usable or key == "sd"))
+            detail = str(st.get("message") or _t(locale, "lcd.offline"))
+        st_tiles.append({"label": _t(locale, labels[key]), "pct": pct, "detail": detail, "ok": usable})
     ftp = storage.get("ftp") if isinstance(storage, dict) else None
-    ftp_on = isinstance(ftp, dict) and bool(ftp.get("enabled"))
-
-    tiles = rows[:3]
-    n_tiles = max(1, len(tiles))
-    # Kompakter, damit DB/NTP unten nicht in den Rand laufen
-    tile_h = 64
-    tile_w = (w - pad * 2 - gap * (n_tiles - 1)) // n_tiles
-    for i, (label, pct, detail, ok) in enumerate(tiles):
-        x0 = pad + i * (tile_w + gap)
-        x1 = x0 + tile_w
-        y0, y1 = y, y + tile_h
-        draw.rounded_rectangle([x0, y0, x1, y1], radius=10, fill=card, outline=line, width=1)
-        fill = _fill_color_for_pct(theme, pct, ok)
-        _text(draw, (x0 + 8, y0 + 4), label, theme.font_xs, muted)
-        pct_txt = f"{int(round(pct * 100))}%" if ok else "!"
-        _text(draw, (x0 + 8, y0 + 16), pct_txt, theme.font_lg, text if ok else theme.rgb("status_error"))
+    if isinstance(ftp, dict) and ftp.get("enabled"):
+        st_tiles.append({"label": _t(locale, "lcd.ftp"), "ftp": True, "ok": True})
+    st_tiles = st_tiles[:4]
+    n = max(1, len(st_tiles))
+    row1_h = 74
+    tw = (w - pad * 2 - gap * (n - 1)) // n
+    for i, t in enumerate(st_tiles):
+        x0 = pad + i * (tw + gap)
+        x1 = x0 + tw
+        box = (x0, y, x1, y + row1_h)
+        tile(box)
+        ok = bool(t["ok"])
+        head(x0, y, x1 - 52, t["label"], ok)
+        if t.get("ftp"):
+            _text_right(draw, x1 - 10, y + 4, _t(locale, "lcd.ftp_on"), theme.font_lg, theme.rgb("accent"))
+            _text(draw, (x0 + 10, y + 30), fit_text(draw, _t(locale, "lcd.ftp_archive"), theme.font_xs, tw - 20), theme.font_xs, muted)
+            _bar_fill(draw, (x0 + 10, y + row1_h - 22, x1 - 10, y + row1_h - 12), 1.0, theme.rgb("accent"), track)
+            continue
+        pct = float(t["pct"])
+        _text_right(
+            draw, x1 - 10, y + 4, f"{int(round(pct * 100))}%" if ok else "!", theme.font_xl,
+            text if ok else err_col,
+        )
         _text(
-            draw, (x0 + 8, y0 + 36),
-            fit_text(
-                draw,
-                detail or (_t(locale, "common.ok") if ok else _t(locale, "lcd.offline")),
-                theme.font_xs, tile_w - 16,
-            ),
+            draw, (x0 + 10, y + 32),
+            fit_text(draw, t["detail"] or _t(locale, "lcd.offline"), theme.font_xs, tw - 20),
             theme.font_xs, muted,
         )
-        _bar_fill(draw, (x0 + 8, y0 + 50, x1 - 8, y0 + 58), pct if ok else 0.0, fill, track)
-    y += tile_h + gap
-
-    if ftp_on:
-        draw.rounded_rectangle(
-            [pad, y, w - pad, y + 18], radius=8, fill=card, outline=line, width=1,
+        _bar_fill(
+            draw, (x0 + 10, y + row1_h - 22, x1 - 10, y + row1_h - 12),
+            pct if ok else 0.0, _fill_color_for_pct(theme, pct, ok), track,
         )
-        draw.ellipse([pad + 10, y + 4, pad + 18, y + 12], fill=theme.rgb("accent"))
-        _text(draw, (pad + 26, y + 2), _t(locale, "lcd.ftp_active"), theme.font_xs, text)
-        y += 18 + gap
+    y += row1_h + gap
 
-    # --- CPU / RAM / Temp ---
+    # --- Zeile 2: CPU / RAM / Temp ---
     host = host if isinstance(host, dict) else {}
-    load_pct = host.get("load_pct") or [None, None, None]
-    cpu_pct = load_pct[0] if isinstance(load_pct, list) and load_pct else None
+    load_pct = host.get("load_pct") or [None]
+    cpu_raw = load_pct[0] if isinstance(load_pct, list) and load_pct else None
     try:
-        cpu_f = float(cpu_pct) / 100.0 if cpu_pct is not None else 0.0
+        cpu_f = float(cpu_raw) / 100.0 if cpu_raw is not None else 0.0
     except (TypeError, ValueError):
         cpu_f = 0.0
+    ram_raw = host.get("mem_used_pct")
     try:
-        ram_f = float(host.get("mem_used_pct") or 0) / 100.0
+        ram_f = float(ram_raw or 0) / 100.0
     except (TypeError, ValueError):
         ram_f = 0.0
-    temp_c = host.get("temp_c")
     try:
-        temp_f = None if temp_c is None else float(temp_c)
+        temp_f = None if host.get("temp_c") is None else float(host.get("temp_c"))
     except (TypeError, ValueError):
         temp_f = None
-    # Temp-Skala: 30°C=0 … 80°C=1
     temp_pct = 0.0 if temp_f is None else max(0.0, min(1.0, (temp_f - 30.0) / 50.0))
-
-    host_tiles = [
-        (_t(locale, "lcd.cpu"), cpu_f, f"{int(round(cpu_f * 100))}%" if cpu_pct is not None else "—", True),
-        (_t(locale, "lcd.ram"), ram_f, f"{int(round(ram_f * 100))}%" if host.get("mem_used_pct") is not None else "—", True),
-        (
-            _t(locale, "lcd.temp"),
-            temp_pct,
-            f"{temp_f:.0f}°C" if temp_f is not None else "—",
-            temp_f is None or temp_f < 75,
-        ),
-    ]
-    host_h = 54
+    temp_ok = temp_f is None or temp_f < 75
+    mem_detail = ""
+    try:
+        mt = float(host.get("mem_total_mb") or 0)
+        if mt > 0:
+            mem_detail = _t(locale, "lcd.ram_of", used=f"{mt * ram_f / 1024:.1f}", total=f"{mt / 1024:.1f}")
+    except (TypeError, ValueError):
+        pass
+    load_detail = ""
+    la = host.get("load") or host.get("loadavg")
+    if isinstance(la, (list, tuple)) and la:
+        try:
+            load_detail = _t(locale, "lcd.load", v=" / ".join(f"{float(x):.2f}" for x in la[:3]))
+        except (TypeError, ValueError):
+            load_detail = ""
+    temp_detail = _t(locale, "lcd.temp_ok") if temp_ok else _t(locale, "lcd.temp_hot")
+    if host.get("fan_present") and host.get("fan_rpm") is not None:
+        try:
+            temp_detail = _t(locale, "lcd.fan_rpm", rpm=int(host.get("fan_rpm")))
+        except (TypeError, ValueError):
+            pass
+    host_tiles = (
+        (_t(locale, "lcd.cpu"), cpu_f, f"{int(round(cpu_f * 100))}%" if cpu_raw is not None else "—", True, load_detail),
+        (_t(locale, "lcd.ram"), ram_f, f"{int(round(ram_f * 100))}%" if ram_raw is not None else "—", True, mem_detail),
+        (_t(locale, "lcd.temp"), temp_pct, f"{temp_f:.0f}°C" if temp_f is not None else "—", temp_ok, temp_detail),
+    )
+    row2_h = 74
     hw = (w - pad * 2 - gap * 2) // 3
-    for i, (label, pct, value, ok) in enumerate(host_tiles):
+    for i, (label, pct, value, ok, detail) in enumerate(host_tiles):
         x0 = pad + i * (hw + gap)
         x1 = x0 + hw
-        draw.rounded_rectangle([x0, y, x1, y + host_h], radius=10, fill=card, outline=line, width=1)
-        fill = _fill_color_for_pct(theme, pct, ok)
-        _text(draw, (x0 + 8, y + 4), label, theme.font_xs, muted)
-        _text(draw, (x0 + 8, y + 16), value, theme.font_md, text if ok else theme.rgb("status_error"))
-        _bar_fill(draw, (x0 + 8, y + 38, x1 - 8, y + 48), pct, fill, track)
-    y += host_h + gap
-
-    # --- Netz + Dienste ---
-    mid_h = 46
-    left_w = int(w * 0.42)
-    draw.rounded_rectangle(
-        [pad, y, pad + left_w, y + mid_h], radius=10, fill=card, outline=line, width=1,
-    )
-    _text(draw, (pad + 8, y + 4), _t(locale, "lcd.net"), theme.font_xs, muted)
-    if ap_active:
-        ap_lbl = _t(locale, "lcd.accesspoint")
-        ap_w = _text_w(draw, ap_lbl, theme.font_xs)
-        _text(
-            draw,
-            (pad + left_w - 8 - ap_w, y + 4),
-            ap_lbl,
-            theme.font_xs,
-            theme.rgb("status_ok"),
+        tile((x0, y, x1, y + row2_h))
+        head(x0, y, x1 - 60, label, None)
+        _text_right(draw, x1 - 10, y + 4, value, theme.font_xl, text if ok else err_col)
+        if detail:
+            _text(draw, (x0 + 10, y + 32), fit_text(draw, detail, theme.font_xs, hw - 20), theme.font_xs, muted)
+        _bar_fill(
+            draw, (x0 + 10, y + row2_h - 22, x1 - 10, y + row2_h - 12),
+            pct, _fill_color_for_pct(theme, pct, ok), track,
         )
-    ip_txt = ips[0] if ips else _t(locale, "lcd.no_ip")
-    _text(
-        draw, (pad + 8, y + 20),
-        fit_text(draw, ip_txt, theme.font_sm, left_w - 16),
-        theme.font_sm, text,
-    )
-    if len(ips) > 1:
-        _text(
-            draw, (pad + 8, y + 34),
-            fit_text(draw, ips[1], theme.font_xs, left_w - 16),
-            theme.font_xs, muted,
-        )
+    y += row2_h + gap
 
-    sx0 = pad + left_w + gap
-    draw.rounded_rectangle(
-        [sx0, y, w - pad, y + mid_h], radius=10, fill=card, outline=line, width=1,
-    )
-    _text(draw, (sx0 + 8, y + 4), _t(locale, "lcd.services"), theme.font_xs, muted)
-    svc_labels = {"multi-rx": "RX", "upload": "Up", "web": "Web", "display": "Disp"}
-    slot = max(1, (w - pad - sx0 - 12) // max(1, min(4, len(services) or 4)))
-    for i, svc in enumerate(services[:4]):
-        key = str(svc.get("key") or "")
-        active = str(svc.get("active") or "") == "active"
-        label = svc_labels.get(key, key[:4])
-        cx = sx0 + 10 + i * slot
-        cy = y + 28
-        r = 5
-        col = theme.rgb("status_ok") if active else theme.rgb("status_error")
-        draw.ellipse([cx, cy - r, cx + 2 * r, cy + r], fill=col)
-        _text(draw, (cx + 2 * r + 3, cy - 6), label, theme.font_xs, text if active else muted)
-    y += mid_h + gap
-
-    # --- Datenbank + Zeitserver (Restfläche, ohne Überlappung) ---
+    # --- Zeile 3: Netz / Datenbank / Zeitserver ---
     db = db if isinstance(db, dict) else {}
     ntp = ntp if isinstance(ntp, dict) else {}
-    bot_h = max(38, h - y - pad)
-
     db_ok = bool(db.get("ok", True)) if db else True
-    db_size = _fmt_db_size(db.get("size_kb")) if db else "—"
+    db_value = _fmt_db_size(db.get("size_kb")) if db else "—"
     rec_n = 0
     try:
         rec_n = int(db.get("recordings") or 0)
     except (TypeError, ValueError):
         rec_n = 0
-    db_line = f"{db_size} · {rec_n}" if rec_n or db else db_size
+    db_detail = _t(locale, "lcd.db_recs", n=f"{rec_n:,}".replace(",", ".")) if rec_n else ""
     if db and not db_ok:
-        db_line = str(db.get("detail") or _t(locale, "common.error"))[:28]
+        db_value = _t(locale, "common.error")
+        db_detail = str(db.get("detail") or "")
 
     ntp_on = bool(ntp.get("ntp_enabled")) if ntp else False
     ntp_sync = bool(ntp.get("ntp_synchronized")) if ntp else False
     if not ntp:
         host_ntp = host.get("ntp_sync")
-        if host_ntp is True:
-            ntp_on, ntp_sync = True, True
-        elif host_ntp is False:
-            ntp_on, ntp_sync = True, False
+        if host_ntp is not None:
+            ntp_on, ntp_sync = True, bool(host_ntp)
+    servers = str(ntp.get("ntp_servers") or "").strip()
+    first_srv = servers.split()[0] if servers else ""
     if not ntp_on:
-        ntp_value, ntp_ok = _t(locale, "lcd.ntp_off_value"), False
-        ntp_detail = _t(locale, "conn.ntp_off")
+        ntp_value, ntp_ok, ntp_detail = _t(locale, "lcd.ntp_off_value"), False, _t(locale, "conn.ntp_off")
     elif ntp_sync:
-        ntp_value, ntp_ok = _t(locale, "lcd.ntp_sync_value"), True
-        servers = str(ntp.get("ntp_servers") or "").strip()
-        first = servers.split()[0] if servers else ""
-        tz = str(ntp.get("timezone") or host.get("timezone") or "").strip()
-        bits = [b for b in (first, tz.split("/")[-1] if tz else "") if b]
-        ntp_detail = " · ".join(bits) if bits else _t(locale, "conn.ntp_sync")
+        ntp_value, ntp_ok, ntp_detail = _t(locale, "lcd.ntp_sync_value"), True, first_srv
     else:
-        ntp_value, ntp_ok = _t(locale, "lcd.ntp_pending_value"), False
-        servers = str(ntp.get("ntp_servers") or "").strip()
-        ntp_detail = (servers.split()[0] if servers else _t(locale, "lcd.ntp_waiting"))
+        ntp_value, ntp_ok, ntp_detail = _t(locale, "lcd.ntp_pending_value"), False, first_srv or _t(locale, "lcd.ntp_waiting")
 
-    for i, (label, primary, secondary, ok) in enumerate(
-        (
-            (_t(locale, "lcd.db"), db_line, "", db_ok),
-            (_t(locale, "lcd.ntp"), ntp_value, ntp_detail, ntp_ok),
-        )
-    ):
-        tw = (w - pad * 2 - gap) // 2
-        x0 = pad + i * (tw + gap)
-        x1 = x0 + tw
-        draw.rounded_rectangle(
-            [x0, y, x1, y + bot_h], radius=10, fill=card, outline=line, width=1,
-        )
-        col = theme.rgb("status_ok") if ok else theme.rgb("status_error")
-        draw.ellipse([x0 + 8, y + 7, x0 + 16, y + 15], fill=col)
-        _text(draw, (x0 + 20, y + 4), label, theme.font_xs, muted)
-        # Hauptzeile; NTP-Detail nur als 2. Zeile wenn genug Höhe, sonst kombiniert
-        if secondary and bot_h >= 50:
-            _text(
-                draw, (x0 + 8, y + 18),
-                fit_text(draw, primary, theme.font_md, tw - 16),
-                theme.font_md, text if ok else theme.rgb("status_error"),
-            )
-            _text(
-                draw, (x0 + 8, y + bot_h - 15),
-                fit_text(draw, secondary, theme.font_xs, tw - 16),
-                theme.font_xs, muted,
-            )
-        else:
-            main = primary if not secondary else f"{primary} · {secondary}"
-            _text(
-                draw, (x0 + 8, y + 18),
-                fit_text(draw, main, theme.font_sm, tw - 16),
-                theme.font_sm, text if ok else theme.rgb("status_error"),
-            )
+    net_ok = bool(ips)
+    net_value = ips[0] if ips else _t(locale, "lcd.no_ip")
+    if ap_active:
+        net_detail = _t(locale, "lcd.accesspoint")
+    elif len(ips) > 1:
+        net_detail = ips[1]
+    else:
+        try:
+            import socket
+
+            net_detail = socket.gethostname()
+        except Exception:
+            net_detail = ""
+    bottom = (
+        (_t(locale, "lcd.net"), net_ok, net_value, net_detail),
+        (_t(locale, "lcd.db"), db_ok, db_value, db_detail),
+        (_t(locale, "lcd.ntp"), ntp_ok, ntp_value, ntp_detail),
+    )
+    row3_h = h - pad - y
+    for i, (label, ok, value, detail) in enumerate(bottom):
+        x0 = pad + i * (hw + gap)
+        x1 = x0 + hw
+        tile((x0, y, x1, y + row3_h))
+        head(x0, y, x1, label, ok)
+        font = theme.font_lg
+        for f in (theme.font_lg, theme.font_name, theme.font_md, theme.font_sm):
+            font = f
+            if _text_w(draw, value, f) <= hw - 20:
+                break
+        _text(draw, (x0 + 10, y + 30), fit_text(draw, value, font, hw - 20), font, text if ok else err_col)
+        if detail:
+            _text(draw, (x0 + 10, y + row3_h - 18), fit_text(draw, detail, theme.font_xs, hw - 20), theme.font_xs, muted)
 
 
 REC_ROW_H = 34
@@ -760,6 +736,206 @@ def draw_recordings_page(
             radius=2, fill=theme.rgb("scroll"),
         )
     return scroll
+
+
+CONTROL_SERVICES = ("multi-rx", "upload", "transcript", "web", "display")
+
+
+def service_label(locale: str, key: str) -> str:
+    return _t(locale, f"lcd.svc_{key.replace('-', '_')}")
+
+
+def _int(v: Any) -> int:
+    try:
+        return int(v or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def draw_control_page(
+    img,
+    theme: Theme,
+    *,
+    services: list[dict],
+    transcript: dict,
+    upload_open: dict,
+    locale: str = "de",
+    confirm: str = "",
+    flash: str = "",
+    hits: list[HitRect],
+) -> None:
+    """System-Steuerung: Dienste neu starten, Transkript/Upload-Status, Pi Power."""
+    draw = ImageDraw.Draw(img)
+    w, h = img.width, img.height
+    pad = 6
+    gap = 6
+    card = theme.rgb("card")
+    line = theme.rgb("line")
+    text = theme.rgb("text")
+    muted = theme.rgb("muted")
+    btn_fill = theme.rgb("button")
+    btn_line = theme.rgb("button_border")
+    btn_text = theme.rgb("button_text")
+    ok_col = theme.rgb("status_ok")
+    err_col = theme.rgb("status_error")
+
+    def _rect_hit(name: str, box: tuple[int, int, int, int], payload: Any = None) -> None:
+        hits.append(HitRect(name, box[0], box[1], box[2] - box[0], box[3] - box[1], payload))
+
+    # --- Überschrift / Rückmeldung ---
+    y = HEADER_H + 4
+    if flash:
+        _text(draw, (pad + 4, y), fit_text(draw, flash, theme.font_sm, w - pad * 2 - 8), theme.font_sm, theme.rgb("accent"))
+    else:
+        _text(draw, (pad + 4, y), _t(locale, "lcd.svc_hint"), theme.font_sm, muted)
+    y += 20
+
+    # --- Dienst-Kacheln (3 × 2), Antippen = Neustart ---
+    by_key = {str(s.get("key") or ""): s for s in (services or []) if isinstance(s, dict)}
+    cols, tile_h = 3, 48
+    tile_w = (w - pad * 2 - gap * (cols - 1)) // cols
+    tiles: list[tuple[str, Any]] = [("svc_restart", k) for k in CONTROL_SERVICES]
+    tiles.append(("svc_restart_all", None))
+    for i, (name, key) in enumerate(tiles):
+        x0 = pad + (i % cols) * (tile_w + gap)
+        y0 = y + (i // cols) * (tile_h + gap)
+        box = (x0, y0, x0 + tile_w, y0 + tile_h)
+        if name == "svc_restart_all":
+            draw.rounded_rectangle(list(box), radius=10, fill=theme.rgb("accent"))
+            fg = theme.rgb("accent_text")
+            draw_text_centered(draw, (x0, y0 + 4, x0 + tile_w, y0 + 24), _t(locale, "lcd.svc_restart_all"), theme.font_name, fg)
+            draw_text_centered(draw, (x0, y0 + 24, x0 + tile_w, y0 + tile_h - 4), _t(locale, "lcd.svc_restart_all2"), theme.font_name, fg)
+        else:
+            svc = by_key.get(str(key)) or {}
+            state = str(svc.get("active") or "")
+            active = state == "active"
+            draw.rounded_rectangle(list(box), radius=10, fill=btn_fill, outline=btn_line, width=1)
+            draw.ellipse([x0 + 10, y0 + 10, x0 + 20, y0 + 20], fill=ok_col if active else err_col)
+            _text(
+                draw, (x0 + 26, y0 + 6),
+                fit_text(draw, service_label(locale, str(key)), theme.font_name, tile_w - 54), theme.font_name, btn_text,
+            )
+            if active:
+                sub = _t(locale, "lcd.svc_running")
+                rt = str(svc.get("runtime_human") or "")
+                if rt and rt != "—":
+                    sub = f"{sub} · {rt}"
+            elif state in ("failed",):
+                sub = _t(locale, "lcd.svc_failed")
+            elif state in ("activating", "reloading"):
+                sub = _t(locale, "lcd.svc_starting")
+            else:
+                sub = _t(locale, "lcd.svc_stopped")
+            _text(
+                draw, (x0 + 10, y0 + 28),
+                fit_text(draw, sub, theme.font_xs, tile_w - 40), theme.font_xs, muted if active else err_col,
+            )
+            # Neustart-Symbol rechts
+            draw_text_centered(draw, (x0 + tile_w - 30, y0, x0 + tile_w - 4, y0 + tile_h), "\u21bb", theme.font_xl, muted)
+        _rect_hit(name, box, key)
+    y += 2 * tile_h + gap + gap
+
+    # --- Status: Transkript | Upload offen ---
+    tr = transcript if isinstance(transcript, dict) else {}
+    counts = tr.get("counts") if isinstance(tr.get("counts"), dict) else {}
+    open_n = _int(counts.get("pending")) + _int(counts.get("running"))
+    done_n = _int(counts.get("done"))
+    total_n = sum(_int(counts.get(k)) for k in ("pending", "running", "done", "error", "skipped"))
+    remote = bool(tr.get("remote")) or str(tr.get("mode") or "") == "remote"
+    tr_on = bool(tr.get("enabled", True)) or remote
+    uo = upload_open if isinstance(upload_open, dict) else {}
+
+    power_h = 52
+    st_h = h - pad - power_h - gap - y
+    draw.rounded_rectangle([pad, y, w - pad, y + st_h], radius=10, fill=card, outline=line, width=1)
+    half = (w - pad * 2) // 2
+    mid_x = pad + half
+    draw.line([mid_x, y + 8, mid_x, y + st_h - 8], fill=line, width=1)
+
+    tr_title = _t(locale, "lcd.transcript")
+    if remote:
+        tr_title = f"{tr_title} · {_t(locale, 'lcd.remote')}"
+    elif not tr_on:
+        tr_title = f"{tr_title} · {_t(locale, 'common.off')}"
+    sections = (
+        (pad, tr_title, (
+            (_t(locale, "lcd.tr_open"), open_n, open_n > 0),
+            (_t(locale, "lcd.tr_done"), done_n, False),
+            (_t(locale, "lcd.tr_total"), total_n, False),
+        )),
+        (mid_x, _t(locale, "lcd.upload_open_h"), (
+            (_t(locale, "lcd.usb"), _int(uo.get("usb")), _int(uo.get("usb")) > 0),
+            (_t(locale, "lcd.nas"), _int(uo.get("nas")), _int(uo.get("nas")) > 0),
+            (_t(locale, "lcd.ftp"), _int(uo.get("ftp")), _int(uo.get("ftp")) > 0),
+        )),
+    )
+    for sx, title, vals in sections:
+        _text(draw, (sx + 10, y + 5), fit_text(draw, title, theme.font_sm, half - 20), theme.font_sm, muted)
+        cw = (half - 12) // 3
+        for j, (lbl, val, hot) in enumerate(vals):
+            cx0 = sx + 6 + j * cw
+            draw_text_centered(draw, (cx0, y + 24, cx0 + cw, y + 38), lbl, theme.font_xs, muted)
+            num = f"{val:,}".replace(",", ".")
+            font = theme.font_xl
+            for f in (theme.font_xl, theme.font_lg, theme.font_md, theme.font_sm):
+                font = f
+                if _text_w(draw, num, f) <= cw - 6:
+                    break
+            draw_text_centered(
+                draw, (cx0, y + 38, cx0 + cw, y + st_h - 4), num, font,
+                theme.rgb("accent") if hot else text,
+            )
+
+    # --- Power ---
+    bw = (w - pad * 2 - gap) // 2
+    py0 = h - pad - power_h
+    reboot_box = (pad, py0, pad + bw, h - pad)
+    off_box = (pad + bw + gap, py0, w - pad, h - pad)
+    draw.rounded_rectangle(list(reboot_box), radius=12, fill=btn_fill, outline=btn_line, width=2)
+    draw_text_centered(draw, reboot_box, _t(locale, "lcd.reboot"), theme.font_xl, btn_text)
+    _rect_hit("pi_reboot", reboot_box)
+    draw.rounded_rectangle(list(off_box), radius=12, fill=err_col)
+    draw_text_centered(draw, off_box, _t(locale, "lcd.poweroff"), theme.font_xl, (255, 255, 255))
+    _rect_hit("pi_poweroff", off_box)
+
+    # --- Sicherheitsabfrage ---
+    if confirm in ("reboot", "poweroff"):
+        hits.clear()
+        try:
+            base = img.convert("RGBA")
+            overlay = Image.new("RGBA", (w, h), (0, 0, 0, 150))
+            img.paste(Image.alpha_composite(base, overlay).convert("RGB"))
+        except Exception:
+            draw.rectangle([0, 0, w, h], fill=(10, 14, 20))
+        draw = ImageDraw.Draw(img)
+        cw, ch = w - 40, 150
+        cx0 = (w - cw) // 2
+        cy0 = (h - ch) // 2 + HEADER_H // 2
+        draw.rounded_rectangle(
+            [cx0, cy0, cx0 + cw, cy0 + ch], radius=14, fill=card, outline=line, width=2,
+        )
+        qkey = "lcd.confirm_reboot" if confirm == "reboot" else "lcd.confirm_poweroff"
+        draw_text_centered(
+            draw, (cx0 + 8, cy0 + 14, cx0 + cw - 8, cy0 + 44),
+            _t(locale, qkey), theme.font_xl, text,
+        )
+        hint_key = "lcd.confirm_hint_reboot" if confirm == "reboot" else "lcd.confirm_hint_poweroff"
+        draw_text_centered(
+            draw, (cx0 + 8, cy0 + 44, cx0 + cw - 8, cy0 + 66),
+            fit_text(draw, _t(locale, hint_key), theme.font_sm, cw - 20), theme.font_sm, muted,
+        )
+        bw2 = (cw - 32 - gap * 2) // 2
+        no_box = (cx0 + 16, cy0 + ch - 66, cx0 + 16 + bw2, cy0 + ch - 14)
+        yes_box = (cx0 + cw - 16 - bw2, cy0 + ch - 66, cx0 + cw - 16, cy0 + ch - 14)
+        draw.rounded_rectangle(list(no_box), radius=10, fill=btn_fill, outline=btn_line, width=2)
+        draw_text_centered(draw, no_box, _t(locale, "lcd.cancel"), theme.font_xl, btn_text)
+        draw.rounded_rectangle(list(yes_box), radius=10, fill=err_col)
+        yes_key = "lcd.reboot" if confirm == "reboot" else "lcd.poweroff"
+        draw_text_centered(draw, yes_box, _t(locale, yes_key), theme.font_xl, (255, 255, 255))
+        hits.append(HitRect("confirm_no", no_box[0], no_box[1], no_box[2] - no_box[0], no_box[3] - no_box[1]))
+        hits.append(
+            HitRect("confirm_yes", yes_box[0], yes_box[1], yes_box[2] - yes_box[0], yes_box[3] - yes_box[1], confirm)
+        )
 
 
 def draw_waterfall_page(

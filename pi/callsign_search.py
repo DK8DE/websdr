@@ -38,19 +38,23 @@ _ICAO: dict[str, str] = {
     "mike": "M",
     "november": "N",
     "oscar": "O",
+    "oskar": "O",
     "papa": "P",
     "quebec": "Q",
     "québec": "Q",
     "romeo": "R",
     "sierra": "S",
+    "siera": "S",
     "tango": "T",
     "uniform": "U",
     "victor": "V",
     "whiskey": "W",
+    "whisky": "W",
     "xray": "X",
     "x-ray": "X",
     "yankee": "Y",
     "zulu": "Z",
+    "julius": "J",
 }
 
 _NUM_WORDS: dict[str, str] = {

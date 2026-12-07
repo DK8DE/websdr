@@ -6,12 +6,13 @@ from __future__ import annotations
 
 from typing import Any, Optional
 
-from PySide6.QtCore import QTimer, Qt
-from PySide6.QtGui import QFont, QPalette
+from PySide6.QtCore import QDate, QObject, QThread, QTimer, QUrl, Qt, Signal
+from PySide6.QtGui import QDesktopServices, QFont, QPalette
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QCheckBox,
     QComboBox,
+    QDateEdit,
     QDialog,
     QDialogButtonBox,
     QFormLayout,
@@ -45,7 +46,98 @@ from .settings import (
     save_settings,
 )
 from .ssh_bridge import connect_and_discover
+from .version import get_local_version
 from .worker import TranscriptWorker, WorkerThread
+
+
+def _beta_range_label(day_from: str, day_to: str) -> str:
+    if day_from and day_to:
+        return f"{day_from} … {day_to}"
+    if day_from:
+        return t("main.beta_range_from_only", day=day_from)
+    if day_to:
+        return t("main.beta_range_to_only", day=day_to)
+    return t("main.beta_range_all")
+
+
+class BetaRequeueDialog(QDialog):
+    """Zeitraum (UTC-Tag der Aufnahme) für die Beta-Neuberechnung."""
+
+    def __init__(self, parent=None) -> None:
+        super().__init__(parent)
+        self.setWindowTitle(t("main.beta_requeue_title"))
+        self.setMinimumWidth(380)
+        lay = QVBoxLayout(self)
+        hint = QLabel(t("main.beta_range_hint"))
+        hint.setWordWrap(True)
+        lay.addWidget(hint)
+
+        today = QDate.currentDate()
+        self.chk_all = QCheckBox(t("main.beta_range_all_chk"))
+        lay.addWidget(self.chk_all)
+
+        form = QFormLayout()
+        self.d_from = QDateEdit(today.addDays(-7))
+        self.d_to = QDateEdit(today)
+        for d in (self.d_from, self.d_to):
+            d.setCalendarPopup(True)
+            d.setDisplayFormat("yyyy-MM-dd")
+        form.addRow(t("main.beta_range_from"), self.d_from)
+        form.addRow(t("main.beta_range_to"), self.d_to)
+        lay.addLayout(form)
+
+        self.chk_empty = QCheckBox(t("main.beta_include_empty"))
+        self.chk_empty.setToolTip(t("main.beta_include_empty_tip"))
+        lay.addWidget(self.chk_empty)
+
+        relay_hint = QLabel(t("main.beta_relay_hint"))
+        relay_hint.setWordWrap(True)
+        lay.addWidget(relay_hint)
+
+        self.chk_all.toggled.connect(self._on_all_toggled)
+
+        bb = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
+        )
+        bb.accepted.connect(self._accept)
+        bb.rejected.connect(self.reject)
+        lay.addWidget(bb)
+
+    def _on_all_toggled(self, on: bool) -> None:
+        self.d_from.setEnabled(not on)
+        self.d_to.setEnabled(not on)
+
+    def _accept(self) -> None:
+        if not self.chk_all.isChecked() and self.d_from.date() > self.d_to.date():
+            QMessageBox.warning(
+                self, t("main.beta_requeue_title"), t("main.beta_range_invalid")
+            )
+            return
+        self.accept()
+
+    def values(self) -> dict[str, Any]:
+        if self.chk_all.isChecked():
+            day_from = day_to = ""
+        else:
+            day_from = self.d_from.date().toString("yyyy-MM-dd")
+            day_to = self.d_to.date().toString("yyyy-MM-dd")
+        return {
+            "day_from": day_from,
+            "day_to": day_to,
+            "include_empty": bool(self.chk_empty.isChecked()),
+        }
+
+
+class _UpdateCheckWorker(QObject):
+    finished = Signal(object)
+
+    def run(self) -> None:
+        try:
+            from .update_check import check_for_update
+
+            self.finished.emit(check_for_update())
+        except Exception:  # noqa: BLE001
+            self.finished.emit(None)
 
 
 def _engine_labels(*, compact: bool) -> list[tuple[str, str]]:
@@ -381,15 +473,18 @@ class SettingsDialog(QDialog):
 class MainWindow(QMainWindow):
     def __init__(self) -> None:
         super().__init__()
-        self.setWindowTitle(t("app.title"))
+        self.setWindowTitle(t("app.title_ver", version=get_local_version()))
         self.resize(640, 740)
         self.setMinimumWidth(520)
         self.settings = load_settings()
         set_locale(str(self.settings.get("ui_lang") or "system"))
+        self.setWindowTitle(t("app.title_ver", version=get_local_version()))
         self.worker = TranscriptWorker()
         self.worker.configure(self.settings)
         self._thread: Optional[WorkerThread] = None
+        self._update_thread: Optional[QThread] = None
         self._last_queue_count = 0
+        self._queue_total = 0
         self._quiet_errors = False
         self._auto_kick_pending = False
         self._halt_auto = False  # Stop: Auto startet nicht von allein neu
@@ -468,12 +563,16 @@ class MainWindow(QMainWindow):
         self.btn_stop = QPushButton(t("main.stop"))
         self.btn_stop.setEnabled(False)
         self.btn_settings = QPushButton(t("main.settings"))
+        self.btn_beta_requeue = QPushButton(t("main.beta_requeue"))
+        self.btn_beta_requeue.setToolTip(t("main.beta_requeue_tip"))
         for b in (self.btn_refresh, self.btn_start, self.btn_stop):
             b.setMinimumHeight(28)
             btn_row.addWidget(b, 1)
         ctrl_l.addLayout(btn_row)
         self.btn_settings.setMinimumHeight(28)
+        self.btn_beta_requeue.setMinimumHeight(28)
         ctrl_l.addWidget(self.btn_settings)
+        ctrl_l.addWidget(self.btn_beta_requeue)
         layout.addWidget(self.ctrl)
 
         self.status_lbl = QLabel("")
@@ -517,6 +616,7 @@ class MainWindow(QMainWindow):
         self.btn_start.clicked.connect(lambda: self.on_start(silent=False))
         self.btn_stop.clicked.connect(self.on_stop)
         self.btn_settings.clicked.connect(self.on_settings)
+        self.btn_beta_requeue.clicked.connect(self.on_beta_requeue)
         self.engine_box.currentIndexChanged.connect(self._sync_toolbar_to_settings)
         self.model_box.currentIndexChanged.connect(self._sync_toolbar_to_settings)
         self.lang_box.currentIndexChanged.connect(self._sync_toolbar_to_settings)
@@ -525,6 +625,7 @@ class MainWindow(QMainWindow):
 
         self.worker.log.connect(self._append_log)
         self.worker.error.connect(self._on_error)
+        self.worker.queue_total.connect(self._on_queue_total)
         self.worker.queue_updated.connect(self._fill_table)
         self.worker.storage_updated.connect(self._on_storage)
         self.worker.status_summary.connect(self._on_status_summary)
@@ -541,9 +642,44 @@ class MainWindow(QMainWindow):
         self._restart_poll_timer()
         if not self._need_credentials():
             QTimer.singleShot(400, self._silent_refresh)
+        QTimer.singleShot(900, self._start_update_check)
+
+    def _start_update_check(self) -> None:
+        if self._update_thread is not None:
+            return
+        thread = QThread(self)
+        worker = _UpdateCheckWorker()
+        worker.moveToThread(thread)
+        thread.started.connect(worker.run)
+        worker.finished.connect(self._on_update_check_done)
+        worker.finished.connect(thread.quit)
+        worker.finished.connect(worker.deleteLater)
+        thread.finished.connect(thread.deleteLater)
+        thread.finished.connect(lambda: setattr(self, "_update_thread", None))
+        self._update_thread = thread
+        thread.start()
+
+    def _on_update_check_done(self, info: object) -> None:
+        if info is None:
+            return
+        newer = getattr(info, "newer", False)
+        if not newer:
+            return
+        local = str(getattr(info, "local_version", "") or "")
+        remote = str(getattr(info, "remote_version", "") or "")
+        url = str(getattr(info, "html_url", "") or "")
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Icon.Information)
+        box.setWindowTitle(t("update.available_title"))
+        box.setText(t("update.available_body", local=local, remote=remote))
+        open_btn = box.addButton(t("update.open_release"), QMessageBox.ButtonRole.AcceptRole)
+        box.addButton(t("update.later"), QMessageBox.ButtonRole.RejectRole)
+        box.exec()
+        if box.clickedButton() is open_btn and url:
+            QDesktopServices.openUrl(QUrl(url))
 
     def _retranslate_ui(self) -> None:
-        self.setWindowTitle(t("app.title"))
+        self.setWindowTitle(t("app.title_ver", version=get_local_version()))
         self.ctrl.setTitle(t("main.control"))
         self._engine_row_label.setText(t("main.engine"))
         self._model_row_label.setText(t("main.model"))
@@ -563,6 +699,8 @@ class MainWindow(QMainWindow):
         self.btn_start.setText(t("main.start"))
         self.btn_stop.setText(t("main.stop"))
         self.btn_settings.setText(t("main.settings"))
+        self.btn_beta_requeue.setText(t("main.beta_requeue"))
+        self.btn_beta_requeue.setToolTip(t("main.beta_requeue_tip"))
         self.log.setPlaceholderText(t("main.log_ph"))
         self.table.setHorizontalHeaderLabels(
             [
@@ -703,6 +841,7 @@ class MainWindow(QMainWindow):
     def _on_idle(self) -> None:
         self.btn_start.setEnabled(True)
         self.btn_refresh.setEnabled(True)
+        self.btn_beta_requeue.setEnabled(True)
         self.btn_stop.setEnabled(False)
         self._quiet_errors = False
         QTimer.singleShot(200, self._maybe_auto_start)
@@ -726,7 +865,8 @@ class MainWindow(QMainWindow):
             ]
             for c, v in enumerate(vals):
                 self.table.setItem(r, c, QTableWidgetItem(v))
-        n = len(jobs)
+        # Tabelle zeigt max. 500; Zähler/Auto-Schwelle nutzen die echte Gesamtzahl
+        n = max(len(jobs), int(self._queue_total or 0))
         self._last_queue_count = n
         self.queue_count_lbl.setText(t("main.open_count", n=n))
         pis_n = len(enabled_pis(self.settings))
@@ -737,6 +877,9 @@ class MainWindow(QMainWindow):
         self._update_auto_status()
         if not self._busy():
             QTimer.singleShot(0, self._maybe_auto_start)
+
+    def _on_queue_total(self, n: int) -> None:
+        self._queue_total = max(0, int(n))
 
     def _busy(self) -> bool:
         th = self._thread
@@ -751,21 +894,29 @@ class MainWindow(QMainWindow):
     def _on_thread_finished(self) -> None:
         self._thread = None
 
-    def _start_thread(self, mode: str, *, quiet: bool = False) -> None:
+    def _start_thread(
+        self,
+        mode: str,
+        *,
+        quiet: bool = False,
+        requeue_opts: Optional[dict[str, Any]] = None,
+    ) -> None:
         if self._busy():
             return
         self._sync_toolbar_to_settings()
         self.worker.configure(self.settings)
         self._quiet_errors = quiet
-        self._thread = WorkerThread(self.worker, mode=mode)
+        self._thread = WorkerThread(self.worker, mode=mode, requeue_opts=requeue_opts)
         self._thread.finished.connect(self._on_thread_finished)
         self._thread.finished.connect(self._thread.deleteLater)
         if mode == "batch":
             self.btn_start.setEnabled(False)
             self.btn_refresh.setEnabled(False)
+            self.btn_beta_requeue.setEnabled(False)
             self.btn_stop.setEnabled(True)
         else:
             self.btn_refresh.setEnabled(False)
+            self.btn_beta_requeue.setEnabled(mode != "beta_requeue")
             self.btn_start.setEnabled(True)
             self.btn_stop.setEnabled(False)
         self._thread.start()
@@ -889,6 +1040,41 @@ class MainWindow(QMainWindow):
         self.worker.request_stop()
         self._update_auto_status()
         self._append_log(t("main.stop_req"))
+
+    def on_beta_requeue(self) -> None:
+        if self._need_credentials():
+            QMessageBox.information(
+                self, t("main.need_settings_title"), t("main.need_settings_body")
+            )
+            return
+        if self._thread is not None and self._thread.isRunning():
+            QMessageBox.information(
+                self, t("main.beta_requeue_title"), t("main.beta_requeue_busy")
+            )
+            return
+        dlg = BetaRequeueDialog(self)
+        if dlg.exec() != QDialog.DialogCode.Accepted:
+            return
+        opts = dlg.values()
+        ret = QMessageBox.question(
+            self,
+            t("main.beta_requeue_title"),
+            t(
+                "main.beta_requeue_confirm",
+                range=_beta_range_label(opts["day_from"], opts["day_to"]),
+            ),
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if ret != QMessageBox.StandardButton.Yes:
+            return
+        self._append_log(
+            t(
+                "main.beta_requeue_start",
+                range=_beta_range_label(opts["day_from"], opts["day_to"]),
+            )
+        )
+        self._start_thread("beta_requeue", quiet=False, requeue_opts=opts)
 
     def on_settings(self) -> None:
         dlg = SettingsDialog(self.settings, self)

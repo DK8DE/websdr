@@ -58,6 +58,16 @@ def _recordings_root(raw: dict) -> Path:
     return p
 
 
+def _sidecar_has_leaks(existing: dict) -> bool:
+    try:
+        from ham_polish import has_prompt_leaks
+
+        segs = existing.get("segments")
+        return has_prompt_leaks(str(existing.get("text") or ""), segs if isinstance(segs, list) else [])
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def _sidecar_candidates(stem: str, row, rec_root: Path, raw: dict | None) -> list[Path]:
     """Lokales Aufnahmen-Verzeichnis zuerst, danach USB/NAS rec/<relay>/<day>/."""
     d = db.locate_dir(rec_root, row)
@@ -171,6 +181,9 @@ def vad_sweep_once(
     for side in _sidecar_candidates(stem, row, rec_root, raw):
         existing = load_sidecar(side)
         if existing and (existing.get("text") or existing.get("segments")):
+            if _sidecar_has_leaks(existing):
+                log.info("%s: Sidecar mit Prompt-Echo – neu berechnen", stem)
+                continue
             segs = existing.get("segments") or []
             text = str(existing.get("text") or "")
             db.save_transcript_result(
@@ -281,8 +294,17 @@ def process_stem(stem: str, cfg: dict, rec_root: Path, raw: dict | None = None) 
         existing = load_sidecar(side)
         if not existing or not (existing.get("text") or existing.get("segments")):
             continue
+        if _sidecar_has_leaks(existing):
+            log.info("%s: Sidecar mit Prompt-Echo – neu berechnen", stem)
+            continue
         segs = existing.get("segments") or []
         text = str(existing.get("text") or "")
+        try:
+            from ham_polish import polish_transcript_result
+
+            text, segs = polish_transcript_result(text, segs if isinstance(segs, list) else [])
+        except Exception:  # noqa: BLE001
+            pass
         db.save_transcript_result(
             stem,
             text=text,
@@ -725,6 +747,9 @@ def import_sidecars_from_archive(
             segs = existing.get("segments") or []
             text = str(existing.get("text") or "")
             if not allow_empty and not (text.strip() or segs):
+                stats["skipped"] += 1
+                continue
+            if _sidecar_has_leaks(existing):
                 stats["skipped"] += 1
                 continue
             try:

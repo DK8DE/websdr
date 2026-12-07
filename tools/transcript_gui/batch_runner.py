@@ -35,7 +35,7 @@ def _job_sort_key(job: dict[str, Any]) -> str:
 
 
 def config_is_ready(settings: dict[str, Any] | None = None) -> bool:
-    """Mindestens ein enabled Pi mit Host, User und Passwort."""
+    """Mindestens ein enabled Pi mit Host und User (Passwort oder SSH-Key)."""
     from .settings import load_settings
 
     data = settings if settings is not None else load_settings()
@@ -43,11 +43,7 @@ def config_is_ready(settings: dict[str, Any] | None = None) -> bool:
     if not pis:
         return False
     for p in pis:
-        if (
-            str(p.get("host") or "").strip()
-            and str(p.get("user") or "").strip()
-            and str(p.get("password") or "")
-        ):
+        if str(p.get("host") or "").strip() and str(p.get("user") or "").strip():
             return True
     return False
 
@@ -56,6 +52,8 @@ def config_is_ready(settings: dict[str, Any] | None = None) -> bool:
 class BatchCallbacks:
     on_log: LogCb = field(default=lambda _m: None)
     on_queue: QueueCb = field(default=lambda _j: None)
+    # Echte Anzahl offener Jobs (Queue-Liste ist auf 500 begrenzt)
+    on_queue_total: Callable[[int], None] = field(default=lambda _n: None)
     on_job_started: JobStartCb = field(default=lambda _s: None)
     on_job_finished: JobDoneCb = field(default=lambda _s, _o, _m: None)
     on_storage: StorageCb = field(default=lambda _i: None)
@@ -73,6 +71,7 @@ class BatchRunner:
         self._bridges: dict[str, SshBridge] = {}
         self._stop = False
         self._running = False
+        self.queue_total = 0
         self._work_dir = Path(tempfile.gettempdir()) / "aufzeichnen_transcript_gui"
 
     def configure(self, settings: dict[str, Any]) -> None:
@@ -150,6 +149,7 @@ class BatchRunner:
         pis = enabled_pis(self._settings)
         merged: list[dict[str, Any]] = []
         ok_n = 0
+        total_pending = 0
         err_parts: list[str] = []
         for pi in pis:
             try:
@@ -157,12 +157,18 @@ class BatchRunner:
                 data = bridge.queue(limit=500)
                 jobs = self._annotate_jobs(pi, list(data.get("jobs") or []))
                 merged.extend(jobs)
+                # Älterer Pi ohne total_pending → Listenlänge
+                total_pending += max(
+                    len(jobs), int(data.get("total_pending") or 0)
+                )
                 ok_n += 1
             except Exception as exc:  # noqa: BLE001
                 name = str(pi.get("name") or pi.get("host") or "?")
                 err_parts.append(f"{name}: {exc}")
                 self.cb.on_log(t("worker.pi_error", name=name, msg=str(exc)))
         merged.sort(key=_job_sort_key)
+        self.queue_total = max(len(merged), total_pending)
+        self.cb.on_queue_total(self.queue_total)
         all_pis = normalize_pis(self._settings)
         by_id = {p["id"]: p for p in pis}
         for p in all_pis:
@@ -181,6 +187,8 @@ class BatchRunner:
     def refresh_queue(self) -> list[dict[str, Any]]:
         if not enabled_pis(self._settings):
             self.cb.on_error(t("worker.no_pis"))
+            self.queue_total = 0
+            self.cb.on_queue_total(0)
             self.cb.on_queue([])
             return []
         try:
@@ -190,6 +198,47 @@ class BatchRunner:
         except Exception as exc:  # noqa: BLE001
             self.cb.on_error(str(exc))
             return []
+
+    def beta_requeue_all(
+        self,
+        *,
+        day_from: str = "",
+        day_to: str = "",
+        include_empty: bool = False,
+    ) -> dict[str, Any]:
+        """
+        Beta: auf allen aktiven Pis Transkripte im Zeitraum → pending.
+        Relais mit ausgeschaltetem Transkript (Ausgabe/Eingabe -in) bleiben unberührt.
+        Returns aggregierte Stats.
+        """
+        pis = enabled_pis(self._settings)
+        if not pis:
+            raise RuntimeError(t("worker.no_pis"))
+        total = 0
+        skipped_relay = 0
+        details: list[str] = []
+        for pi in pis:
+            name = str(pi.get("name") or pi.get("host") or "?")
+            bridge = self._ensure_bridge(pi, rediscover=False)
+            data = bridge.requeue_all(
+                force=True,
+                day_from=day_from,
+                day_to=day_to,
+                include_empty=include_empty,
+            )
+            n = int(data.get("requeued") or 0)
+            sk = int(data.get("skipped_relay") or 0)
+            total += n
+            skipped_relay += sk
+            details.append(f"{name}:{n}")
+            self.cb.on_log(
+                t("worker.beta_requeue_pi", name=name, n=n, skipped=sk)
+            )
+        return {
+            "requeued": total,
+            "skipped_relay": skipped_relay,
+            "details": details,
+        }
 
     def discover_only(self) -> None:
         pis = enabled_pis(self._settings)

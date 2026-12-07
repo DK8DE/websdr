@@ -3,8 +3,8 @@
 """
 Betriebsdaten für das Config-Dashboard (AP8).
 
-light: häufig (Dienste, SD, Last, Verbindungen ohne Netzwerk-Ping)
-heavy: seltener (Aufnahme-Zählung, Queue-Scan, USB-Mount-Details)
+light: häufig (Dienste, SD, Last, Verbindungen ohne Netzwerk-Ping; Queue live)
+heavy: seltener (Aufnahme-Zählung, USB-Mount-Details, Fehlerliste)
 """
 
 from __future__ import annotations
@@ -841,12 +841,45 @@ def _connections(cfg, loc: str = "de") -> dict[str, Any]:
     }
 
 
+def _live_queue(cfg) -> dict[str, Any]:
+    """Zustell-Queue immer frisch (billig: GROUP BY deliveries) – nicht cachen."""
+    import db
+
+    queue: dict[str, Any] = {
+        t: {"pending": 0, "error": 0, "open": 0, "completed": 0, "disabled": 0}
+        for t in TARGETS
+    }
+    try:
+        if not db.kv_get("legacy_import_done"):
+            return queue
+        en = set(enabled_targets(get_storage(cfg.raw)))
+        counts = db.queue_counts()
+        for t in TARGETS:
+            c = counts.get(t) or {}
+            if t not in en:
+                queue[t]["disabled"] = sum(int(v) for v in c.values())
+                continue
+            dis = int(c.get("disabled", 0))
+            queue[t]["completed"] = int(c.get("completed", 0))
+            queue[t]["error"] = int(c.get("error", 0))
+            queue[t]["pending"] = int(c.get("pending", 0)) + queue[t]["error"] + dis
+            queue[t]["open"] = queue[t]["pending"]
+    except Exception:
+        pass
+    return queue
+
+
 def recording_stats(cfg, *, heavy: bool) -> dict[str, Any]:
     # Stabiler Schlüssel – TTL/stale steuern Frische (State-Datei ändert sich oft).
+    # Queue immer live darüberlegen: sonst wirken NAS/FTP „gleichzeitig fertig“,
+    # weil Heavy+Cache nur alle ~45 s aktualisieren.
     key = _cfg_key(heavy, str(cfg.recordings_dir), get_storage(cfg.raw) if heavy else None)
-    return _STATS_CACHE.get(
+    base = _STATS_CACHE.get(
         key, lambda: _recording_stats(cfg, heavy=heavy), seconds=45.0 if heavy else 20.0
     )
+    out = dict(base)
+    out["queue"] = _live_queue(cfg)
+    return out
 
 
 def _fmt_duration_s(seconds: float) -> str:

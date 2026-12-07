@@ -844,6 +844,12 @@ def api_transcript_remote_complete():
                 end_s = start_s
             segments.append({"start_s": start_s, "end_s": end_s, "text": t})
     try:
+        from ham_polish import clean_transcript_result
+
+        text, segments = clean_transcript_result(text, segments)
+    except Exception:  # noqa: BLE001
+        pass
+    try:
         _db.save_transcript_result(
             stem, text=text, segments=segments, lang=lang, model=model
         )

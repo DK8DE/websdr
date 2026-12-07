@@ -503,13 +503,26 @@ def transcribe_faster_whisper(
     assert _FW_MODEL is not None
     audio = load_audio_f32_mono(Path(mp3))
     try:
+        from ham_prompt import ham_initial_prompt
+
+        _prompt = ham_initial_prompt().strip() or None
+    except Exception:  # noqa: BLE001
+        _prompt = None
+
+    def _fw_run():
         segments_iter, _info = _FW_MODEL.transcribe(
             audio,
             language=(language or "de") or None,
-            vad_filter=False,
+            vad_filter=True,
+            vad_parameters={"min_silence_duration_ms": 700},
             beam_size=5,
+            initial_prompt=_prompt,
+            condition_on_previous_text=False,
         )
-        text, segs = _segments_from_fw(segments_iter)
+        return _segments_from_fw(segments_iter)
+
+    try:
+        text, segs = _fw_run()
     except Exception as exc:  # noqa: BLE001
         msg = str(exc)
         cuda_lib_missing = "cublas" in msg.lower() or "cudnn" in msg.lower()
@@ -522,13 +535,13 @@ def transcribe_faster_whisper(
         key = (model, dev, ctype)
         _FW_MODEL = _load_fw_model(model, dev, ctype, threads)
         _FW_KEY = key
-        segments_iter, _info = _FW_MODEL.transcribe(
-            audio,
-            language=(language or "de") or None,
-            vad_filter=False,
-            beam_size=5,
-        )
-        text, segs = _segments_from_fw(segments_iter)
+        text, segs = _fw_run()
+    try:
+        from ham_polish import polish_transcript_result
+
+        text, segs = polish_transcript_result(text or "", segs or [])
+    except Exception:  # noqa: BLE001
+        pass
     model_id = f"{model}@faster-whisper/{dev}"
     return True, text, segs, model_id
 

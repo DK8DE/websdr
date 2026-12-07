@@ -223,7 +223,14 @@ def process_one(
     if side.is_file() and not force:
         prev = load_sidecar(side)
         if prev and str(prev.get("text") or "").strip():
-            return "skip_exists"
+            try:
+                from ham_polish import has_prompt_leaks
+
+                leaky = has_prompt_leaks(str(prev.get("text") or ""), prev.get("segments") or [])
+            except Exception:  # noqa: BLE001
+                leaky = False
+            if not leaky:
+                return "skip_exists"
         # leeres Sidecar → neu versuchen
 
     dur = _meta_duration_s(meta)

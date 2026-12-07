@@ -148,8 +148,11 @@ class DisplayApp:
         self._ok = False
         self._error = ""
         self._lock = threading.Lock()
-        # Seiten: player | waterfall | relays | dashboard | recordings | analyze
+        # Seiten: player | waterfall | relays | dashboard | recordings | control | analyze
         self._page = "relays"
+        self._confirm: str = ""  # reboot | poweroff | ""
+        self._flash_msg: str = ""
+        self._flash_until: float = 0.0
         self._wf_page = 0
         self._player_page = 0
         self._player_pages: list[list[dict]] = []
@@ -176,6 +179,8 @@ class DisplayApp:
         self._dash_cache: dict[str, Any] = {}
         self._dash_cache_t = 0.0
         self._page_persist_timer: Optional[threading.Timer] = None
+        # Lautstärke: Finger halten → langsam weiter (+/−), Tippen bleibt ein Schritt
+        self._vol_hold: Optional[dict[str, Any]] = None
         self._sync_cfg_from_disk(force=True)
         self._load_persisted_page()
 
@@ -290,7 +295,7 @@ class DisplayApp:
         if not isinstance(data, dict):
             return
         page = str(data.get("display_page") or "relays").strip().lower()
-        if page not in ("relays", "dashboard", "recordings", "waterfall", "player"):
+        if page not in ("relays", "dashboard", "recordings", "control", "waterfall", "player"):
             page = "relays"
         try:
             wf = int(data.get("display_wf_page", 0))
@@ -310,7 +315,7 @@ class DisplayApp:
             return
         page = (
             self._page
-            if self._page in ("relays", "dashboard", "recordings", "waterfall", "player")
+            if self._page in ("relays", "dashboard", "recordings", "control", "waterfall", "player")
             else "waterfall"
         )
         try:
@@ -572,7 +577,7 @@ class DisplayApp:
         return max(1, (n_channels + WF_MAX_COLS - 1) // WF_MAX_COLS)
 
     def _swipe_stack(self, n_channels: int) -> list[tuple[str, int]]:
-        """Links → rechts: player | wf… | relays | dashboard | recordings."""
+        """Links → rechts: player | wf… | relays | dashboard | recordings | control."""
         self._ensure_player_pages()
         n_pages = self._wf_page_count(n_channels) if n_channels else 0
         stack: list[tuple[str, int]] = []
@@ -583,6 +588,7 @@ class DisplayApp:
         stack.append(("relays", 0))
         stack.append(("dashboard", 0))
         stack.append(("recordings", 0))
+        stack.append(("control", 0))
         return stack
 
     def _current_stack_index(self, stack: list[tuple[str, int]]) -> int:
@@ -603,9 +609,11 @@ class DisplayApp:
 
     def _set_page(self, page: str, wf_page: int = 0) -> None:
         page = str(page or "relays")
-        if page not in ("relays", "dashboard", "recordings", "waterfall", "analyze", "player"):
+        if page not in ("relays", "dashboard", "recordings", "control", "waterfall", "analyze", "player"):
             page = "relays"
         self._page = page
+        if page != "control":
+            self._confirm = ""
         if page == "player":
             self._player_page = 0
             self._sync_cfg_from_disk()
@@ -619,7 +627,7 @@ class DisplayApp:
         if page not in ("relays", "recordings", "player"):
             self._vel = 0.0
             self._auto_scroll_to = None
-        if page in ("relays", "dashboard", "recordings", "waterfall", "player"):
+        if page in ("relays", "dashboard", "recordings", "control", "waterfall", "player"):
             self._schedule_persist_page()
         self._dirty.set()
 
@@ -768,9 +776,13 @@ class DisplayApp:
             self._drag_last = ev.y
             self._samples = [(now, ev.y)]
             self._hsamples = [(now, ev.x)]
+            hit = self._hit_at(ev.x, ev.y)
+            if hit and hit.name in ("vol_up", "vol_down"):
+                self._start_vol_hold(hit.name, ev.x, ev.y)
+            else:
+                self._stop_vol_hold()
             # Timeline-Hit → Scrub statt Seiten-Swipe
             if self._page == "player":
-                hit = self._hit_at(ev.x, ev.y)
                 if hit and hit.name == "player_timeline":
                     self._player_scrubbing = True
                     self._player_scrub_x0 = ev.x
@@ -781,6 +793,13 @@ class DisplayApp:
                     self._player_seek_at_x(hit, ev.x)
             return
         if ev.kind == "move":
+            if self._vol_hold is not None:
+                hit = self._hit_at(ev.x, ev.y)
+                if hit is None or hit.name != str(self._vol_hold.get("name") or ""):
+                    self._stop_vol_hold()
+                else:
+                    self._vol_hold["x"] = int(ev.x)
+                    self._vol_hold["y"] = int(ev.y)
             if self._player_scrubbing and self._page == "player":
                 dx = ev.x - self._player_scrub_x0
                 self._player_scrub_x0 = ev.x
@@ -792,13 +811,20 @@ class DisplayApp:
             dy0 = ev.y - self._drag_y0
             dx0 = ev.x - self._drag_x0
             if not self._dragging and not self._hdragging and not self._slide_anim:
-                if abs(dx0) > 8 and abs(dx0) > abs(dy0) and self._page != "analyze":
+                if (
+                    abs(dx0) > 8
+                    and abs(dx0) > abs(dy0)
+                    and self._page != "analyze"
+                    and not self._confirm
+                ):
                     self._hdragging = True
                     self._auto_scroll_to = None
                     self._vel = 0.0
+                    self._stop_vol_hold()
                 elif self._page in ("relays", "recordings", "player") and abs(dy0) > 8 and abs(dy0) > abs(dx0):
                     self._dragging = True
                     self._auto_scroll_to = None
+                    self._stop_vol_hold()
             if self._hdragging:
                 self._hsamples.append((now, ev.x))
                 self._hsamples = [s for s in self._hsamples if now - s[0] <= 0.12]
@@ -819,6 +845,7 @@ class DisplayApp:
                 self._dirty.set()
             return
         if ev.kind == "up":
+            self._stop_vol_hold()
             if self._player_scrubbing:
                 self._player_scrubbing = False
                 self._player_follow_scrub(force_seek=True)
@@ -1056,6 +1083,63 @@ class DisplayApp:
             self._dirty.set()
         return bool(ok)
 
+    def _start_vol_hold(self, name: str, x: int, y: int) -> None:
+        # Erste Auto-Stufe nach ~0,4 s, dann alle ~0,1 s um 2 %
+        self._vol_hold = {
+            "name": str(name),
+            "x": int(x),
+            "y": int(y),
+            "next_t": time.time() + 0.42,
+            "steps": 0,
+        }
+        self._dirty.set()
+
+    def _stop_vol_hold(self) -> None:
+        if self._vol_hold is not None:
+            self._vol_hold = None
+
+    def _nudge_volume(self, delta: int) -> None:
+        audio = self.audio
+        if audio is None:
+            return
+        try:
+            cur = int(audio.status().get("volume", 50))
+        except Exception:
+            cur = 50
+        v = max(0, min(100, cur + int(delta)))
+        if v == cur:
+            return
+        try:
+            audio.set_volume(v)
+        except Exception as exc:
+            log.debug("set_volume: %s", exc)
+            return
+        if self.file_player:
+            try:
+                self.file_player.set_volume(v)
+            except Exception:
+                pass
+        self._dirty.set()
+
+    def _tick_vol_hold(self) -> None:
+        hold = self._vol_hold
+        if not hold:
+            return
+        now = time.time()
+        if now < float(hold.get("next_t") or 0):
+            return
+        name = str(hold.get("name") or "")
+        hit = self._hit_at(int(hold.get("x") or 0), int(hold.get("y") or 0))
+        if hit is None or hit.name != name:
+            self._stop_vol_hold()
+            return
+        delta = 2 if name == "vol_up" else -2
+        self._nudge_volume(delta)
+        hold["steps"] = int(hold.get("steps") or 0) + 1
+        hold["next_t"] = now + 0.10
+        # solange gehalten: Loop weiter wecken
+        self._dirty.set()
+
     def _handle_hit(self, hit: widgets.HitRect) -> None:
         audio = self.audio
         if hit.name == "relay" and audio is not None:
@@ -1108,20 +1192,36 @@ class DisplayApp:
                         rid = str(relays[0].get("id") or "")
                 if rid:
                     audio.play(rid)
-        elif hit.name == "vol_up" and audio is not None:
-            v = min(100, int(audio.status().get("volume", 50)) + 5)
-            audio.set_volume(v)
-            if self.file_player:
-                self.file_player.set_volume(v)
-        elif hit.name == "vol_down" and audio is not None:
-            v = max(0, int(audio.status().get("volume", 50)) - 5)
-            audio.set_volume(v)
-            if self.file_player:
-                self.file_player.set_volume(v)
+        elif hit.name in ("vol_up", "vol_down") and audio is not None:
+            # Kurzer Tipp: ein Schritt. Halten hat schon Schritte gemacht → Tap überspringen.
+            hold = self._vol_hold
+            if hold and int(hold.get("steps") or 0) > 0:
+                self._stop_vol_hold()
+                return
+            self._stop_vol_hold()
+            delta = 5 if hit.name == "vol_up" else -5
+            self._nudge_volume(delta)
         elif hit.name == "mute" and audio is not None:
             muted = audio.toggle_mute()
             if self.file_player:
                 self.file_player.set_mute(muted)
+        elif hit.name == "svc_restart":
+            self._restart_service(str(hit.payload or ""))
+        elif hit.name == "svc_restart_all":
+            self._restart_services_all()
+        elif hit.name == "pi_reboot":
+            self._confirm = "reboot"
+            self._dirty.set()
+        elif hit.name == "pi_poweroff":
+            self._confirm = "poweroff"
+            self._dirty.set()
+        elif hit.name == "confirm_no":
+            self._confirm = ""
+            self._dirty.set()
+        elif hit.name == "confirm_yes":
+            action = str(hit.payload or self._confirm or "")
+            self._confirm = ""
+            self._run_power_action(action)
 
     def _open_analyze(self, rid: str, *, return_to: Optional[tuple[str, int]] = None) -> None:
         if return_to is not None:
@@ -1519,6 +1619,22 @@ class DisplayApp:
                 log.debug("dashboard ntp: %s", e)
         except Exception as e:
             log.debug("dashboard data: %s", e)
+        transcript: dict = {}
+        upload_open: dict[str, int] = {"usb": 0, "nas": 0, "ftp": 0}
+        try:
+            from config_loader import load_config as _load_cfg
+            from dashboard_info import transcript_status
+            import db as _db
+
+            cfg2 = _load_cfg(self._config_path) if self._config_path else None
+            if cfg2 is not None:
+                transcript = transcript_status(cfg2) or {}
+            counts = _db.queue_counts()
+            for t in ("usb", "nas", "ftp"):
+                c = counts.get(t) or {}
+                upload_open[t] = int(c.get("pending") or 0) + int(c.get("error") or 0) + int(c.get("disabled") or 0)
+        except Exception as e:
+            log.debug("dashboard transcript/upload: %s", e)
         data = {
             "storage": storage,
             "ips": self._local_ips(),
@@ -1528,10 +1644,83 @@ class DisplayApp:
             "ntp": ntp_info,
             "rec_counts": self._recording_counts(relays),
             "ap_active": self._fallback_ap_active(),
+            "transcript": transcript,
+            "upload_open": upload_open,
         }
         self._dash_cache = data
         self._dash_cache_t = now
         return data
+
+    def _flash(self, msg: str, *, seconds: float = 2.5) -> None:
+        self._flash_msg = str(msg or "")
+        self._flash_until = time.time() + max(0.5, float(seconds))
+        self._dirty.set()
+
+    def _restart_service(self, key: str) -> None:
+        key = str(key or "").strip()
+        if not key:
+            return
+        loc = self._locale()
+        name = widgets.service_label(loc, key)
+
+        def _work() -> None:
+            try:
+                from services_ctl import control
+
+                self._flash(widgets._t(loc, "lcd.svc_restarting", name=name))
+                ok, msg = control(key, "restart")
+                self._dash_cache_t = 0.0
+                if ok:
+                    self._flash(widgets._t(loc, "lcd.svc_restarted", name=name))
+                else:
+                    self._flash(widgets._t(loc, "lcd.svc_restart_fail", name=name) + f" {msg}"[:40])
+            except Exception as exc:
+                log.warning("svc restart %s: %s", key, exc)
+                self._flash(widgets._t(loc, "lcd.svc_restart_fail", name=name))
+
+        threading.Thread(target=_work, name=f"svc-restart-{key}", daemon=True).start()
+
+    def _restart_services_all(self) -> None:
+        """RX/Upload/Transkript neu starten (Display/Web einzeln, sonst UI tot)."""
+
+        def _work() -> None:
+            loc = self._locale()
+            try:
+                from services_ctl import control
+
+                name = widgets._t(loc, "lcd.svc_restart_all_sub")
+                self._flash(widgets._t(loc, "lcd.svc_restarting", name=name), seconds=8.0)
+                for key in ("upload", "multi-rx", "transcript"):
+                    try:
+                        control(key, "restart")
+                    except Exception as exc:
+                        log.debug("restart all %s: %s", key, exc)
+                self._dash_cache_t = 0.0
+                self._flash(widgets._t(loc, "lcd.svc_restarted", name=name))
+            except Exception as exc:
+                log.warning("restart all: %s", exc)
+                self._flash(widgets._t(loc, "lcd.svc_restart_fail", name="—"))
+
+        threading.Thread(target=_work, name="svc-restart-all", daemon=True).start()
+
+    def _run_power_action(self, action: str) -> None:
+        action = str(action or "").strip()
+        loc = self._locale()
+        self._flash(widgets._t(loc, "lcd.power_scheduled"), seconds=5.0)
+
+        def _work() -> None:
+            try:
+                from power_ctl import schedule_poweroff, schedule_reboot
+
+                if action == "reboot":
+                    schedule_reboot(delay_s=1.5)
+                elif action == "poweroff":
+                    schedule_poweroff(delay_s=1.5)
+            except Exception as exc:
+                log.warning("power %s: %s", action, exc)
+                self._flash(str(exc)[:48], seconds=4.0)
+
+        threading.Thread(target=_work, name=f"pi-{action}", daemon=True).start()
 
     def _file_playing_for_anal(self) -> bool:
         """True, wenn FilePlayer das Analyse-Relais gerade abspielt."""
@@ -1717,6 +1906,27 @@ class DisplayApp:
                 if abs(clamped - self._rec_scroll) >= 1:
                     self._vel = 0.0
                 self._rec_scroll = clamped
+        elif page == "control":
+            widgets.draw_header(
+                img, theme, title=title, sdr_ok=sdr_ok, clock_local=clock_local, clock_utc=clock_utc, hits=hits, locale=loc,
+            )
+            dash = self._dashboard_data(relays)
+            flash = ""
+            if self._flash_msg and time.time() < self._flash_until:
+                flash = self._flash_msg
+            elif self._flash_msg and time.time() >= self._flash_until:
+                self._flash_msg = ""
+            widgets.draw_control_page(
+                img,
+                theme,
+                services=list(dash.get("services") or []),
+                transcript=dash.get("transcript") or {},
+                upload_open=dash.get("upload_open") or {},
+                locale=loc,
+                confirm=str(self._confirm or ""),
+                flash=flash,
+                hits=hits,
+            )
         elif page == "waterfall":
             widgets.draw_header(
                 img, theme, title=title, sdr_ok=sdr_ok, clock_local=clock_local, clock_utc=clock_utc, hits=hits, locale=loc,
@@ -1888,8 +2098,9 @@ class DisplayApp:
             )
             canvas = Image.new("RGB", (w, h), self._theme.rgb("bg"))
             ox = int(round(self._slide_x))
-            # Aktuelle Seite folgt dem Finger
-            canvas.paste(img_from, (ox, 0))
+            # Kopfzeile steht, nur der Inhalt darunter wandert mit dem Finger
+            top = widgets.HEADER_H
+            canvas.paste(img_from.crop((0, top, w, h)), (ox, top))
             if self._slide_to is not None:
                 img_to = Image.new("RGB", (w, h), self._theme.rgb("bg"))
                 to_page, to_wf = self._slide_to
@@ -1901,11 +2112,12 @@ class DisplayApp:
                     interactive=False,
                     ctx=ctx,
                 )
-                # Nachbar schiebt sich von der Seite rein
+                body_to = img_to.crop((0, top, w, h))
                 if ox >= 0:
-                    canvas.paste(img_to, (ox - w, 0))
+                    canvas.paste(body_to, (ox - w, top))
                 else:
-                    canvas.paste(img_to, (ox + w, 0))
+                    canvas.paste(body_to, (ox + w, top))
+            canvas.paste(img_from.crop((0, 0, w, top)), (0, 0))
             img = canvas
         else:
             img = Image.new("RGB", (w, h), self._theme.rgb("bg"))
@@ -1944,6 +2156,9 @@ class DisplayApp:
             now = time.time()
             dt = min(0.1, now - self._last_frame_t)
             animating = False
+            if self._vol_hold is not None:
+                self._tick_vol_hold()
+                animating = True
             if self._slide_anim:
                 target = float(self._slide_target)
                 delta = target - float(self._slide_x)
@@ -2019,6 +2234,9 @@ class DisplayApp:
                 self._dirty.clear()
             elif self._page == "waterfall":
                 self._dirty.wait(0.12)
+                self._dirty.clear()
+            elif self._page == "control":
+                self._dirty.wait(0.5)
                 self._dirty.clear()
             else:
                 self._dirty.wait(0.35)

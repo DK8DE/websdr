@@ -44,6 +44,8 @@ hiddenimports = [
     "tools.transcript_gui.i18n",
     "tools.transcript_gui.paths",
     "tools.transcript_gui.runtime_fetch",
+    "tools.transcript_gui.version",
+    "tools.transcript_gui.update_check",
     "paramiko",
     "cryptography",
     "nacl",
@@ -55,13 +57,24 @@ hiddenimports = [
     "numpy",
 ]
 
+VERSION_FILE = REPO / "VERSION"
+if VERSION_FILE.is_file():
+    datas.append((str(VERSION_FILE), "."))
+
 if I18N.is_dir():
     datas.append((str(I18N), "transcript_gui_i18n"))
 
 if ASSETS.is_dir():
     datas.append((str(ASSETS), "assets"))
 
-for name in ("transcripts.py", "runtime_home.py"):
+for name in (
+    "transcripts.py",
+    "runtime_home.py",
+    "callsign_search.py",
+    "ham_prompt.py",
+    "ham_polish.py",
+    "ham_vocab.json",
+):
     p = PI / name
     if p.is_file():
         datas.append((str(p), "pi"))
@@ -202,7 +215,7 @@ exe = EXE(
     a.scripts,
     [],
     exclude_binaries=True,
-    name="Aufzeichnen-Transcript",
+    name="Transcript",
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
@@ -224,5 +237,5 @@ coll = COLLECT(
     strip=False,
     upx=False,
     upx_exclude=[],
-    name="Aufzeichnen-Transcript",
+    name="Transcript",
 )

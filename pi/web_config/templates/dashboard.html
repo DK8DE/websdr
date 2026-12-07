@@ -911,20 +911,25 @@
           + esc(t('dash.transcript_problems_empty')) + '</td></tr>';
       }
     }
-    if (d.heavy && d.stats) {
-      setText('[data-k="stats_today"]', d.stats.today);
-      setText('[data-k="last_recording"]', d.stats.last_recording || '—');
+    // Queue immer aus stats (auch light) – live, damit NAS vor FTP sichtbar wird
+    let queueOpen = 0;
+    if (d.stats && d.stats.queue) {
       const q = d.stats.queue || {};
       for (const t of ['usb','nas','ftp']) {
         const row = document.querySelector('tr[data-q="'+t+'"]');
         if (!row || !q[t]) continue;
         const openN = (q[t].open != null) ? q[t].open : q[t].pending;
+        queueOpen += Number(openN) || 0;
         const cell = row.querySelector('.q-pending');
         cell.innerHTML = openN ? ('<strong>'+openN+'</strong>') : '0';
         row.querySelector('.q-error').textContent = q[t].error;
         row.querySelector('.q-done').textContent = q[t].completed;
         row.classList.toggle('q-backlog', !!openN);
       }
+    }
+    if (d.heavy && d.stats) {
+      setText('[data-k="stats_today"]', d.stats.today);
+      setText('[data-k="last_recording"]', d.stats.last_recording || '—');
       const ul = document.getElementById('dash-errors');
       if (ul) ul.innerHTML = (d.stats.last_errors || []).map(e => '<li>'+e+'</li>').join('');
       const st = d.storage || {};
@@ -956,6 +961,11 @@
         }
         setText('[data-k="nas_line"]', nasLine);
       }
+    }
+    // Bei offener Queue schneller pollen, sonst Normaltempo
+    if (!document.hidden) {
+      if (queueOpen > 0) lightEvery = 2000;
+      else if (lightEvery < 8000) lightEvery = 8000;
     }
     setText('#dash-age', t('dash.refreshed'));
   }
@@ -1168,9 +1178,11 @@
       const d = await r.json();
       if (heavy) lastHeavy = now;
       applyDash(d);
-      // Unter hoher Last seltener pollen
+      // Unter hoher Last seltener pollen (offene Queue bleibt schnell)
       const load = Number(d && d.system && d.system.load1);
-      if (Number.isFinite(load) && load >= 2.5) {
+      const q = (d && d.stats && d.stats.queue) || {};
+      const openQ = ['usb','nas','ftp'].reduce((n, t) => n + (Number((q[t]||{}).open ?? (q[t]||{}).pending) || 0), 0);
+      if (Number.isFinite(load) && load >= 2.5 && openQ === 0) {
         lightEvery = Math.max(lightEvery, 15000);
         heavyEvery = Math.max(heavyEvery, 90000);
       }

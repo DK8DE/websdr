@@ -47,7 +47,7 @@ def _log(cb: ProgressCb, msg: str) -> None:
 def _download(url: str, dest: Path, cb: ProgressCb = None) -> None:
     dest.parent.mkdir(parents=True, exist_ok=True)
     _log(cb, t("eng.fetch_download", name=dest.name))
-    req = urllib.request.Request(url, headers={"User-Agent": "Aufzeichnen-Transcript"})
+    req = urllib.request.Request(url, headers={"User-Agent": "Transcript"})
     with urllib.request.urlopen(req, timeout=120) as resp, open(dest, "wb") as out:
         shutil.copyfileobj(resp, out)
 
@@ -94,7 +94,7 @@ def _latest_whisper_asset(cb: ProgressCb = None) -> tuple[str, str]:
     _log(cb, t("eng.fetch_release"))
     req = urllib.request.Request(
         _WHISPER_RELEASES,
-        headers={"User-Agent": "Aufzeichnen-Transcript", "Accept": "application/vnd.github+json"},
+        headers={"User-Agent": "Transcript", "Accept": "application/vnd.github+json"},
     )
     with urllib.request.urlopen(req, timeout=60) as resp:
         releases = json.loads(resp.read().decode("utf-8", errors="replace"))

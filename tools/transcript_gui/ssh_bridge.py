@@ -46,27 +46,43 @@ class SshBridge:
         self.close()
         client = paramiko.SSHClient()
         client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+        has_pw = bool(str(self.password or "").strip())
+        has_key = bool(self.key_path)
         kwargs: dict[str, Any] = {
             "hostname": self.host,
             "port": self.port,
             "username": self.username,
             "timeout": 25,
-            "allow_agent": True,
-            "look_for_keys": True,
+            "auth_timeout": 25,
+            "allow_agent": not has_pw,  # bei Passwort zuerst Passwort, kein Agent-Chaos
+            "look_for_keys": not has_pw or has_key,
         }
         if self.key_path:
             kwargs["key_filename"] = self.key_path
-        if self.password:
+        if has_pw:
             kwargs["password"] = self.password
+            # Explizit Passwort-Auth anbieten (manche sshd sonst „no methods“)
+            kwargs["look_for_keys"] = False
+            kwargs["allow_agent"] = False
+        if not has_pw and not has_key:
+            # Default-Keys trotzdem versuchen
+            kwargs["allow_agent"] = True
+            kwargs["look_for_keys"] = True
         try:
             client.connect(**kwargs)
         except Exception as exc:  # noqa: BLE001
-            raise SshBridgeError(f"SSH-Login fehlgeschlagen: {exc}") from exc
+            detail = str(exc)
+            if not has_pw and ("No authentication methods" in detail or "Authentication" in detail):
+                raise SshBridgeError(
+                    "SSH-Login fehlgeschlagen: kein Passwort gespeichert "
+                    "(Setup → Pi bearbeiten → Passwort → speichern). "
+                    f"Detail: {detail}"
+                ) from exc
+            raise SshBridgeError(f"SSH-Login fehlgeschlagen: {detail}") from exc
         self._client = client
         self._sftp = client.open_sftp()
         if not self.app_home:
             self.app_home = self._detect_app_home()
-
     def close(self) -> None:
         if self._sftp is not None:
             try:
@@ -210,6 +226,34 @@ class SshBridge:
         )
         if not data.get("ok"):
             raise SshBridgeError(str(data.get("error") or "fail"))
+        return data
+
+    def requeue_all(
+        self,
+        *,
+        force: bool = True,
+        day_from: str = "",
+        day_to: str = "",
+        include_empty: bool = False,
+        dry_run: bool = False,
+    ) -> dict[str, Any]:
+        """Beta: Transkripte im Zeitraum (Relais-Haken beachtet) erneut pending."""
+        py = self._python()
+        cli = self._cli()
+        parts = [f"{shlex.quote(py)} {shlex.quote(cli)} requeue-all"]
+        if force:
+            parts.append("--force")
+        if day_from:
+            parts.append(f"--from {shlex.quote(day_from)}")
+        if day_to:
+            parts.append(f"--to {shlex.quote(day_to)}")
+        if include_empty:
+            parts.append("--include-empty")
+        if dry_run:
+            parts.append("--dry-run")
+        data = self._exec_json(" ".join(parts), timeout=300.0)
+        if not data.get("ok"):
+            raise SshBridgeError(str(data.get("error") or "requeue-all"))
         return data
 
     def resolve_mp3(self, stem: str) -> dict[str, Any]:

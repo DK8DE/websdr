@@ -1,4 +1,4 @@
-# Archiv-Transkription (Windows / Linux → Pi)
+﻿# Archiv-Transkription (Windows / Linux → Pi)
 
 Sidecars (`*.transcript.json`) lokal erzeugen und über den Pi in die
 Datenbank übernehmen – **ohne** Whisper auf dem Raspberry Pi.
@@ -13,7 +13,7 @@ Unter `tools/`:
 | `tools/bin/whisper-cli` (+ DLLs/SOs) | whisper.cpp |
 | `tools/models/ggml-{tiny,base,small}.bin` | whisper.cpp-Modelle |
 
-## PC-GUI (PySide6)
+## Transcript GUI (PySide6)
 
 Offene Jobs vom Pi (älteste zuerst) abarbeiten. Audio per **SFTP**, Queue/Claim/Complete per **SSH** (`transcript_remote_cli.py`). SSH/SFTP steckt in **Paramiko** (kein PuTTY/WinSCP nötig).
 
@@ -25,7 +25,7 @@ python -m pip install -r tools\transcript_gui\requirements.txt
 python -m tools.transcript_gui.main
 ```
 
-Einstellungen (`%APPDATA%\Aufzeichnen\transcript_gui.json` bzw. `~/.config/Aufzeichnen/`):
+Einstellungen (`%APPDATA%\Transcript\transcript_gui.json` bzw. `~/.config/Transcript/`):
 
 - **IP**, **Pi-Benutzer**, **Passwort** → *Verbinden & Speicher ermitteln*
 - Speicher: **NAS bevorzugt**, sonst USB/HDD
@@ -40,8 +40,8 @@ CUDA: pip-Pakete `nvidia-cublas-cu12` / `nvidia-cuda-runtime-cu12` (siehe `requi
 **GitHub Release (automatisch):** Bei jedem Tag `v*` baut CI parallel
 
 - Pi-Paket `websdr-….tar.gz`
-- Windows-GUI `Aufzeichnen-Transcript-<ver>-windows-x64.tar.gz` (Slim, unter 2 GiB)
-- Linux-GUI `Aufzeichnen-Transcript-<ver>-linux-x64.tar.gz` (Slim, unter 2 GiB)
+- Windows-GUI `Transcript-<ver>-windows-x64.tar.gz` (Slim, unter 2 GiB)
+- Linux-GUI `Transcript-<ver>-linux-x64.tar.gz` (Slim, unter 2 GiB)
 
 Slim-Builds sind bewusst minimal: nur ffmpeg + faster-whisper + GUI (kein CUDA, kein whisper.cpp, kein vorab geladener Modellcache, kein PyAV – Audio über ffmpeg). Das spart Download-Volumen und bleibt unter dem GitHub-Limit von 2 GiB. Modelle lädt faster-whisper beim ersten Lauf. Engine whisper.cpp zieht `whisper-cli` und ggml-Modelle bei Bedarf automatisch nach.
 
@@ -53,7 +53,7 @@ Workflow: [`.github/workflows/release.yml`](../.github/workflows/release.yml) (a
 powershell -ExecutionPolicy Bypass -File tools\transcript_gui\build_windows.ps1
 ```
 
-Ergebnis: `dist/Aufzeichnen-Transcript/` + Zip; fehlende ffmpeg/whisper-cli werden bei Bedarf geholt/gebaut (`ci_fetch_bins.ps1`).
+Ergebnis: `dist/Transcript/` + Zip; fehlende ffmpeg/whisper-cli werden bei Bedarf geholt/gebaut (`ci_fetch_bins.ps1`).
 
 **Lokal Linux:**
 
@@ -62,7 +62,7 @@ chmod +x tools/transcript_gui/build_linux.sh
 ./tools/transcript_gui/build_linux.sh
 ```
 
-Start: `dist/Aufzeichnen-Transcript/Aufzeichnen-Transcript.sh`
+Start: `dist/Transcript/Transcript.sh`
 
 NVIDIA-**Treiber** (für GPU) ist nicht im Paket und muss auf dem Ziel-PC ggf. separat installiert sein. CPU-Betrieb braucht keinen Treiber.
 
@@ -89,5 +89,5 @@ Log: `tools/logs/transcribe_archive.log`.
 ## Abgrenzung
 
 - CLI `transcribe_archive.py` schreibt nur Sidecars aufs Share (keine DB).
-- Die **PC-GUI** meldet Ergebnisse per SSH-CLI (`transcript_remote_cli.py`) in die DB und kann fehlende Sidecars auf dem Speicherziel nachziehen.
+- **Transcript** meldet Ergebnisse per SSH-CLI (`transcript_remote_cli.py`) in die DB und kann fehlende Sidecars auf dem Speicherziel nachziehen.
 - Player-Laufschrift: Sidecar + Index / Search-SQLite.

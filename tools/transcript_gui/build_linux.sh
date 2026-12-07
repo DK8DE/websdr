@@ -8,7 +8,7 @@ BIN="$ROOT/tools/bin"
 MODELS="$ROOT/tools/models"
 STAGING="$GUI/_staging_bin"
 DIST="$ROOT/dist"
-OUT_NAME="Aufzeichnen-Transcript"
+OUT_NAME="Transcript"
 
 SLIM=0
 if [[ "${TRANSCRIPT_GUI_SLIM:-}" == "1" || "${GITHUB_ACTIONS:-}" == "true" ]]; then
@@ -81,7 +81,7 @@ WORK="$GUI/build_pyi"
 mkdir -p "$WORK"
 python3 -m PyInstaller --noconfirm --clean \
   --distpath "$DIST" --workpath "$WORK" \
-  "$GUI/Aufzeichnen-Transcript.spec"
+  "$GUI/Transcript.spec"
 
 OUT="$DIST/$OUT_NAME"
 test -x "$OUT/$OUT_NAME" || test -f "$OUT/$OUT_NAME"
@@ -105,26 +105,26 @@ if [[ -f "$GUI/assets/app.png" ]]; then
   cp -f "$GUI/assets/app.png" "$OUT/assets/app.png"
 fi
 
-cat > "$OUT/Aufzeichnen-Transcript.sh" <<'EOF'
+cat > "$OUT/Transcript.sh" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 export LD_LIBRARY_PATH="$HERE:${HERE}/_internal:${HERE}/_internal/bin:${LD_LIBRARY_PATH:-}"
 export HF_HOME="${HF_HOME:-$HERE/hf_cache}"
 export HUGGINGFACE_HUB_CACHE="${HUGGINGFACE_HUB_CACHE:-$HF_HOME/hub}"
-exec "$HERE/Aufzeichnen-Transcript" "$@"
+exec "$HERE/Transcript" "$@"
 EOF
-chmod +x "$OUT/Aufzeichnen-Transcript.sh" "$OUT/$OUT_NAME" || true
+chmod +x "$OUT/Transcript.sh" "$OUT/$OUT_NAME" || true
 
 if [[ -f "$OUT/assets/app.png" ]]; then
   HERE_ABS="$(cd "$OUT" && pwd)"
-  cat > "$OUT/Aufzeichnen-Transcript.desktop" <<EOF
+  cat > "$OUT/Transcript.desktop" <<EOF
 [Desktop Entry]
 Type=Application
 Version=1.0
-Name=Aufzeichnen Transcript
-Comment=PC transcript GUI for Aufzeichnen / WebSDR
-Exec=${HERE_ABS}/Aufzeichnen-Transcript.sh
+Name=Transcript
+Comment=PC transcript GUI for WebSDR
+Exec=${HERE_ABS}/Transcript.sh
 Icon=${HERE_ABS}/assets/app.png
 Path=${HERE_ABS}
 Terminal=false
@@ -147,4 +147,4 @@ if [[ "$TAR_BYTES" -ge 2147483648 ]]; then
   exit 1
 fi
 rm -rf "$STAGING"
-echo "Start: $OUT/Aufzeichnen-Transcript.sh"
+echo "Start: $OUT/Transcript.sh"

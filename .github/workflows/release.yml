@@ -1,4 +1,4 @@
-name: Release
+﻿name: Release
 
 on:
   push:
@@ -156,9 +156,9 @@ jobs:
           } else {
             $V = Get-Date -Format "yyyyMMddHHmm"
           }
-          $src = "dist/Aufzeichnen-Transcript-windows-x64.tar.gz"
+          $src = "dist/Transcript-windows-x64.tar.gz"
           if (-not (Test-Path $src)) { throw "Fehlt: $src" }
-          $dst = "dist/Aufzeichnen-Transcript-${V}-windows-x64.tar.gz"
+          $dst = "dist/Transcript-${V}-windows-x64.tar.gz"
           Move-Item -Force $src $dst
           $len = (Get-Item $dst).Length
           Write-Host "Asset $dst = $([math]::Round($len/1MB)) MB"
@@ -167,7 +167,7 @@ jobs:
       - uses: actions/upload-artifact@v6
         with:
           name: transcript-gui-windows
-          path: dist/Aufzeichnen-Transcript-*-windows-x64.tar.gz
+          path: dist/Transcript-*-windows-x64.tar.gz
           if-no-files-found: error
 
   transcript-linux:
@@ -217,12 +217,12 @@ jobs:
           else
             V="$(date -u +%Y%m%d%H%M)"
           fi
-          src="dist/Aufzeichnen-Transcript-linux-x64.tar.gz"
-          dst="dist/Aufzeichnen-Transcript-${V}-linux-x64.tar.gz"
+          src="dist/Transcript-linux-x64.tar.gz"
+          dst="dist/Transcript-${V}-linux-x64.tar.gz"
           mv -f "$src" "$dst"
           echo "asset=$dst" >> "$GITHUB_OUTPUT"
-          src_cli="dist/Aufzeichnen-Transcript-cli-linux-x64.tar.gz"
-          dst_cli="dist/Aufzeichnen-Transcript-cli-${V}-linux-x64.tar.gz"
+          src_cli="dist/Transcript-cli-linux-x64.tar.gz"
+          dst_cli="dist/Transcript-cli-${V}-linux-x64.tar.gz"
           mv -f "$src_cli" "$dst_cli"
           echo "asset_cli=$dst_cli" >> "$GITHUB_OUTPUT"
 
@@ -230,8 +230,8 @@ jobs:
         with:
           name: transcript-gui-linux
           path: |
-            dist/Aufzeichnen-Transcript-*-linux-x64.tar.gz
-            dist/Aufzeichnen-Transcript-cli-*-linux-x64.tar.gz
+            dist/Transcript-*-linux-x64.tar.gz
+            dist/Transcript-cli-*-linux-x64.tar.gz
           if-no-files-found: error
 
   transcript-linux-arm:
@@ -275,15 +275,15 @@ jobs:
           else
             V="$(date -u +%Y%m%d%H%M)"
           fi
-          src="dist/Aufzeichnen-Transcript-cli-linux-arm64.tar.gz"
-          dst="dist/Aufzeichnen-Transcript-cli-${V}-linux-arm64.tar.gz"
+          src="dist/Transcript-cli-linux-arm64.tar.gz"
+          dst="dist/Transcript-cli-${V}-linux-arm64.tar.gz"
           mv -f "$src" "$dst"
           echo "CLI arm64: $dst"
 
       - uses: actions/upload-artifact@v6
         with:
           name: transcript-cli-linux-arm64
-          path: dist/Aufzeichnen-Transcript-cli-*-linux-arm64.tar.gz
+          path: dist/Transcript-cli-*-linux-arm64.tar.gz
           if-no-files-found: error
 
   # 32-bit ARM: portables Paket (ffmpeg armhf + Quellen), kein QEMU/PyInstaller
@@ -300,7 +300,7 @@ jobs:
         run: |
           chmod +x tools/transcript_gui/build_linux_cli_armv7.sh
           ./tools/transcript_gui/build_linux_cli_armv7.sh
-          test -f dist/Aufzeichnen-Transcript-cli-linux-armv7.tar.gz
+          test -f dist/Transcript-cli-linux-armv7.tar.gz
 
       - name: Rename artifact with version
         run: |
@@ -311,16 +311,16 @@ jobs:
           else
             V="$(date -u +%Y%m%d%H%M)"
           fi
-          src="dist/Aufzeichnen-Transcript-cli-linux-armv7.tar.gz"
-          dst="dist/Aufzeichnen-Transcript-cli-${V}-linux-armv7.tar.gz"
+          src="dist/Transcript-cli-linux-armv7.tar.gz"
+          dst="dist/Transcript-cli-${V}-linux-armv7.tar.gz"
           mv -f "$src" "$dst"
           echo "CLI armv7: $dst"
-          ls -lh dist/Aufzeichnen-Transcript-cli-*-linux-armv7.tar.gz
+          ls -lh dist/Transcript-cli-*-linux-armv7.tar.gz
 
       - uses: actions/upload-artifact@v6
         with:
           name: transcript-cli-linux-armv7
-          path: dist/Aufzeichnen-Transcript-cli-*-linux-armv7.tar.gz
+          path: dist/Transcript-cli-*-linux-armv7.tar.gz
           if-no-files-found: error
 
   publish:

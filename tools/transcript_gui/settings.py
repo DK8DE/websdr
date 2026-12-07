@@ -63,9 +63,18 @@ DEFAULTS: dict[str, Any] = {
 
 def settings_path() -> Path:
     base = os.environ.get("APPDATA") or str(Path.home() / ".config")
-    d = Path(base) / "Aufzeichnen"
+    d = Path(base) / "Transcript"
     d.mkdir(parents=True, exist_ok=True)
-    return d / "transcript_gui.json"
+    path = d / "transcript_gui.json"
+    # Legacy: frühere Config unter ~/.config/Aufzeichnen/
+    if not path.is_file():
+        legacy = Path(base) / "Aufzeichnen" / "transcript_gui.json"
+        if legacy.is_file():
+            try:
+                path.write_text(legacy.read_text(encoding="utf-8"), encoding="utf-8")
+            except OSError:
+                return legacy
+    return path
 
 
 def new_pi_id() -> str:

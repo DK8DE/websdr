@@ -9,7 +9,7 @@ BIN="$ROOT/tools/bin"
 MODELS="$ROOT/tools/models"
 STAGING="$GUI/_staging_bin"
 DIST="$ROOT/dist"
-OUT_NAME="Aufzeichnen-Transcript-cli"
+OUT_NAME="Transcript-cli"
 
 export TRANSCRIPT_GUI_SLIM="${TRANSCRIPT_GUI_SLIM:-1}"
 
@@ -109,7 +109,7 @@ mkdir -p "$WORK"
 export TRANSCRIPT_CLI_ARCH="$ARCH_TAG"
 python3 -m PyInstaller --noconfirm --clean \
   --distpath "$DIST" --workpath "$WORK" \
-  "$GUI/Aufzeichnen-Transcript-cli.spec"
+  "$GUI/Transcript-cli.spec"
 
 OUT="$DIST/$OUT_NAME"
 test -x "$OUT/$OUT_NAME" || test -f "$OUT/$OUT_NAME"
@@ -136,14 +136,23 @@ cp -f "$GUI/dist_readme_cli.md" "$OUT/README.md"
   fi
 } >> "$OUT/README.md"
 
-cat > "$OUT/Aufzeichnen-Transcript-cli.sh" <<EOF
+cat > "$OUT/Transcript-cli.sh" <<EOF
 #!/usr/bin/env bash
 set -euo pipefail
 HERE="\$(cd "\$(dirname "\$0")" && pwd)"
-BIN="\$HERE/Aufzeichnen-Transcript-cli"
+BIN="\$HERE/Transcript-cli"
 EXPECTED="${EXPECTED_UNAME}"
 ARCH_TAG="${ARCH_TAG}"
 arch="\$(uname -m 2>/dev/null || true)"
+bits="\$(getconf LONG_BIT 2>/dev/null || echo 0)"
+dpkg_arch="\$(dpkg --print-architecture 2>/dev/null || true)"
+# Pi mit 64-bit-Kernel + 32-bit-Userspace (Raspbian armhf): uname=aarch64, LONG_BIT=32
+if [[ "\${ARCH_TAG}" == "arm64" ]] && { [[ "\$bits" == "32" ]] || [[ "\$dpkg_arch" == "armhf" ]]; }; then
+  echo "Dieses Paket ist linux-arm64 (64-bit Userspace)." >&2
+  echo "Dieses System hat 32-bit Userspace (uname=\${arch:-?} LONG_BIT=\${bits} dpkg=\${dpkg_arch:-?})." >&2
+  echo "Bitte …-linux-armv7 verwenden (nicht arm64)." >&2
+  exit 1
+fi
 ok=0
 IFS='|' read -ra _ex <<< "\$EXPECTED"
 for a in "\${_ex[@]}"; do
@@ -151,7 +160,7 @@ for a in "\${_ex[@]}"; do
 done
 if [[ "\$ok" -ne 1 ]]; then
   echo "Dieses Paket ist für Linux \${ARCH_TAG} gebaut (erwartet: \${EXPECTED})." >&2
-  echo "Aktuelle Architektur: \${arch:-unbekannt}." >&2
+  echo "Aktuelle Architektur: \${arch:-unbekannt} (LONG_BIT=\${bits})." >&2
   echo "Passendes Release: …-linux-x64 / …-linux-arm64 / …-linux-armv7." >&2
   exit 1
 fi
@@ -167,7 +176,7 @@ if [[ "\${ARCH_TAG}" == "armv7" ]]; then
 fi
 exec "\$BIN" "\$@"
 EOF
-chmod +x "$OUT/Aufzeichnen-Transcript-cli.sh" "$OUT/$OUT_NAME" || true
+chmod +x "$OUT/Transcript-cli.sh" "$OUT/$OUT_NAME" || true
 
 BYTES=$(du -sb "$OUT" | awk '{print $1}')
 echo "CLI-Paketgröße (unpacked): $((BYTES/1024/1024)) MB"
@@ -183,4 +192,4 @@ if [[ "$TAR_BYTES" -ge 2147483648 ]]; then
   exit 1
 fi
 rm -rf "$STAGING"
-echo "Start: $OUT/Aufzeichnen-Transcript-cli.sh setup|run|status"
+echo "Start: $OUT/Transcript-cli.sh setup|run|status"

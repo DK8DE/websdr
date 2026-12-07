@@ -7,7 +7,7 @@ PC-Transkript-GUI starten:
   python -m pip install -r tools/transcript_gui/requirements.txt
   python -m tools.transcript_gui.main
 
-Frozen (PyInstaller): Aufzeichnen-Transcript.exe
+Frozen (PyInstaller): Transcript.exe
 """
 
 from __future__ import annotations

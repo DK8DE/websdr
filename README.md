@@ -2,7 +2,7 @@
 
 Relais-Aufzeichnung mit RTL-SDR, HackRF und weiteren SoapySDR-Geräten: Multi-Kanal-NFM, parallel mehrere Empfänger, MP3, JSON-Index, USB/NAS/FTP, lokale Config-UI und öffentlicher Player.
 
-Optional: **PC-Transkript-Software** (Windows/Linux GUI und Linux-CLI) – Spracherkennung der Aufnahmen auf dem PC (GPU/CPU) statt auf dem Pi; Queue und Ergebnisse laufen über den Pi, Audio von NAS/USB. Fertigpakete liegen bei den [GitHub-Releases](https://github.com/DK8DE/websdr/releases). Funktionen: siehe Bedienungsanleitung (Kapitel 21).
+Optional: **Transcript** (Windows/Linux GUI und Linux-CLI) – Spracherkennung der Aufnahmen auf dem PC (GPU/CPU) statt auf dem Pi; Queue und Ergebnisse laufen über den Pi, Audio von NAS/USB. Fertigpakete liegen bei den [GitHub-Releases](https://github.com/DK8DE/websdr/releases) als `Transcript-…` / `Transcript-cli-…`. Funktionen: siehe Bedienungsanleitung (Kapitel 21).
 
 Läuft **im Prinzip auf jedem Linux-PC mit Debian/Ubuntu** (apt), nicht nur auf dem Raspberry Pi. **Empfohlen: Raspberry Pi 5 mit 4 GB RAM** (Ramdisk, SD-Schonung); Mindestvoraussetzung ab Modell **3B**.
 
@@ -138,7 +138,7 @@ Optional Konsole:
 
 Update-Repo: `WEBSDR_GITHUB_REPO` in `/etc/websdr.env` (Default `DK8DE/websdr`).  
 Release erzeugen: Tag `vX.Y.Z` pushen → GitHub Actions baut parallel das Pi-`tar.gz`,
-die Windows-PC-Transkript-GUI (Zip/EXE) und die Linux-GUI (`tar.gz`).
+die Windows-**Transcript**-GUI und Linux-GUI (`Transcript-….tar.gz`) sowie die Linux-CLI (`Transcript-cli-….tar.gz`).
 
 ---
 
@@ -176,9 +176,9 @@ die Windows-PC-Transkript-GUI (Zip/EXE) und die Linux-GUI (`tar.gz`).
 
 ---
 
-## PC-Transkript CLI (Linux, ohne GUI)
+## Transcript CLI (Linux, ohne GUI)
 
-Dieselbe Config wie die GUI: `~/.config/Aufzeichnen/transcript_gui.json`. Fehlt die Config, melden `run`/`status`, dass zuerst `setup` nötig ist.
+Dieselbe Config wie die GUI: `~/.config/Transcript/transcript_gui.json`. Fehlt die Config, melden `run`/`status`, dass zuerst `setup` nötig ist.
 
 Aus dem Repo:
 
@@ -191,13 +191,13 @@ python -m tools.transcript_gui.cli status
 
 Release-Pakete (GitHub Actions / `tools/transcript_gui/build_linux_cli.sh`):
 
-| Datei | Ziel (`uname -m`) |
+| Datei | Ziel |
 |---|---|
-| `Aufzeichnen-Transcript-cli-…-linux-x64.tar.gz` | Intel/AMD-PC (`x86_64`) |
-| `Aufzeichnen-Transcript-cli-…-linux-arm64.tar.gz` | Pi mit 64-bit-OS (`aarch64`) |
-| `Aufzeichnen-Transcript-cli-…-linux-armv7.tar.gz` | Pi mit 32-bit-OS (`armv7l`) – portabel: venv + optional `./build-whisper.sh` |
+| `Transcript-cli-…-linux-x64.tar.gz` | Intel/AMD-PC (`x86_64`) |
+| `Transcript-cli-…-linux-arm64.tar.gz` | Pi mit **64-bit**-OS (`getconf LONG_BIT` = 64) |
+| `Transcript-cli-…-linux-armv7.tar.gz` | Pi mit **32-bit**/armhf – auch wenn `uname -m` = `aarch64`; portabel: venv + optional `./build-whisper.sh` |
 
-Start (ohne `sudo`): `./Aufzeichnen-Transcript-cli.sh setup|run|status`
+Start (ohne `sudo`): `./Transcript-cli.sh setup|run|status`
 
 ---
 

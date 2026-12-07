@@ -932,6 +932,85 @@ def requeue_transcript_job(stem: str) -> bool:
     return True
 
 
+def count_transcripts_by_status() -> dict[str, int]:
+    """status → Anzahl."""
+    rows = get_conn().execute(
+        "SELECT status, COUNT(*) AS n FROM transcripts GROUP BY status"
+    ).fetchall()
+    out: dict[str, int] = {}
+    for r in rows:
+        out[str(r["status"] or "")] = int(r["n"] or 0)
+    return out
+
+
+def requeue_all_transcripts(
+    *,
+    statuses: tuple[str, ...] = ("done", "error", "skipped", "running"),
+    day_from: str = "",
+    day_to: str = "",
+    relay_allowed: Optional[Any] = None,
+    include_empty: bool = False,
+    dry_run: bool = False,
+) -> dict[str, Any]:
+    """
+    Beta/Bulk: Jobs im Zeitraum (recordings.day, UTC-Tag YYYY-MM-DD) → pending.
+
+    - relay_allowed(relay_id) -> bool: nur Relais mit Transkript-Haken (inkl. -in Eingabe)
+    - include_empty=False: leere Ergebnisse (model empty:…, z. B. Relais aus / kein Sprache) bleiben
+    - dry_run: nur zählen
+    Returns {matched, skipped_relay, skipped_empty, requeued}.
+    """
+    wanted = tuple(s for s in statuses if s)
+    out = {"matched": 0, "skipped_relay": 0, "skipped_empty": 0, "requeued": 0}
+    if not wanted:
+        return out
+    placeholders = ",".join("?" for _ in wanted)
+    args: list[Any] = list(wanted)
+    day_sql = ""
+    if day_from:
+        day_sql += " AND r.day >= ?"
+        args.append(day_from)
+    if day_to:
+        day_sql += " AND r.day <= ?"
+        args.append(day_to)
+    rows = get_conn().execute(
+        f"""SELECT t.stem, t.model, r.relay
+            FROM transcripts t
+            JOIN recordings r ON r.stem = t.stem
+            WHERE t.status IN ({placeholders}){day_sql}""",
+        tuple(args),
+    ).fetchall()
+    stems: list[str] = []
+    for row in rows:
+        model = str(row["model"] or "")
+        if not include_empty and model.startswith("empty:"):
+            out["skipped_empty"] += 1
+            continue
+        relay = str(row["relay"] or "")
+        if relay_allowed is not None and not relay_allowed(relay):
+            out["skipped_relay"] += 1
+            continue
+        stems.append(str(row["stem"]))
+    out["matched"] = len(stems)
+    if dry_run or not stems:
+        return out
+    now = utc_now()
+    conn = get_conn()
+    n = 0
+    for i in range(0, len(stems), 400):
+        chunk = stems[i : i + 400]
+        ph = ",".join("?" for _ in chunk)
+        cur = conn.execute(
+            f"""UPDATE transcripts
+                SET status='pending', error='', updated_utc=?
+                WHERE stem IN ({ph})""",
+            (now, *chunk),
+        )
+        n += int(cur.rowcount or 0)
+    out["requeued"] = n
+    return out
+
+
 def discard_transcript_job(stem: str, reason: str = "manuell verworfen") -> bool:
     """Als fertig ohne Text markieren – kein Retry/Backfill."""
     stem = str(stem or "").strip()

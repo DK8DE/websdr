@@ -233,9 +233,17 @@ def cmd_queue(args: argparse.Namespace) -> int:
         stale_s = 600
     stale = db.reset_stale_running_transcripts(max_age_s=float(stale_s))
     jobs = db.list_pending_transcripts_oldest(int(args.limit or 200))
+    # Liste ist auf --limit begrenzt; echte Gesamtzahl separat (GUI/CLI-Anzeige)
+    total_pending = max(len(jobs), int(db.peek_pending_transcript_count()))
     print(
         json.dumps(
-            {"ok": True, "count": len(jobs), "stale_requeued": int(stale), "jobs": jobs},
+            {
+                "ok": True,
+                "count": len(jobs),
+                "total_pending": total_pending,
+                "stale_requeued": int(stale),
+                "jobs": jobs,
+            },
             ensure_ascii=False,
         )
     )
@@ -322,6 +330,12 @@ def cmd_complete(args: argparse.Namespace) -> int:
             except (TypeError, ValueError):
                 end_s = start_s
             segments.append({"start_s": start_s, "end_s": end_s, "text": t})
+    try:
+        from ham_polish import clean_transcript_result
+
+        text, segments = clean_transcript_result(text, segments)
+    except Exception:  # noqa: BLE001
+        pass
     db.save_transcript_result(stem, text=text, segments=segments, lang=lang, model=model)
     sidecar_written = False
     try:
@@ -378,6 +392,53 @@ def cmd_fail(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_requeue_all(args: argparse.Namespace) -> int:
+    """Beta: bestehende Transkripte erneut auf pending setzen."""
+    import db
+    from transcripts import relay_wants_transcript
+
+    before = db.count_transcripts_by_status()
+    dry = bool(getattr(args, "dry_run", False))
+    if not bool(args.force) and not dry:
+        print(
+            json.dumps(
+                {
+                    "ok": False,
+                    "error": "need --force",
+                    "counts": before,
+                },
+                ensure_ascii=False,
+            )
+        )
+        return 2
+
+    raw = _cfg().raw
+    stats = db.requeue_all_transcripts(
+        day_from=str(getattr(args, "day_from", "") or "").strip(),
+        day_to=str(getattr(args, "day_to", "") or "").strip(),
+        relay_allowed=lambda rid: relay_wants_transcript(raw, rid),
+        include_empty=bool(getattr(args, "include_empty", False)),
+        dry_run=dry,
+    )
+    after = db.count_transcripts_by_status()
+    print(
+        json.dumps(
+            {
+                "ok": True,
+                "dry_run": dry,
+                "requeued": int(stats.get("requeued") or 0),
+                "matched": int(stats.get("matched") or 0),
+                "skipped_relay": int(stats.get("skipped_relay") or 0),
+                "skipped_empty": int(stats.get("skipped_empty") or 0),
+                "counts_before": before,
+                "counts_after": after,
+            },
+            ensure_ascii=False,
+        )
+    )
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="Transkript Remote-CLI (SSH)")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -413,6 +474,25 @@ def main(argv: list[str] | None = None) -> int:
     p_fail.add_argument("--error", default="remote fail")
     p_fail.add_argument("--requeue", action="store_true")
     p_fail.set_defaults(func=cmd_fail)
+
+    p_rq = sub.add_parser(
+        "requeue-all",
+        help="Beta: done/error/skipped/running → pending (Neuberechnung)",
+    )
+    p_rq.add_argument(
+        "--force",
+        action="store_true",
+        help="Erforderlich – bestätigt den Bulk-Requeue (außer --dry-run)",
+    )
+    p_rq.add_argument("--from", dest="day_from", default="", help="Start-Tag YYYY-MM-DD (UTC)")
+    p_rq.add_argument("--to", dest="day_to", default="", help="End-Tag YYYY-MM-DD (UTC)")
+    p_rq.add_argument(
+        "--include-empty",
+        action="store_true",
+        help="Auch leere Ergebnisse (empty:…) erneut rechnen",
+    )
+    p_rq.add_argument("--dry-run", action="store_true", help="Nur zählen")
+    p_rq.set_defaults(func=cmd_requeue_all)
 
     args = ap.parse_args(argv)
     try:

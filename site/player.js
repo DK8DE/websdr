@@ -488,6 +488,11 @@ class RelayPlayer {
     };
     this._trCache = new Map(); // id → {text, segments}
     this._trShown = "";
+    this._trLastSeg = ""; // zuletzt angehängtes Segment (Dedup)
+    this._trEnding = false;
+    this._trX = 0;
+    this._trRaf = 0;
+    this._trLastTick = 0;
     this.el.calToggle.addEventListener("click", () => this.setCalOpen(!this.root.classList.contains("cal-open")));
     this.el.zoomIn.addEventListener("click", () => this.zoomStep(1));
     this.el.zoomOut.addEventListener("click", () => this.zoomStep(-1));
@@ -1606,6 +1611,104 @@ class RelayPlayer {
     this.updateTranscriptMarquee();
   }
 
+  _stopTranscriptMarquee() {
+    if (this._trRaf) {
+      cancelAnimationFrame(this._trRaf);
+      this._trRaf = 0;
+    }
+    this._trLastTick = 0;
+    this._trShown = "";
+    this._trLastSeg = "";
+    this._trEnding = false;
+    this._trX = 0;
+    const box = this.el.trBox;
+    const span = this.el.trText;
+    if (span) {
+      span.textContent = "";
+      span.style.transform = "translateX(0)";
+    }
+    if (box) box.hidden = true;
+  }
+
+  _ensureTranscriptMarqueeTick() {
+    if (this._trRaf) return;
+    this._trLastTick = 0;
+    const step = (now) => {
+      this._trRaf = 0;
+      const box = this.el.trBox;
+      const span = this.el.trText;
+      if (!box || !span || box.hidden || !this._trShown) return;
+      const last = this._trLastTick || now;
+      this._trLastTick = now;
+      const dt = Math.min(0.05, Math.max(0, (now - last) / 1000));
+      // ~48 px/s ≈ früher ~12 Zeichen/s bei schmaler Schrift
+      this._trX -= 48 * dt;
+      span.style.transform = `translateX(${this._trX}px)`;
+      const textW = span.offsetWidth || 0;
+      if (this._trX + textW <= 0) {
+        if (this._trEnding || !this._trLastSeg) {
+          this._stopTranscriptMarquee();
+          return;
+        }
+        // Aktives Segment noch gültig → von rechts erneut, nur letzter Teil
+        span.textContent = this._trLastSeg;
+        this._trShown = this._trLastSeg;
+        this._trX = box.clientWidth || 0;
+        span.style.transform = `translateX(${this._trX}px)`;
+      }
+      this._trRaf = requestAnimationFrame(step);
+    };
+    this._trRaf = requestAnimationFrame(step);
+  }
+
+  /** Neuen Lauf starten (Text kommt von rechts). */
+  _startTranscriptMarquee(line) {
+    const box = this.el.trBox;
+    const span = this.el.trText;
+    if (!box || !span) return;
+    const text = String(line || "").trim();
+    if (!text) {
+      this._stopTranscriptMarquee();
+      return;
+    }
+    box.hidden = false;
+    span.style.animation = "none";
+    span.textContent = text;
+    this._trShown = text;
+    this._trLastSeg = text;
+    this._trEnding = false;
+    this._trX = box.clientWidth || 0;
+    span.style.transform = `translateX(${this._trX}px)`;
+    this._ensureTranscriptMarqueeTick();
+  }
+
+  /**
+   * Segmentwechsel: laufenden Text nicht abbrechen – neuen mit Abstand anhängen,
+   * damit er hinterherläuft statt erst nach komplettem Durchlauf.
+   */
+  _queueTranscriptMarquee(line) {
+    const box = this.el.trBox;
+    const span = this.el.trText;
+    if (!box || !span) return;
+    const text = String(line || "").trim();
+    if (!text) {
+      if (this._trShown) this._trEnding = true;
+      else this._stopTranscriptMarquee();
+      return;
+    }
+    this._trEnding = false;
+    if (!this._trShown || box.hidden) {
+      this._startTranscriptMarquee(text);
+      return;
+    }
+    if (text === this._trLastSeg) return;
+    const gap = "   ·   ";
+    span.textContent = `${this._trShown}${gap}${text}`;
+    this._trShown = span.textContent;
+    this._trLastSeg = text;
+    this._ensureTranscriptMarqueeTick();
+  }
+
   /** Transkript-Laufschrift: Segment zur Playhead-Zeit, sonst ganzer Text. */
   updateTranscriptMarquee() {
     const box = this.el.trBox;
@@ -1613,19 +1716,19 @@ class RelayPlayer {
     if (!box || !span) return;
     const showTr = !(window.WEBSDR_BRANDING && window.WEBSDR_BRANDING.show_transcripts === false);
     if (!showTr) {
-      box.hidden = true;
-      this._trShown = "";
+      this._stopTranscriptMarquee();
       return;
     }
     const r = this.current || this.selected();
     if (!r || (!r.transcript && !r.transcriptShort)) {
-      box.hidden = true;
-      this._trShown = "";
+      if (this.scrubbing || this.drag) this._startTranscriptMarquee("");
+      else this._queueTranscriptMarquee("");
       return;
     }
     const apply = (data) => {
       if (!data) {
-        box.hidden = true;
+        if (this.scrubbing || this.drag) this._startTranscriptMarquee("");
+        else this._queueTranscriptMarquee("");
         return;
       }
       const offsetS = Math.max(0, (this.t - r.start) / 1000);
@@ -1662,22 +1765,9 @@ class RelayPlayer {
         }
       }
       if (!line) line = String(r.transcriptShort || "").trim();
-      if (!line) {
-        box.hidden = true;
-        this._trShown = "";
-        return;
-      }
-      box.hidden = false;
-      if (line !== this._trShown) {
-        this._trShown = line;
-        span.textContent = line;
-        // Lesbare Geschwindigkeit: ~12 Zeichen/s, begrenzt
-        const durS = Math.max(14, Math.min(48, Math.round(line.length / 12)));
-        span.style.animation = "none";
-        void span.offsetWidth;
-        span.style.animation = "";
-        span.style.animationDuration = `${durS}s`;
-      }
+      // Zeitleiste spulen → sofort aktueller Text; normales Play/Segment/nächste Datei → anhängen
+      if (this.scrubbing || this.drag) this._startTranscriptMarquee(line);
+      else this._queueTranscriptMarquee(line);
     };
     if (r.transcriptShort && !r.transcript) {
       apply({ text: r.transcriptShort, segments: [] });

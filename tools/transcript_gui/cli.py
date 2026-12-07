@@ -34,10 +34,38 @@ def _bootstrap() -> None:
     ensure_tools_path()
     settings = load_settings()
     set_locale(str(settings.get("ui_lang") or "system"))
+    _maybe_notify_update()
 
 
 def _print(msg: str) -> None:
     print(msg, flush=True)
+
+
+_update_checked = False
+
+
+def _maybe_notify_update() -> None:
+    global _update_checked
+    if _update_checked:
+        return
+    _update_checked = True
+    try:
+        from tools.transcript_gui.i18n import t
+        from tools.transcript_gui.update_check import check_for_update
+
+        info = check_for_update()
+    except Exception:  # noqa: BLE001
+        return
+    if info is None or not info.newer:
+        return
+    _print(
+        t(
+            "update.cli_available",
+            local=info.local_version,
+            remote=info.remote_version,
+            url=info.html_url,
+        )
+    )
 
 
 def cmd_setup(_args: argparse.Namespace) -> int:
@@ -67,11 +95,12 @@ def cmd_status(_args: argparse.Namespace) -> int:
     runner.configure(settings)
     try:
         jobs = runner.refresh_queue()
+        total = max(len(jobs), int(runner.queue_total or 0))
     finally:
         save_settings(runner.settings)
         runner.close_bridges()
 
-    _print(t("cli.status_header", n=len(jobs)))
+    _print(t("cli.status_header", n=total))
     for job in jobs[:50]:
         dur = float(job.get("duration_s") or 0)
         dur_s = f"{dur:.0f}s" if dur else "—"
@@ -87,8 +116,8 @@ def cmd_status(_args: argparse.Namespace) -> int:
                 ),
             )
         )
-    if len(jobs) > 50:
-        _print(t("cli.status_more", n=len(jobs) - 50))
+    if total > 50:
+        _print(t("cli.status_more", n=total - 50))
     return 0
 
 
@@ -107,7 +136,7 @@ def cmd_run(_args: argparse.Namespace) -> int:
     stop_flag = {"v": False}
 
     def on_queue(jobs: list) -> None:
-        _print(t("cli.queue_open", n=len(jobs)))
+        _print(t("cli.queue_open", n=max(len(jobs), int(runner.queue_total or 0))))
 
     def on_job_started(stem: str) -> None:
         _print(t("main.running", stem=stem))
@@ -153,8 +182,8 @@ def cmd_run(_args: argparse.Namespace) -> int:
 def main(argv: list[str] | None = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
     parser = argparse.ArgumentParser(
-        prog="aufzeichnen-transcript-cli",
-        description="Aufzeichnen PC-Transkript CLI (ohne GUI)",
+        prog="transcript-cli",
+        description="Transcript CLI (no GUI)",
     )
     sub = parser.add_subparsers(dest="cmd", required=True)
 

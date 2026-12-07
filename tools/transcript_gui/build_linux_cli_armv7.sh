@@ -6,7 +6,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 GUI="$ROOT/tools/transcript_gui"
 DIST="$ROOT/dist"
-OUT_NAME="Aufzeichnen-Transcript-cli"
+OUT_NAME="Transcript-cli"
 OUT="$DIST/$OUT_NAME"
 ARCH_TAG="armv7"
 
@@ -27,7 +27,7 @@ curl -fL --retry 3 --retry-delay 2 -o "$TMP/ffmpeg.tar.xz" "$FF_URL"
 magic="$(od -An -tx1 -N6 "$TMP/ffmpeg.tar.xz" | tr -d ' \n' || true)"
 [[ "$magic" == "fd377a585a00" ]] || { echo "ffmpeg-Archiv ungültig"; exit 1; }
 tar -xJf "$TMP/ffmpeg.tar.xz" -C "$TMP"
-ff="$(find "$TMP" -type f -name ffmpeg | head -n1)"
+ff="$(find "$TMP" -type f -name ffmpeg -print -quit)"
 [[ -n "$ff" ]] || { echo "ffmpeg nicht im Archiv"; exit 1; }
 cp -f "$ff" "$OUT/bin/ffmpeg"
 cp -f "$ff" "$OUT/tools/bin/ffmpeg"
@@ -47,12 +47,16 @@ for f in transcripts.py runtime_home.py; do
 done
 : > "$OUT/pi/__init__.py"
 
-# ggml-Modelle (arch-unabhängig)
+# ggml-Modelle: nur tiny mitpacken (base/small bei Bedarf per Download auf dem Pi)
+# Sonst wird das Tar ~650 MB und unbrauchbar für langsame Links.
+mkdir -p "$OUT/tools/models"
 GGML_BASE="https://huggingface.co/ggerganov/whisper.cpp/resolve/main"
-for m in tiny base small; do
-  echo "Download ggml-$m.bin ..."
-  curl -fL --retry 3 --retry-delay 2 -o "$OUT/tools/models/ggml-$m.bin" "$GGML_BASE/ggml-$m.bin" || true
-done
+if [[ "${CLI_ARMV7_MODELS:-tiny}" != "none" ]]; then
+  for m in ${CLI_ARMV7_MODELS:-tiny}; do
+    echo "Download ggml-$m.bin ..."
+    curl -fL --retry 3 --retry-delay 2 -o "$OUT/tools/models/ggml-$m.bin" "$GGML_BASE/ggml-$m.bin" || true
+  done
+fi
 # Alias für Launcher-/Doku-Pfade
 ln -sfn tools/models "$OUT/models" 2>/dev/null || mkdir -p "$OUT/models"
 
@@ -93,19 +97,29 @@ EOF
 chmod +x "$OUT/build-whisper.sh"
 
 # --- Launcher ---
-cat > "$OUT/Aufzeichnen-Transcript-cli.sh" <<'EOF'
+cat > "$OUT/Transcript-cli.sh" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 arch="$(uname -m 2>/dev/null || true)"
+bits="$(getconf LONG_BIT 2>/dev/null || echo 0)"
+dpkg_arch="$(dpkg --print-architecture 2>/dev/null || true)"
+# 32-bit Userspace: auch wenn Kernel aarch64 meldet (klassisches Raspbian)
+ok=0
 case "$arch" in
-  armv7l|armv6l|armhf) ;;
-  *)
-    echo "Dieses Paket ist für 32-bit ARM (armv7l/armhf)." >&2
-    echo "Aktuell: ${arch:-unbekannt}. Für 64-bit: …-linux-arm64, für PC: …-linux-x64." >&2
-    exit 1
+  armv7l|armv6l|armhf) ok=1 ;;
+  aarch64|arm64)
+    if [[ "$bits" == "32" || "$dpkg_arch" == "armhf" ]]; then
+      ok=1
+    fi
     ;;
 esac
+if [[ "$ok" -ne 1 ]]; then
+  echo "Dieses Paket ist für 32-bit ARM (armv7 / armhf Userspace)." >&2
+  echo "Aktuell: uname=${arch:-unbekannt} LONG_BIT=${bits} dpkg=${dpkg_arch:-?}." >&2
+  echo "Für echtes 64-bit-OS: …-linux-arm64, für PC: …-linux-x64." >&2
+  exit 1
+fi
 
 export PATH="$HERE/bin:${PATH:-}"
 export PYTHONPATH="$HERE${PYTHONPATH:+:$PYTHONPATH}"
@@ -129,7 +143,7 @@ fi
 
 exec "$VENV/bin/python" -m tools.transcript_gui.cli "$@"
 EOF
-chmod +x "$OUT/Aufzeichnen-Transcript-cli.sh"
+chmod +x "$OUT/Transcript-cli.sh"
 
 cp -f "$GUI/dist_readme_cli.md" "$OUT/README.md"
 {
@@ -144,9 +158,9 @@ cp -f "$GUI/dist_readme_cli.md" "$OUT/README.md"
   echo "    # für whisper-cli zusätzlich:"
   echo "    sudo apt install build-essential cmake git"
   echo ""
-  echo "1. \`./Aufzeichnen-Transcript-cli.sh setup\` – legt \`.venv\` an und installiert pip-Pakete"
+  echo "1. \`./Transcript-cli.sh setup\` – legt \`.venv\` an und installiert pip-Pakete"
   echo "2. \`./build-whisper.sh\` – einmalig whisper-cli bauen"
-  echo "3. \`./Aufzeichnen-Transcript-cli.sh run|status\`"
+  echo "3. \`./Transcript-cli.sh run|status\`"
 } >> "$OUT/README.md"
 
 TAR="$DIST/${OUT_NAME}-linux-${ARCH_TAG}.tar.gz"
@@ -155,4 +169,4 @@ tar -C "$DIST" -czf "$TAR" "$OUT_NAME"
 TAR_BYTES=$(stat -c%s "$TAR" 2>/dev/null || stat -f%z "$TAR")
 echo "Fertig: $OUT"
 echo "Tar: $TAR ($((TAR_BYTES / 1024 / 1024)) MB)"
-echo "Start auf dem Pi: ./Aufzeichnen-Transcript-cli.sh setup"
+echo "Start auf dem Pi: ./Transcript-cli.sh setup"
