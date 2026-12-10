@@ -1678,6 +1678,10 @@ html[data-theme="dark"] .level-wrap { background: #2a3848; }
   padding: 0.9rem 1rem 1rem;
   margin: 0.85rem 0 1rem;
 }
+.rx-panel-missing {
+  border-color: #e0a24a;
+  box-shadow: inset 3px 0 0 var(--warn);
+}
 .rx-panel-head {
   display: flex;
   flex-wrap: wrap;

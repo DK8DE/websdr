@@ -112,6 +112,7 @@ class DisplayApp:
             except Exception:
                 pass
         self._cfg_mtime: float = -1.0
+        self._cfg_obj: Any = None  # gecachte AppConfig (nicht jedes Frame neu laden)
         self._stop = threading.Event()
         self._thread: Optional[threading.Thread] = None
         self._lcd: Optional[ST7796] = None
@@ -162,6 +163,11 @@ class DisplayApp:
         self._player_scrubbing = False
         self._player_scrub_x0 = 0
         self._player_scroll = 0
+        # Nach Scrub in einer Lücke: kurz warten wie Webplayer (GAP_HOLD_MS), bevor nächste Datei
+        self._player_gap_timer: Optional[threading.Timer] = None
+        self._PLAYER_GAP_HOLD_S = 1.0
+        self._PLAYER_SNAP_PX = 14
+        self._PLAYER_SNAP_INSIDE_MS = 1500
         self._rec_scroll = 0
         self._anal_relay = ""
         self._anal_return: tuple[str, int] = ("waterfall", 0)
@@ -377,6 +383,7 @@ class DisplayApp:
 
             cfg = load_config(path)
             self._raw_cfg = dict(cfg.raw)
+            self._cfg_obj = cfg
             self.td = get_touchdisplay_cfg(self._raw_cfg)
             self._cfg_mtime = mtime
             self._relay_cache_t = 0.0
@@ -614,6 +621,9 @@ class DisplayApp:
         self._page = page
         if page != "control":
             self._confirm = ""
+        if page != "player":
+            self._cancel_player_gap_hold()
+            self._player_scrubbing = False
         if page == "player":
             self._player_page = 0
             self._sync_cfg_from_disk()
@@ -784,6 +794,7 @@ class DisplayApp:
             # Timeline-Hit → Scrub statt Seiten-Swipe
             if self._page == "player":
                 if hit and hit.name == "player_timeline":
+                    self._cancel_player_gap_hold()
                     self._player_scrubbing = True
                     self._player_scrub_x0 = ev.x
                     payload = hit.payload if isinstance(hit.payload, dict) else {}
@@ -801,11 +812,11 @@ class DisplayApp:
                     self._vol_hold["x"] = int(ev.x)
                     self._vol_hold["y"] = int(ev.y)
             if self._player_scrubbing and self._page == "player":
+                self._cancel_player_gap_hold()
                 dx = ev.x - self._player_scrub_x0
                 self._player_scrub_x0 = ev.x
-                # Timeline-Breite ~ Bildschirm
+                # Timeline-Breite ~ Bildschirm; Audio erst beim Loslassen ansteuern
                 self._player_state.scrub_dx(float(dx), float(int(self.td.get("width", 480)) - 60))
-                self._player_follow_scrub()
                 self._dirty.set()
                 return
             dy0 = ev.y - self._drag_y0
@@ -848,7 +859,7 @@ class DisplayApp:
             self._stop_vol_hold()
             if self._player_scrubbing:
                 self._player_scrubbing = False
-                self._player_follow_scrub(force_seek=True)
+                self._player_settle_after_scrub()
                 self._dirty.set()
                 return
             if self._hdragging or (abs(self._slide_x) > 1 and not self._slide_anim):
@@ -901,13 +912,104 @@ class DisplayApp:
         frac = max(0.0, min(1.0, (x - hit.x) / float(hit.w)))
         half = self._player_state.span_ms // 2
         self._player_state.t_ms = int(self._player_state.t_ms - half + frac * self._player_state.span_ms)
-        self._player_state.clear_cache()
+        # Cache behalten – invalidiert sich selbst, wenn das Fenster weit wandert
 
-    def _player_follow_scrub(self, *, force_seek: bool = False, allow_nearest: bool = False) -> None:
-        """Bei Scrub: passende Aufnahme ansteuern oder File-Player pausieren."""
+    def _cancel_player_gap_hold(self) -> None:
+        t = self._player_gap_timer
+        self._player_gap_timer = None
+        if t is not None:
+            try:
+                t.cancel()
+            except Exception:
+                pass
+
+    def _schedule_player_gap_hold(self) -> None:
+        """In einer Lücke kurz warten, damit man noch zurückschieben kann (wie Webplayer)."""
+        self._cancel_player_gap_hold()
+
+        def _fire() -> None:
+            self._player_gap_timer = None
+            if self._player_scrubbing or self._page != "player":
+                return
+            try:
+                self._player_follow_scrub(force_seek=True, allow_nearest=True)
+            except Exception as exc:
+                log.debug("gap-hold: %s", exc)
+            self._dirty.set()
+
+        t = threading.Timer(float(self._PLAYER_GAP_HOLD_S), _fire)
+        t.daemon = True
+        self._player_gap_timer = t
+        t.start()
+
+    def _player_load_segs(self, rid: str) -> list[dict]:
+        self._sync_cfg_from_disk()
+        cfg = self._cfg_obj
+        raw = dict(self._raw_cfg or {})
+        if cfg is None:
+            return []
+        raw = dict(cfg.raw)
+        try:
+            return self._player_state.segments(raw, cfg, rid, load_waveforms=False)
+        except Exception:
+            return []
+
+    def _player_soft_snap(self, segs: list[dict]) -> None:
+        """Nah am Aufnahmebeginn einrasten (wie Webplayer settle), sonst Marker lassen."""
+        if not segs:
+            return
+        w = max(1, int(self.td.get("width", 480)) - 60)
+        ms_per_px = float(self._player_state.span_ms) / float(w)
+        tol_before = float(self._PLAYER_SNAP_PX) * ms_per_px
+        tol_inside = min(tol_before, float(self._PLAYER_SNAP_INSIDE_MS))
+        t_ms = int(self._player_state.t_ms)
+        on_seg = segment_at(segs, t_ms)
+        target: Optional[int] = None
+        for s in segs:
+            try:
+                start = int(s.get("start_ms") or 0)
+            except (TypeError, ValueError):
+                continue
+            d = start - t_ms
+            ok = d >= 0 and d <= tol_before or d < 0 and -d <= tol_inside
+            if not ok:
+                continue
+            if target is None or abs(d) < abs(target - t_ms):
+                target = start
+        # Auf einer Aufnahme: nicht zu einer anderen springen
+        if on_seg is not None and target is not None:
+            if int(on_seg.get("start_ms") or 0) != int(target):
+                target = None
+        if target is not None:
+            self._player_state.t_ms = int(target)
+
+    def _player_settle_after_scrub(self) -> None:
+        """Nach Loslassen: auf Segment spielen, in Lücke 1 s Pause bevor nächste Datei."""
+        self._cancel_player_gap_hold()
+        fp = self.file_player
+        st = fp.status() if fp else {}
+        was_active = bool(st.get("playing") or st.get("paused") or st.get("active"))
+        rid = str(self._player_state.active_relay or st.get("relay_id") or "")
+        if not rid:
+            rows = self._player_page_rows()
+            if rows:
+                rid = str(rows[0].get("id") or "")
+        segs = self._player_load_segs(rid) if rid else []
+        if segs:
+            self._player_soft_snap(segs)
+        where = self._player_follow_scrub(force_seek=True, allow_nearest=False)
+        if where == "gap" and was_active:
+            self._schedule_player_gap_hold()
+
+    def _player_follow_scrub(self, *, force_seek: bool = False, allow_nearest: bool = False) -> str:
+        """Bei Scrub: passende Aufnahme ansteuern oder File-Player pausieren.
+
+        Rückgabe: \"on_seg\" | \"gap\" | \"idle\"
+        allow_nearest nur nach Gap-Hold – sonst kann man in der Lücke nicht zurückspulen.
+        """
         fp = self.file_player
         if fp is None:
-            return
+            return "idle"
         st = fp.status()
         rid = str(self._player_state.active_relay or st.get("relay_id") or "")
         if not rid:
@@ -915,20 +1017,11 @@ class DisplayApp:
             if rows:
                 rid = str(rows[0].get("id") or "")
         if not rid:
-            return
+            return "idle"
         self._player_state.active_relay = rid
-        try:
-            from config_loader import load_config
-
-            cfg = load_config(self._config_path) if self._config_path else None
-            raw = dict(cfg.raw) if cfg is not None else dict(self._raw_cfg or {})
-            if cfg is None:
-                return
-            segs = self._player_state.segments(raw, cfg, rid)
-        except Exception:
-            return
+        segs = self._player_load_segs(rid)
         seg = segment_at(segs, self._player_state.t_ms)
-        if seg is None and (force_seek or allow_nearest):
+        if seg is None and allow_nearest:
             seg = nearest_segment(segs, self._player_state.t_ms)
             if seg is not None:
                 # Marker auf Segmentanfang setzen, damit Play hörbar startet
@@ -948,8 +1041,13 @@ class DisplayApp:
                 )
                 if not ok:
                     log.warning("FilePlayer play fehlgeschlagen: %s", fp.status().get("error"))
-        elif st.get("playing"):
-            fp.pause()
+            return "on_seg"
+        if st.get("playing") or st.get("active"):
+            try:
+                fp.pause()
+            except Exception:
+                pass
+        return "gap"
 
     def _stack_page_index(self) -> int:
         """Index im Swipe-Stack für die aktuelle Seite (player oder waterfall)."""
@@ -1044,7 +1142,7 @@ class DisplayApp:
 
         # Ende der aktuellen Aufnahme aus Cache / Marker
         after_ms = int(self._player_state.t_ms)
-        segs = self._player_state.segments(raw, cfg, rid)
+        segs = self._player_state.segments(raw, cfg, rid, load_waveforms=False)
         cur = None
         for s in segs:
             if path and str(s.get("path") or "") == path:
@@ -1066,7 +1164,7 @@ class DisplayApp:
             # Fenster nach vorne schieben und Index neu laden
             self._player_state.t_ms = after_ms + 1_000
             self._player_state.clear_cache()
-            segs = self._player_state.segments(raw, cfg, rid)
+            segs = self._player_state.segments(raw, cfg, rid, load_waveforms=False)
             nxt = _next_in(segs)
         if nxt is None or not nxt.get("path"):
             return False
@@ -1957,36 +2055,63 @@ class DisplayApp:
             rows = self._player_page_rows()
             segs_map: dict[str, list] = {}
             fp_st = self.file_player.status() if self.file_player else {}
-            # Marker der laufenden Aufnahme folgen
-            if interactive and fp_st.get("playing"):
+            # Während Scroll/Scrub/Swipe: leichte Balken statt Pixel-Wellenform
+            fast = (not interactive) or bool(
+                self._dragging
+                or self._player_scrubbing
+                or self._hdragging
+                or self._slide_anim
+                or abs(self._vel) >= 25
+            )
+            self._sync_cfg_from_disk()
+            cfg = self._cfg_obj
+            raw = dict(self._raw_cfg or {})
+            if cfg is not None:
+                raw = dict(cfg.raw)
+            # Marker der laufenden Aufnahme folgen (nicht während Scrub/Drag)
+            if interactive and (not fast) and fp_st.get("playing") and cfg is not None:
                 try:
                     rid_fp = str(fp_st.get("relay_id") or "")
                     path_fp = str(fp_st.get("path") or "")
                     pos_s = float(fp_st.get("position_s") or 0)
                     if rid_fp and path_fp:
-                        from config_loader import load_config
-
-                        cfg = load_config(self._config_path) if self._config_path else None
-                        raw = dict(cfg.raw) if cfg is not None else dict(self._raw_cfg or {})
-                        if cfg is not None:
-                            for seg in self._player_state.segments(raw, cfg, rid_fp):
-                                if seg.get("path") == path_fp:
-                                    self._player_state.t_ms = int(seg["start_ms"] + pos_s * 1000)
-                                    break
+                        for seg in self._player_state.segments(
+                            raw, cfg, rid_fp, load_waveforms=False
+                        ):
+                            if seg.get("path") == path_fp:
+                                self._player_state.t_ms = int(seg["start_ms"] + pos_s * 1000)
+                                break
                 except Exception:
                     pass
+            # Segmente nur für sichtbare Zeilen (+1 Puffer).
+            # Beim Wischen: keine Waveform-JSONs von NAS/USB lesen.
+            # Im Ruhezustand: Waveforms nach und nach (Budget), damit SPI nicht hängt.
+            wf_pending = False
             try:
-                from config_loader import load_config
-
-                cfg = load_config(self._config_path) if self._config_path else None
-                raw = dict(cfg.raw) if cfg is not None else dict(self._raw_cfg or {})
-                if cfg is not None:
-                    for row in rows:
+                if cfg is not None and rows:
+                    body_h, row_h, _ms = widgets.player_list_metrics(img.height, len(rows))
+                    first = max(0, int(self._player_scroll) // max(1, row_h))
+                    visible = max(2, (body_h + row_h - 1) // max(1, row_h)) + 1
+                    for row in rows[first : first + visible]:
                         rid = str(row.get("id") or "")
-                        if rid:
-                            segs_map[rid] = self._player_state.segments(raw, cfg, rid)
+                        if not rid:
+                            continue
+                        segs = self._player_state.segments(
+                            raw,
+                            cfg,
+                            rid,
+                            load_waveforms=False,
+                        )
+                        if not fast:
+                            self._player_state.attach_waveforms(segs, budget=4)
+                            if self._player_state.waveforms_pending(segs):
+                                wf_pending = True
+                        segs_map[rid] = segs
             except Exception as e:
                 log.debug("player segs: %s", e)
+            if interactive and wf_pending and not fast:
+                # Nächstes Frame lädt weitere Waveforms nach
+                self._dirty.set()
             clamped = widgets.draw_player_page(
                 img,
                 theme,
@@ -2000,6 +2125,7 @@ class DisplayApp:
                 file_relay=str(fp_st.get("relay_id") or ""),
                 hits=hits,
                 locale=loc,
+                fast=fast,
             )
             if interactive:
                 if abs(clamped - self._player_scroll) >= 1:
@@ -2223,7 +2349,13 @@ class DisplayApp:
             sliding = self._hdragging or self._slide_anim or abs(self._slide_x) > 0.5
             if animating or self._dragging or sliding or self._auto_scroll_to is not None:
                 self._dirty.clear()
-                time.sleep(0.008 if sliding else 0.005)
+                # Player-Wellenform ist teuer: max. ~20 fps, sonst SPI-Timeout/Recover
+                if self._page == "player" or (
+                    self._slide_to is not None and self._slide_to[0] == "player"
+                ):
+                    time.sleep(0.05)
+                else:
+                    time.sleep(0.008 if sliding else 0.005)
             elif self._page == "analyze":
                 # ~20–25 fps: Audioanalyse soll dem Signal folgen
                 self._dirty.wait(0.04)

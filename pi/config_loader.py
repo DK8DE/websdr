@@ -130,8 +130,10 @@ def _normalize_receivers(raw: dict[str, Any]) -> list[dict[str, Any]]:
             entry = deepcopy(r)
             entry["id"] = rid
             entry.setdefault("enabled", True)
+            entry.setdefault("name", "")
             entry.setdefault("driver", "rtl-sdr")
             entry.setdefault("device_index", i)
+            entry.setdefault("usb_path", "")
             out.append(entry)
         return out
     sdr = deepcopy(raw.get("sdr") or {})

@@ -14,6 +14,7 @@ from __future__ import annotations
 import threading
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Callable, Optional
 
 import numpy as np
@@ -33,6 +34,9 @@ _DRIVER_LABELS = {
 # Soapy setGain-Stufen (LNA/VGA/AMP) sinnvoll
 STAGE_GAIN_DRIVERS = frozenset({"hackrf", "airspy", "airspyhf"})
 
+# Seriennummern, die bei RTL oft identisch sind → kein zuverlässiger Hotplug-Match
+GENERIC_SDR_SERIALS = frozenset({"", "?", "00000000", "00000001"})
+
 
 @dataclass
 class SdrDeviceInfo:
@@ -43,6 +47,8 @@ class SdrDeviceInfo:
     label: str
     driver: str = "rtl-sdr"
     vendor_product: str = ""
+    missing: bool = False  # konfiguriert, aber derzeit nicht angeschlossen
+    usb_path: str = ""  # z. B. "1-1.2" (physischer Port, stabiler als SN)
 
 
 @dataclass
@@ -72,6 +78,59 @@ def uses_stage_gains(driver: str) -> bool:
     return normalize_driver(driver) in STAGE_GAIN_DRIVERS
 
 
+def serial_usable(serial: str) -> bool:
+    """True, wenn die SN als eindeutiger Hotplug-Match taugt."""
+    return str(serial or "").strip() not in GENERIC_SDR_SERIALS
+
+
+def _sysfs_usb_paths_for_vendor(vendor_hex: str) -> list[str]:
+    """
+    USB-Port-Pfade aus sysfs (z. B. '1-1.2'), sortiert nach Bus/Adresse.
+    vendor_hex ohne 0x, kleingeschrieben (RTL: 0bda).
+    """
+    root = Path("/sys/bus/usb/devices")
+    if not root.is_dir():
+        return []
+    rows: list[tuple[int, int, str]] = []
+    want = vendor_hex.lower().strip()
+    for node in root.iterdir():
+        name = node.name
+        # Nur echte Geräte-Knoten (Bus-Port), keine Interface-Einträge (1-1.2:1.0)
+        if ":" in name or name.startswith("usb"):
+            continue
+        try:
+            vend = (node / "idVendor").read_text(encoding="utf-8").strip().lower()
+        except OSError:
+            continue
+        if vend != want:
+            continue
+        try:
+            bus = int((node / "busnum").read_text(encoding="utf-8").strip())
+            addr = int((node / "devnum").read_text(encoding="utf-8").strip())
+        except (OSError, ValueError):
+            bus, addr = 0, 0
+        rows.append((bus, addr, name))
+    rows.sort(key=lambda t: (t[0], t[1]))
+    return [p for _, _, p in rows]
+
+
+def _format_device_label(
+    *,
+    nice: str,
+    index: int,
+    serial: str,
+    usb_path: str = "",
+) -> str:
+    parts = [f"{nice} #{index}"]
+    if usb_path:
+        parts.append(f"USB {usb_path}")
+    ser = str(serial or "").strip()
+    if ser and ser != "?":
+        sn = ser[-8:] if len(ser) > 8 else ser
+        parts.append(f"SN {sn}")
+    return " · ".join(parts)
+
+
 def list_rtl_devices() -> list[SdrDeviceInfo]:
     """Angeschlossene RTL-SDR auflisten."""
     try:
@@ -85,17 +144,20 @@ def list_rtl_devices() -> list[SdrDeviceInfo]:
     except Exception:
         return []
 
+    usb_paths = _sysfs_usb_paths_for_vendor("0bda")
     out: list[SdrDeviceInfo] = []
     for i, ser in enumerate(serials):
-        # SN oft nicht eindeutig (viele Sticks = 00000001) – Index ist der Schlüssel
+        # SN oft nicht eindeutig (viele Sticks = 00000001) – Index (+ USB-Pfad) ist der Schlüssel
         ser_s = str(ser or "").strip() or "?"
+        usb = usb_paths[i] if i < len(usb_paths) else ""
         out.append(
             SdrDeviceInfo(
                 index=i,
                 serial=ser_s,
-                label=f"RTL-SDR #{i} · SN {ser_s}",
+                label=_format_device_label(nice="RTL-SDR", index=i, serial=ser_s, usb_path=usb),
                 driver="rtl-sdr",
                 vendor_product="RTL2832U",
+                usb_path=usb,
             )
         )
     return out
@@ -127,19 +189,24 @@ def list_soapy_devices() -> list[SdrDeviceInfo]:
         serial = str(args.get("serial") or "").strip()
         ser_s = serial or f"{drv}-{idx}"
         nice = _DRIVER_LABELS.get(drv, drv)
-        base = str(args.get("label") or "").strip() or f"{nice} #{idx}"
-        if f"#{idx}" not in base and f"# {idx}" not in base:
-            sn_bit = ""
-            if serial:
-                sn_bit = f" · SN {serial[-8:]}" if len(serial) > 8 else f" · SN {serial}"
-            base = f"{nice} #{idx}{sn_bit}"
+        usb = str(
+            args.get("device")
+            or args.get("usb")
+            or args.get("path")
+            or ""
+        ).strip()
+        # Soapy device= oft Produktname, kein Port – nur kurze Pfad-ähnliche Werte übernehmen
+        if usb and (" " in usb or len(usb) > 24 or not any(ch.isdigit() for ch in usb)):
+            usb = ""
+        label = _format_device_label(nice=nice, index=idx, serial=serial or ser_s, usb_path=usb)
         out.append(
             SdrDeviceInfo(
                 index=idx,
                 serial=ser_s,
-                label=base,
+                label=label,
                 driver=drv,
                 vendor_product=str(args.get("device") or args.get("label") or nice),
+                usb_path=usb,
             )
         )
     return out

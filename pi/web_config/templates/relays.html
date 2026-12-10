@@ -21,7 +21,8 @@
           <div class="relay-title">
             <code class="relay-id">{{ r.id }}</code>
             <strong>{{ r.name }}</strong>
-            <span class="muted">{{ '%.3f'|format(r.frequency_hz/1e6) }} MHz · {{ (r.modulation or 'nfm')|upper }} · {{ r.receiver or default_receiver }}</span>
+            <span class="muted">{{ '%.3f'|format(r.frequency_hz/1e6) }} MHz · {{ (r.modulation or 'nfm')|upper }} · {{ r.receiver_label or r.receiver or default_receiver }}</span>
+            {% if r.receiver_missing %}<span class="badge warn">{{ _('sdr.device_missing') }}</span>{% endif %}
           </div>
           <div class="relay-meta muted">
             HP {{ r.filter.highpass_hz }} /

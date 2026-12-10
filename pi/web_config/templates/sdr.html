@@ -7,12 +7,17 @@
   <p class="muted">{{ _('sdr.serial_dup_help') }}</p>
   <p class="muted">{{ _('sdr.soapy_help') }}</p>
 
+  <form method="get" class="form-inline" style="margin:0.75rem 0; gap:0.75rem; align-items:center">
+    <button class="btn secondary" type="submit" name="refresh" value="1">{{ _('sdr.refresh_devices') }}</button>
+    <span class="muted">{{ _('sdr.refresh_help') }}</span>
+  </form>
+
   {% if not receivers %}
   <p class="muted" style="margin:0.75rem 0">{{ _('sdr.empty_state') }}</p>
   {% endif %}
 
   {% for rx in receivers %}
-  <form method="post" class="rx-panel" data-driver="{{ rx.driver }}">
+  <form method="post" class="rx-panel{% if rx.device_missing %} rx-panel-missing{% endif %}" data-driver="{{ rx.driver }}">
     <input type="hidden" name="rx_id" value="{{ rx.id }}">
     <input type="hidden" name="driver" class="rx-driver" value="{{ rx.driver }}">
 
@@ -20,7 +25,11 @@
       <div>
         <strong>{{ _('sdr.receiver') }}</strong>
         <code>{{ rx.id }}</code>
+        {% if rx.name %}<span class="muted">{{ rx.name }}</span>{% endif %}
         <span class="badge {% if rx.enabled %}on{% else %}off{% endif %} rx-driver-badge">{{ rx.driver }}</span>
+        {% if rx.device_missing %}
+        <span class="badge warn" title="{{ _('sdr.device_missing_help') }}">{{ _('sdr.device_missing') }}</span>
+        {% endif %}
       </div>
       <label class="row-check rx-enabled">
         <input type="checkbox" name="enabled" value="1" {% if rx.enabled %}checked{% endif %}>
@@ -29,13 +38,18 @@
     </div>
 
     <div class="form-grid">
+      <label class="rx-span-2">{{ _('sdr.rx_name') }}
+        <input name="rx_name" type="text" maxlength="40" value="{{ rx.name or '' }}"
+               placeholder="{{ _('sdr.rx_name_ph') }}">
+      </label>
       <label class="rx-span-2">{{ _('sdr.device') }}
         <select name="device_pick" class="rx-device-pick" required>
           <option value="">{{ _('sdr.pick') }}</option>
           {% for d in rx.device_choices %}
           <option value="{{ d.driver }}|{{ d.index }}|{{ d.serial }}"
                   data-driver="{{ d.driver }}"
-                  {% if rx.driver == d.driver and (rx.device_index|int) == d.index %}selected{% endif %}>
+                  {% if d.missing and rx.device_missing %}selected
+                  {% elif not rx.device_missing and rx.driver == d.driver and (rx.device_index|int) == d.index %}selected{% endif %}>
             {{ d.label }}
           </option>
           {% endfor %}
@@ -95,8 +109,12 @@
   <form method="post" class="rx-add-form" style="margin-top:0.75rem">
     <input type="hidden" name="action" value="add_receiver">
     <div class="form-inline">
+      <label>{{ _('sdr.rx_name') }}
+        <input name="rx_name" type="text" maxlength="40" value=""
+               placeholder="{{ _('sdr.rx_name_ph') }}" {% if not free_devices %}disabled{% endif %}>
+      </label>
       <label>{{ _('sdr.add_device') }}
-        <select name="device_pick" required {% if not free_devices or rx_busy %}disabled{% endif %}>
+        <select name="device_pick" required {% if not free_devices %}disabled{% endif %}>
           <option value="">{{ _('sdr.pick_free') }}</option>
           {% for d in free_devices %}
           <option value="{{ d.driver }}|{{ d.index }}|{{ d.serial }}">{{ d.label }}</option>
@@ -104,12 +122,12 @@
         </select>
       </label>
       <button class="btn secondary" type="submit"
-              {% if not free_devices or rx_busy %}disabled{% endif %}>{{ _('sdr.add_receiver') }}</button>
+              {% if not free_devices %}disabled{% endif %}>{{ _('sdr.add_receiver') }}</button>
     </div>
-    {% if rx_busy %}
-    <p class="muted">{{ _('sdr.add_busy_hint') }}</p>
-    {% elif not free_devices %}
+    {% if not free_devices %}
     <p class="muted">{{ _('sdr.add_none_free') }}</p>
+    {% elif rx_busy %}
+    <p class="muted">{{ _('sdr.add_restart_hint') }}</p>
     {% endif %}
   </form>
 </div>

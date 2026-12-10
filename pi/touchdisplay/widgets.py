@@ -845,7 +845,7 @@ def draw_control_page(
     tr_on = bool(tr.get("enabled", True)) or remote
     uo = upload_open if isinstance(upload_open, dict) else {}
 
-    power_h = 52
+    power_h = 36
     st_h = h - pad - power_h - gap - y
     draw.rounded_rectangle([pad, y, w - pad, y + st_h], radius=10, fill=card, outline=line, width=1)
     half = (w - pad * 2) // 2
@@ -891,11 +891,11 @@ def draw_control_page(
     py0 = h - pad - power_h
     reboot_box = (pad, py0, pad + bw, h - pad)
     off_box = (pad + bw + gap, py0, w - pad, h - pad)
-    draw.rounded_rectangle(list(reboot_box), radius=12, fill=btn_fill, outline=btn_line, width=2)
-    draw_text_centered(draw, reboot_box, _t(locale, "lcd.reboot"), theme.font_xl, btn_text)
+    draw.rounded_rectangle(list(reboot_box), radius=10, fill=btn_fill, outline=btn_line, width=1)
+    draw_text_centered(draw, reboot_box, _t(locale, "lcd.reboot"), theme.font_name, btn_text)
     _rect_hit("pi_reboot", reboot_box)
-    draw.rounded_rectangle(list(off_box), radius=12, fill=err_col)
-    draw_text_centered(draw, off_box, _t(locale, "lcd.poweroff"), theme.font_xl, (255, 255, 255))
+    draw.rounded_rectangle(list(off_box), radius=10, fill=err_col)
+    draw_text_centered(draw, off_box, _t(locale, "lcd.poweroff"), theme.font_name, (255, 255, 255))
     _rect_hit("pi_poweroff", off_box)
 
     # --- Sicherheitsabfrage ---
@@ -1226,8 +1226,12 @@ def draw_player_page(
     file_relay: str,
     hits: list[HitRect],
     locale: str = "de",
+    fast: bool = False,
 ) -> int:
-    """Eine scrollbare Player-Liste; 2 große Zeilen sichtbar. Gibt begrenzten Scroll zurück."""
+    """Eine scrollbare Player-Liste; 2 große Zeilen sichtbar. Gibt begrenzten Scroll zurück.
+
+    fast=True: nur Segment-Balken (kein RMS-Wellenform) – für Scroll/Scrub/Swipe.
+    """
     from datetime import datetime, timezone
 
     draw = ImageDraw.Draw(img)
@@ -1445,8 +1449,13 @@ def draw_player_page(
                 playing_seg = playing_here and s0 <= t_ms < s1
                 width_px = x_b - x_a
                 rms = seg.get("rms")
-                if width_px < SMALL_SEG_PX or not isinstance(rms, list) or not rms:
-                    # wie Web: schmale/fehlende Waveform → Balken
+                # Beim Wischen/Scrubben: nur Balken – Pixel-Wellenform ist zu teuer für den Pi
+                if (
+                    fast
+                    or width_px < SMALL_SEG_PX
+                    or not isinstance(rms, list)
+                    or not rms
+                ):
                     col = brand if playing_seg else accent
                     draw.rectangle([x_a, ty0 + 3, x_b, ty1 - 3], fill=col)
                     continue
@@ -1462,9 +1471,11 @@ def draw_player_page(
                 full_x0 = tx0 + (s0 - t0) / span * tw
                 full_x1 = tx0 + (s1 - t0) / span * tw
                 full_w = max(1.0, full_x1 - full_x0)
-                for px in range(x_a, x_b):
+                # Jeden 2. Pixel reicht auf 480 px Breite und halbiert die Draw-Kosten
+                step = 2
+                for px in range(x_a, x_b, step):
                     i0 = max(0, int(((px - full_x0) / full_w) * n))
-                    i1 = min(n, max(i0 + 1, int(((px + 1 - full_x0) / full_w) * n)))
+                    i1 = min(n, max(i0 + 1, int(((px + step - full_x0) / full_w) * n)))
                     v = 0.0
                     for i in range(i0, i1):
                         try:
@@ -1473,11 +1484,15 @@ def draw_player_page(
                             rv = 0.0
                         if rv > v:
                             v = rv
-                    h = wave_height(v)
-                    half = max(1, int(h * amp))
+                    hh = wave_height(v)
+                    half_h = max(1, int(hh * amp))
                     played = playing_seg and px < mx
                     col = accent if played else wave_col
-                    draw.line([(px, mid_y - half), (px, mid_y + half)], fill=col, width=1)
+                    draw.line(
+                        [(px, mid_y - half_h), (px, mid_y + half_h)],
+                        fill=col,
+                        width=step,
+                    )
             draw.rectangle([mx, ty0, mx + 2, ty1], fill=theme.rgb("marker"))
 
         y += row_h

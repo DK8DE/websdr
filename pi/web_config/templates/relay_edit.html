@@ -19,14 +19,17 @@
 
         <label for="receiver">{{ _('relay_edit.receiver') }}</label>
         <select id="receiver" name="receiver">
-          <option value="">{{ _('relay_edit.receiver_default') }}</option>
           {% for rx in receivers %}
-          <option value="{{ rx.id }}" {% if relay.receiver == rx.id %}selected{% endif %}>
-            {{ rx.id }} · {{ rx.driver }}{% if not rx.enabled %} ({{ _('common.off') }}){% endif %}
+          <option value="{{ rx.id }}"
+                  {% if relay.receiver == rx.id or (not relay.receiver and loop.first) %}selected{% endif %}>
+            {{ rx.label or (rx.id ~ ' · ' ~ rx.driver) }}
           </option>
           {% endfor %}
         </select>
         <p class="muted">{{ _('relay_edit.receiver_help') }}</p>
+        {% if receiver_missing %}
+        <p class="flash warn" style="margin:0.5rem 0">{{ _('relay_edit.receiver_missing') }}</p>
+        {% endif %}
 
         <label for="modulation">{{ _('relay_edit.modulation') }}</label>
         <select id="modulation" name="modulation">

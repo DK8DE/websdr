@@ -366,20 +366,61 @@ class PlayerPageState:
         self._wf_cache[path] = rms
         return rms
 
-    def segments(self, raw: dict, cfg, relay_id: str) -> list[dict[str, Any]]:
+    def segments(
+        self,
+        raw: dict,
+        cfg,
+        relay_id: str,
+        *,
+        load_waveforms: bool = True,
+        waveform_budget: int = 8,
+    ) -> list[dict[str, Any]]:
+        """Segmente im Zeitfenster. Waveforms optional / budgetiert (NAS ist langsam)."""
         key = relay_id
         cached = self._seg_cache.get(key)
         # Cache invalidieren wenn Fenster weit gewandert
         if cached is not None:
             ct, cspan, segs = cached
             if abs(ct - self.t_ms) < self.span_ms // 4 and cspan == self.span_ms:
+                if load_waveforms:
+                    self.attach_waveforms(segs, budget=waveform_budget)
                 return segs
         segs = load_segments_for_relay(raw, cfg, relay_id, self.t_ms, self.span_ms)
-        # Waveforms für sichtbare Segmente vorab laden (einmalig gecacht)
-        for s in segs:
-            s["rms"] = self.waveform_rms(str(s.get("waveform_path") or ""))
         self._seg_cache[key] = (self.t_ms, self.span_ms, segs)
+        if load_waveforms:
+            self.attach_waveforms(segs, budget=waveform_budget)
         return segs
+
+    def attach_waveforms(self, segs: list[dict[str, Any]], *, budget: int = 8) -> int:
+        """Fehlende RMS nachladen. budget = max. neue Dateilesungen (Cache zählt nicht)."""
+        loaded = 0
+        for s in segs:
+            if not isinstance(s, dict):
+                continue
+            if s.get("rms") is not None:
+                continue
+            path = str(s.get("waveform_path") or "")
+            if not path:
+                continue
+            if path in self._wf_cache:
+                s["rms"] = self._wf_cache[path]
+                continue
+            if loaded >= max(0, int(budget)):
+                break
+            s["rms"] = self.waveform_rms(path)
+            loaded += 1
+        return loaded
+
+    def waveforms_pending(self, segs: list[dict[str, Any]]) -> bool:
+        """True, wenn noch Segmente ohne RMS aber mit Waveform-Pfad existieren."""
+        for s in segs:
+            if not isinstance(s, dict):
+                continue
+            if s.get("rms") is not None:
+                continue
+            if str(s.get("waveform_path") or ""):
+                return True
+        return False
 
     def clear_cache(self) -> None:
         self._seg_cache.clear()

@@ -80,6 +80,7 @@ from sdr_device import (  # noqa: E402
     list_rtl_devices,
     list_sdr_devices,
     normalize_driver,
+    serial_usable,
     validate_center_with_offset,
 )
 from storage_nas import (  # noqa: E402
@@ -1020,6 +1021,164 @@ def _occupied_device_keys(receivers: list[dict], exclude_id: str | None = None) 
     return used
 
 
+def _scan_live_sdr_devices() -> list:
+    """USB/Soapy neu abfragen (ohne Stub)."""
+    try:
+        return list_sdr_devices()
+    except Exception:
+        try:
+            return list_rtl_devices()
+        except Exception:
+            return []
+
+
+def _match_live_device(rx: dict, devices: list):
+    """Bestes Live-Gerät für einen Empfänger oder None."""
+    drv = normalize_driver(str(rx.get("driver") or "rtl-sdr"))
+    idx = int(rx.get("device_index") or 0)
+    ser = str(rx.get("serial") or "").strip()
+    usb = str(rx.get("usb_path") or "").strip()
+    same_drv = [
+        d
+        for d in (devices or [])
+        if normalize_driver(getattr(d, "driver", "") or "rtl-sdr") == drv
+    ]
+    if not same_drv:
+        return None
+    # 1) USB-Pfad (bei doppelter SN am zuverlässigsten)
+    if usb:
+        for d in same_drv:
+            if str(getattr(d, "usb_path", "") or "").strip() == usb:
+                return d
+    # 2) Eindeutige Seriennummer
+    if serial_usable(ser):
+        hits = [d for d in same_drv if str(getattr(d, "serial", "") or "").strip() == ser]
+        if len(hits) == 1:
+            return hits[0]
+    # 3) Geräteindex (Öffnungsschlüssel)
+    for d in same_drv:
+        if int(getattr(d, "index", -1)) == idx:
+            dser = str(getattr(d, "serial", "") or "").strip()
+            if serial_usable(ser) and serial_usable(dser) and ser != dser:
+                continue
+            return d
+    return None
+
+
+def _rx_device_connected(rx: dict, devices: list) -> bool:
+    """True, wenn das zugeordnete Gerät aktuell angeschlossen ist."""
+    return _match_live_device(rx, devices) is not None
+
+
+def _apply_device_identity(target: dict, *, drv: str, idx: int, ser: str, usb_path: str = "") -> None:
+    target["driver"] = normalize_driver(drv)
+    target["device_index"] = int(idx)
+    target["serial"] = ser
+    if usb_path:
+        target["usb_path"] = usb_path
+    elif "usb_path" not in target:
+        target["usb_path"] = ""
+
+
+def _usb_path_from_pick(drv: str, idx: int, devices: list | None = None) -> str:
+    for d in devices or _scan_live_sdr_devices():
+        if normalize_driver(getattr(d, "driver", "") or "rtl-sdr") != normalize_driver(drv):
+            continue
+        if int(getattr(d, "index", -1)) == int(idx):
+            return str(getattr(d, "usb_path", "") or "").strip()
+    return ""
+
+
+def _receiver_display_label(rx: dict, *, missing: bool = False) -> str:
+    """Kurzlabel für Relais-Dropdown/Liste."""
+    loc = getattr(g, "locale", "de")
+    rid = str(rx.get("id") or "?")
+    name = str(rx.get("name") or "").strip()
+    drv = normalize_driver(str(rx.get("driver") or "rtl-sdr"))
+    idx = int(rx.get("device_index") or 0)
+    usb = str(rx.get("usb_path") or "").strip()
+    parts = [rid]
+    if name:
+        parts.append(name)
+    bits = [f"{drv} #{idx}"]
+    if usb:
+        bits.append(f"USB {usb}")
+    parts.append(" · ".join(bits))
+    label = " · ".join(parts)
+    if not bool(rx.get("enabled", True)):
+        label += f" ({i18n_t('common.off', loc)})"
+    if missing:
+        label += f" ({i18n_t('sdr.device_missing_label', loc)})"
+    return label
+
+
+def _disable_relays_for_receiver(raw: dict, rid: str) -> int:
+    """Relais mit receiver=rid deaktivieren. Rückgabe: Anzahl neu deaktivierter."""
+    rid = (rid or "").strip()
+    if not rid:
+        return 0
+    n = 0
+    for entry in raw.get("relays") or []:
+        if not isinstance(entry, dict):
+            continue
+        if str(entry.get("receiver") or "").strip() != rid:
+            continue
+        if bool(entry.get("enabled", True)):
+            entry["enabled"] = False
+            n += 1
+    return n
+
+
+def _heal_orphan_relay_receivers(raw: dict, receivers: list[dict]) -> int:
+    """
+    Verwaiste receiver-IDs (z. B. Legacy „rtl“) auf Default-Empfänger setzen.
+    Rückgabe: Anzahl geheilter Relais.
+    """
+    valid = {str(r.get("id") or "").strip() for r in receivers if str(r.get("id") or "").strip()}
+    if not valid:
+        return 0
+    default = next(iter(valid))
+    for r in receivers:
+        if r.get("enabled", True):
+            default = str(r.get("id") or default)
+            break
+    n = 0
+    for entry in raw.get("relays") or []:
+        if not isinstance(entry, dict):
+            continue
+        cur = str(entry.get("receiver") or "").strip()
+        if cur and cur in valid:
+            continue
+        if cur != default:
+            entry["receiver"] = default
+            n += 1
+        elif not cur:
+            entry["receiver"] = default
+            n += 1
+    return n
+
+
+def _auto_disable_relays_for_missing_devices(
+    raw: dict,
+    receivers: list[dict],
+    devices: list,
+) -> list[str]:
+    """
+    Aktive Relais deaktivieren, deren Empfänger-Gerät fehlt.
+    Rückgabe: Empfänger-IDs, für die Relais abgeschaltet wurden.
+    """
+    hit: list[str] = []
+    for rx in receivers:
+        rid = str(rx.get("id") or "").strip()
+        if not rid:
+            continue
+        if _rx_device_connected(rx, devices):
+            continue
+        if _disable_relays_for_receiver(raw, rid):
+            hit.append(rid)
+    return hit
+
+
 def _next_rx_id(receivers: list[dict]) -> str:
     used = {str(r.get("id")) for r in receivers}
     n = 1
@@ -1068,30 +1227,33 @@ def _sync_legacy_sdr(raw: dict) -> None:
     }
 
 
-def _list_connected_devices(*, rx_busy: bool, receivers: list[dict]):
-    """Angeschlossene SDR-Geräte; bei laufendem Empfang nur Stub der konfigurierten."""
-    if rx_busy:
-        from sdr_device import SdrDeviceInfo
+def _list_connected_devices(
+    *,
+    rx_busy: bool,
+    receivers: list[dict],
+    force_live: bool = False,
+):
+    """Angeschlossene SDR-Geräte. Bevorzugt Live-Scan; Stub nur wenn Scan leer und Empfang läuft."""
+    live = _scan_live_sdr_devices()
+    if live or force_live or not rx_busy:
+        return live
+    from sdr_device import SdrDeviceInfo
 
-        devices = []
-        for rx in receivers:
-            ser = str(rx.get("serial") or "").strip()
-            idx = int(rx.get("device_index") or 0)
-            drv = normalize_driver(str(rx.get("driver") or "rtl-sdr"))
-            label = f"{drv} #{idx}" + (f" · SN {ser}" if ser else "") + " (in Betrieb)"
-            devices.append(
-                SdrDeviceInfo(
-                    index=idx,
-                    serial=ser or "?",
-                    label=label,
-                    driver=drv,
-                )
+    devices = []
+    for rx in receivers:
+        ser = str(rx.get("serial") or "").strip()
+        idx = int(rx.get("device_index") or 0)
+        drv = normalize_driver(str(rx.get("driver") or "rtl-sdr"))
+        label = f"{drv} #{idx}" + (f" · SN {ser}" if ser else "") + " (in Betrieb)"
+        devices.append(
+            SdrDeviceInfo(
+                index=idx,
+                serial=ser or "?",
+                label=label,
+                driver=drv,
             )
-        return devices
-    try:
-        return list_sdr_devices()
-    except Exception:
-        return list_rtl_devices()
+        )
+    return devices
 
 
 @app.route("/sdr", methods=["GET", "POST"])
@@ -1116,13 +1278,14 @@ def sdr_settings():
             if _rx_device_key(drv, idx) in occupied:
                 _flash("flash.sdr_rx_device_busy", "err")
                 return redirect(url_for("sdr_settings"))
+            usb = _usb_path_from_pick(drv, idx)
             entry: dict = {
                 "id": _next_rx_id(receivers),
+                "name": (request.form.get("rx_name") or "").strip(),
                 "enabled": True,
-                "device_index": idx,
-                "serial": ser,
             }
             _apply_driver_presets(entry, drv)
+            _apply_device_identity(entry, drv=drv, idx=idx, ser=ser, usb_path=usb)
             receivers.append(entry)
             raw["receivers"] = receivers
             _sync_legacy_sdr(raw)
@@ -1137,11 +1300,14 @@ def sdr_settings():
             if not any(str(r.get("id")) == rid for r in receivers):
                 _flash("flash.sdr_rx_missing", "err")
             else:
+                disabled_n = _disable_relays_for_receiver(raw, rid)
                 raw["receivers"] = [r for r in receivers if str(r.get("id")) != rid]
                 _sync_legacy_sdr(raw)
                 cfg.raw = raw
                 save_config(cfg, CONFIG_PATH)
                 _flash("flash.sdr_rx_deleted", "ok")
+                if disabled_n:
+                    _flash("flash.sdr_relays_disabled", "warn", n=disabled_n, id=rid)
                 mark_restart_needed("Empfänger entfernt")
             return redirect(url_for("sdr_settings"))
 
@@ -1171,6 +1337,7 @@ def sdr_settings():
             _flash("flash.sdr_rx_missing", "err")
             return redirect(url_for("sdr_settings"))
         target["enabled"] = "enabled" in request.form
+        target["name"] = (request.form.get("rx_name") or target.get("name") or "").strip()
         pick = (request.form.get("device_pick") or "").strip()
         parsed = _parse_device_pick(pick)
         old_key = _rx_device_key(str(target.get("driver") or "rtl-sdr"), int(target.get("device_index") or 0))
@@ -1183,10 +1350,8 @@ def sdr_settings():
             new_key = _rx_device_key(drv, idx)
             if new_key != old_key:
                 _apply_driver_presets(target, drv)
-            else:
-                target["driver"] = drv
-            target["device_index"] = idx
-            target["serial"] = ser
+            usb = _usb_path_from_pick(drv, idx)
+            _apply_device_identity(target, drv=drv, idx=idx, ser=ser, usb_path=usb)
         else:
             # Fallback: Treiber aus Hidden-Feld (sollte selten nötig sein)
             target["driver"] = normalize_driver(request.form.get("driver") or target.get("driver") or "rtl-sdr")
@@ -1242,11 +1407,68 @@ def sdr_settings():
         mark_restart_needed("SDR-Einstellungen geändert")
         return redirect(url_for("sdr_settings"))
 
+    # Geräte aktualisieren (Hotplug): Live-Scan erzwingen und Flash anzeigen
+    if request.args.get("refresh"):
+        devices = _list_connected_devices(
+            rx_busy=False, receivers=cfg.receivers, force_live=True
+        )
+        raw = deepcopy(cfg.raw)
+        receivers = _receivers_raw(raw)
+        healed = _heal_orphan_relay_receivers(raw, receivers)
+        disabled_ids = _auto_disable_relays_for_missing_devices(raw, receivers, devices)
+        # usb_path an Live-Match nachziehen
+        for rx in receivers:
+            live = _match_live_device(rx, devices)
+            if live is not None:
+                usb = str(getattr(live, "usb_path", "") or "").strip()
+                if usb:
+                    rx["usb_path"] = usb
+                # Index/SN an aktuelles Match anpassen (Stick an anderem Slot)
+                rx["device_index"] = int(getattr(live, "index", rx.get("device_index") or 0))
+                rx["serial"] = str(getattr(live, "serial", "") or rx.get("serial") or "")
+        raw["receivers"] = receivers
+        _sync_legacy_sdr(raw)
+        cfg.raw = raw
+        save_config(cfg, CONFIG_PATH)
+        _flash("flash.sdr_devices_refreshed", "ok", n=len(devices))
+        if healed:
+            _flash("flash.sdr_receivers_healed", "ok", n=healed)
+        if disabled_ids:
+            _flash(
+                "flash.sdr_relays_disabled_missing",
+                "warn",
+                ids=", ".join(disabled_ids),
+            )
+            mark_restart_needed("Relais wegen fehlendem SDR deaktiviert")
+        return redirect(url_for("sdr_settings"))
+
     # Nur „busy“, wenn Empfang wirklich Geräte halten kann.
     # Frische Installation: multi-rx.service ist active, aber ohne Empfänger/Relais
     # pausiert – trotzdem Geräte auflisten (sonst bleibt das Dropdown leer).
     rx_busy = _service_active() == "active" and bool(cfg.enabled_receivers)
     devices = _list_connected_devices(rx_busy=rx_busy, receivers=cfg.receivers)
+
+    # Orphan-IDs und fehlende Geräte: einmalig heilen/deaktivieren (ohne Endlos-Redirect)
+    raw_fix = deepcopy(cfg.raw)
+    receivers_fix = _receivers_raw(raw_fix)
+    healed = _heal_orphan_relay_receivers(raw_fix, receivers_fix)
+    disabled_ids = _auto_disable_relays_for_missing_devices(raw_fix, receivers_fix, devices)
+    if healed or disabled_ids:
+        raw_fix["receivers"] = receivers_fix
+        _sync_legacy_sdr(raw_fix)
+        cfg.raw = raw_fix
+        save_config(cfg, CONFIG_PATH)
+        if healed:
+            _flash("flash.sdr_receivers_healed", "ok", n=healed)
+        if disabled_ids:
+            _flash(
+                "flash.sdr_relays_disabled_missing",
+                "warn",
+                ids=", ".join(disabled_ids),
+            )
+            mark_restart_needed("Relais wegen fehlendem SDR deaktiviert")
+        return redirect(url_for("sdr_settings"))
+
     occupied = _occupied_device_keys(
         [{"id": r.get("id"), "driver": r.get("driver"), "device_index": r.get("device_index")} for r in cfg.receivers]
     )
@@ -1275,10 +1497,12 @@ def sdr_settings():
     for rx in cfg.receivers:
         v = dict(rx)
         v.setdefault("id", "rx1")
+        v.setdefault("name", "")
         v.setdefault("enabled", True)
         v["driver"] = normalize_driver(str(v.get("driver") or "rtl-sdr"))
         v.setdefault("device_index", 0)
         v.setdefault("serial", "")
+        v.setdefault("usb_path", "")
         v.setdefault("hardware_offset_hz", 0)
         v.setdefault("ppm", 0)
         v.setdefault("gain_db", 40.2)
@@ -1290,29 +1514,44 @@ def sdr_settings():
         v.setdefault("center_freq_hz", None)
         v.setdefault("block_ms", 100)
         # Geräteauswahl: aktuelles Gerät + noch freie
+        live = _match_live_device(v, devices)
+        if live is not None and not str(v.get("usb_path") or "").strip():
+            v["usb_path"] = str(getattr(live, "usb_path", "") or "")
         cur_key = _rx_device_key(v["driver"], int(v.get("device_index") or 0))
+        connected = live is not None
+        v["device_missing"] = not connected
         choices = [
             d
             for d in devices
             if _rx_device_key(d.driver, d.index) == cur_key
             or _rx_device_key(d.driver, d.index) not in occupied
         ]
-        if not any(_rx_device_key(d.driver, d.index) == cur_key for d in choices):
+        # Zugeordnetes Gerät fehlt (abgezogen) → Stub in der Liste behalten und markieren
+        if not connected or not any(_rx_device_key(d.driver, d.index) == cur_key for d in choices):
             from sdr_device import SdrDeviceInfo
 
             ser = str(v.get("serial") or "").strip()
             idx = int(v.get("device_index") or 0)
-            choices.insert(
-                0,
-                SdrDeviceInfo(
-                    index=idx,
-                    serial=ser or "?",
-                    label=f"{v['driver']} #{idx}"
-                    + (f" · SN {ser}" if ser else "")
-                    + " (nicht erkannt)",
-                    driver=v["driver"],
-                ),
-            )
+            usb = str(v.get("usb_path") or "").strip()
+            if not any(_rx_device_key(d.driver, d.index) == cur_key for d in choices):
+                loc = getattr(g, "locale", "de")
+                missing_lbl = i18n_t("sdr.device_missing_label", loc)
+                stub_bits = [f"{v['driver']} #{idx}"]
+                if usb:
+                    stub_bits.append(f"USB {usb}")
+                if ser:
+                    stub_bits.append(f"SN {ser}")
+                choices.insert(
+                    0,
+                    SdrDeviceInfo(
+                        index=idx,
+                        serial=ser or "?",
+                        label=" · ".join(stub_bits) + f" ({missing_lbl})",
+                        driver=v["driver"],
+                        missing=True,
+                        usb_path=usb,
+                    ),
+                )
         v["device_choices"] = choices
         receivers_view.append(v)
 
@@ -1339,15 +1578,47 @@ def sdr_settings():
     )
 
 
+def _receivers_for_relay_ui(cfg) -> list[dict]:
+    """Empfänger-Liste mit Anzeige-Label und Missing-Flag für Relais-UI."""
+    devices = _scan_live_sdr_devices()
+    out: list[dict] = []
+    for rx in cfg.receivers:
+        v = dict(rx)
+        v["id"] = str(v.get("id") or "")
+        v["enabled"] = bool(v.get("enabled", True))
+        v["driver"] = normalize_driver(str(v.get("driver") or "rtl-sdr"))
+        missing = not _rx_device_connected(v, devices)
+        v["device_missing"] = missing
+        v["label"] = _receiver_display_label(v, missing=missing)
+        out.append(v)
+    return out
+
+
 @app.route("/relays")
 @login_required
 def relays():
     cfg = _cfg()
-    items = [_relay_view(e, cfg.defaults) for e in cfg.raw.get("relays", [])]
+    raw = deepcopy(cfg.raw)
+    receivers = _receivers_raw(raw)
+    if _heal_orphan_relay_receivers(raw, receivers):
+        raw["receivers"] = receivers
+        _sync_legacy_sdr(raw)
+        cfg.raw = raw
+        save_config(cfg, CONFIG_PATH)
+    rx_ui = _receivers_for_relay_ui(cfg)
+    rx_by_id = {str(r.get("id")): r for r in rx_ui}
+    items = []
+    for e in cfg.raw.get("relays", []):
+        view = _relay_view(e, cfg.defaults)
+        rid = view["receiver"] or cfg.default_receiver_id
+        rx = rx_by_id.get(rid) or {}
+        view["receiver_label"] = rx.get("label") or rid
+        view["receiver_missing"] = bool(rx.get("device_missing"))
+        items.append(view)
     return render_template(
         "relays.html",
         relays=items,
-        receivers=cfg.receivers,
+        receivers=rx_ui,
         default_receiver=cfg.default_receiver_id,
     )
 
@@ -1530,7 +1801,7 @@ def relay_new():
         "relay_edit.html",
         relay=blank,
         is_new=True,
-        receivers=cfg.receivers,
+        receivers=_receivers_for_relay_ui(cfg),
     )
 
 
@@ -1545,11 +1816,16 @@ def relay_edit(relay_id: str):
         return redirect(url_for("relays"))
     if request.method == "POST":
         return _save_relay(cfg, relay_id, is_new=False)
+    relay = _relay_view(entry, cfg.defaults)
+    receivers = _receivers_for_relay_ui(cfg)
+    rid = relay["receiver"] or cfg.default_receiver_id
+    rx = next((r for r in receivers if str(r.get("id")) == rid), None)
     return render_template(
         "relay_edit.html",
-        relay=_relay_view(entry, cfg.defaults),
+        relay=relay,
         is_new=False,
-        receivers=cfg.receivers,
+        receivers=receivers,
+        receiver_missing=bool(rx and rx.get("device_missing")),
     )
 
 
@@ -1638,6 +1914,15 @@ def _save_relay(cfg, relay_id: str | None, is_new: bool):
             sq["open_ratio"]
         ):
             sq["close_ratio"] = max(1.2, float(sq["open_ratio"]) * (2.0 / 3.0))
+
+    rid_pick = str(entry.get("receiver") or "").strip()
+    if not rid_pick or not cfg.receiver_by_id(rid_pick):
+        entry["receiver"] = cfg.default_receiver_id
+    # Aktives Relais auf fehlendem Empfänger → Warnung (User kann anderes wählen)
+    if entry.get("enabled", True):
+        rx_pick = cfg.receiver_by_id(str(entry.get("receiver") or ""))
+        if rx_pick and not _rx_device_connected(rx_pick, _scan_live_sdr_devices()):
+            _flash("flash.relay_receiver_missing", "warn")
 
     prev = next((e for e in relays if e.get("id") == (relay_id if not is_new else None)), None)
     if is_new:
