@@ -160,8 +160,12 @@ if not isinstance(vad, dict):
     tr["vad"] = {
         "enabled": True,
         "prefilter": True,
-        "threshold": 0.55,
-        "min_speech_ms": 250,
+        "threshold": 0.42,
+        "min_speech_ms": 150,
+        "min_silence_ms": 400,
+        "speech_pad_ms": 400,
+        "no_speech_thold": 0.45,
+        "suppress_nst": False,
         "model_path": str(p.parent / "models" / "ggml-silero-v6.2.0.bin"),
     }
     tr_changed = True
@@ -169,8 +173,12 @@ else:
     for k, v in (
         ("enabled", True),
         ("prefilter", True),
-        ("threshold", 0.55),
-        ("min_speech_ms", 250),
+        ("threshold", 0.42),
+        ("min_speech_ms", 150),
+        ("min_silence_ms", 400),
+        ("speech_pad_ms", 400),
+        ("no_speech_thold", 0.45),
+        ("suppress_nst", False),
         ("sweep_batch", 20),
         ("sorter", True),
         ("sorter_max_duration_s", 90.0),
@@ -179,6 +187,13 @@ else:
         if k not in vad:
             vad[k] = v
             tr_changed = True
+    # Alter Default 0.55 war für NFM/Dialekt oft zu streng
+    try:
+        if abs(float(vad.get("threshold")) - 0.55) < 1e-9:
+            vad["threshold"] = 0.42
+            tr_changed = True
+    except (TypeError, ValueError):
+        pass
     try:
         _smax = float(vad.get("sorter_max_duration_s") or 0)
     except (TypeError, ValueError):

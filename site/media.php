@@ -95,13 +95,18 @@ if ($enabled && $siteAuthed && $authUser !== null) {
     }
 }
 
-// Download-Recht
+// Download-Recht: angemeldete Vollseite / Auth aus → Site-Flag;
+// sonst Embed über eo= oder Request-Origin/Referer (document.referrer oft leer).
 if ($wantDownload) {
     $dlOk = false;
-    if ($siteAuthed) {
+    if ($siteAuthed || !$enabled) {
         $dlOk = (bool)WEBSDR_SITE_DOWNLOAD_ENABLED;
-    } elseif ($isArchive) {
+    }
+    if (!$dlOk && $isArchive) {
         $eo = (string)($_GET['eo'] ?? '');
+        if ($eo === '') {
+            $eo = websdr_request_origin();
+        }
         $dlOk = websdr_embed_parent_allows_download($eo);
     }
     if (!$dlOk) {

@@ -171,11 +171,11 @@
       <div class="notify-fields notify-nums">
         <div class="field">
           <label for="tr_vad_thr">{{ _('services.transcript_vad_threshold') }}</label>
-          <input id="tr_vad_thr" name="tr_vad_thr" type="number" min="0.15" max="0.95" step="0.05" value="{{ transcript.vad.threshold }}">
+          <input id="tr_vad_thr" name="tr_vad_thr" type="number" min="0.15" max="0.95" step="0.01" lang="en" inputmode="decimal" value="{{ '%.2f'|format(transcript.vad.threshold|float) }}">
         </div>
         <div class="field">
           <label for="tr_vad_ms">{{ _('services.transcript_vad_min_ms') }}</label>
-          <input id="tr_vad_ms" name="tr_vad_ms" type="number" min="80" max="5000" step="10" value="{{ transcript.vad.min_speech_ms }}">
+          <input id="tr_vad_ms" name="tr_vad_ms" type="number" min="80" max="5000" step="10" value="{{ transcript.vad.min_speech_ms|int }}">
         </div>
       </div>
       <label class="row-check">

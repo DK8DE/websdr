@@ -37,8 +37,13 @@ def _subprocess_hidden_kwargs() -> dict[str, Any]:
 DEFAULT_VAD: dict[str, Any] = {
     "enabled": True,
     "prefilter": True,
-    "threshold": 0.55,
-    "min_speech_ms": 250,
+    # Etwas weicher: Dialekt/NFM sonst oft „kein Wort“ trotz klarer Stimme
+    "threshold": 0.42,
+    "min_speech_ms": 150,
+    "min_silence_ms": 400,
+    "speech_pad_ms": 400,
+    "no_speech_thold": 0.45,
+    "suppress_nst": False,
     "sweep_batch": 20,
     # Extra-Kern: parallel Schrott aussortieren (kurze Dateien), Whisper bleibt bei threads_max
     "sorter": True,
@@ -149,13 +154,26 @@ def transcript_cfg(raw: Optional[dict[str, Any]] = None) -> dict[str, Any]:
     vd["enabled"] = bool(vd.get("enabled", True))
     vd["prefilter"] = bool(vd.get("prefilter", True))
     try:
-        vd["threshold"] = max(0.15, min(0.95, float(vd.get("threshold") or 0.55)))
+        vd["threshold"] = max(0.15, min(0.95, float(vd.get("threshold") or 0.42)))
     except (TypeError, ValueError):
-        vd["threshold"] = 0.55
+        vd["threshold"] = 0.42
     try:
-        vd["min_speech_ms"] = max(80.0, min(5000.0, float(vd.get("min_speech_ms") or 250)))
+        vd["min_speech_ms"] = max(80.0, min(5000.0, float(vd.get("min_speech_ms") or 150)))
     except (TypeError, ValueError):
-        vd["min_speech_ms"] = 250.0
+        vd["min_speech_ms"] = 150.0
+    try:
+        vd["min_silence_ms"] = max(50.0, min(2000.0, float(vd.get("min_silence_ms") or 400)))
+    except (TypeError, ValueError):
+        vd["min_silence_ms"] = 400.0
+    try:
+        vd["speech_pad_ms"] = max(0.0, min(1000.0, float(vd.get("speech_pad_ms") or 400)))
+    except (TypeError, ValueError):
+        vd["speech_pad_ms"] = 400.0
+    try:
+        vd["no_speech_thold"] = max(0.1, min(0.95, float(vd.get("no_speech_thold") or 0.45)))
+    except (TypeError, ValueError):
+        vd["no_speech_thold"] = 0.45
+    vd["suppress_nst"] = bool(vd.get("suppress_nst", False))
     try:
         vd["sweep_batch"] = max(0, min(100, int(vd.get("sweep_batch") or 20)))
     except (TypeError, ValueError):
@@ -229,8 +247,10 @@ def _silero_confirm_speech(wav: Path, cfg: dict[str, Any]) -> tuple[str, str]:
     if model is None:
         return "unavailable", "kein Whisper-Modell für VAD"
     lang = str(cfg.get("language") or "de").strip() or "de"
-    thr = float(vd.get("threshold") or 0.55)
-    ms = int(float(vd.get("min_speech_ms") or 250))
+    thr = float(vd.get("threshold") or 0.42)
+    ms = int(float(vd.get("min_speech_ms") or 150))
+    sil = int(float(vd.get("min_silence_ms") or 400))
+    pad = int(float(vd.get("speech_pad_ms") or 400))
     seg_re = re.compile(
         r"Final speech segments after filtering:\s*(\d+)", re.IGNORECASE
     )
@@ -254,11 +274,16 @@ def _silero_confirm_speech(wav: Path, cfg: dict[str, Any]) -> tuple[str, str]:
             "-vm",
             str(vad_model),
             "-vt",
-            str(thr),
+            f"{thr:.2f}",
             "-vspd",
             str(ms),
-            "-sns",
+            "-vsd",
+            str(sil),
+            "-vp",
+            str(pad),
         ]
+        if bool(vd.get("suppress_nst", False)):
+            cmd.append("-sns")
         # Line-Buffering falls stdbuf vorhanden (VAD-Zeile früh lesen)
         if shutil.which("stdbuf"):
             cmd = ["stdbuf", "-oL", "-eL", *cmd]
@@ -915,12 +940,14 @@ def transcribe_mp3(
     with tempfile.TemporaryDirectory(prefix="websdr-tr-") as tmp:
         tmp_p = Path(tmp)
         wav = tmp_p / "audio.wav"
-        # 16 kHz mono
+        # 16 kHz mono + leichte Bandbegrenzung/AGC (NFM, ungleiche Lautstärken/Dialekte)
         r = subprocess.run(
             [
                 ffmpeg, "-hide_banner", "-loglevel", "error",
                 "-i", str(mp3),
-                "-ac", "1", "-ar", "16000", "-f", "wav",
+                "-ac", "1", "-ar", "16000",
+                "-af", "highpass=f=100,lowpass=f=5800,dynaudnorm=f=75:g=12:p=0.9",
+                "-f", "wav",
                 str(wav),
             ],
             capture_output=True,
@@ -930,10 +957,31 @@ def transcribe_mp3(
             **_subprocess_hidden_kwargs(),
         )
         if r.returncode != 0 or not wav.is_file():
+            # Fallback ohne Filter (ältere ffmpeg / Filter fehlt)
+            r = subprocess.run(
+                [
+                    ffmpeg, "-hide_banner", "-loglevel", "error",
+                    "-i", str(mp3),
+                    "-ac", "1", "-ar", "16000", "-f", "wav",
+                    str(wav),
+                ],
+                capture_output=True,
+                text=True,
+                timeout=120,
+                check=False,
+                **_subprocess_hidden_kwargs(),
+            )
+        if r.returncode != 0 or not wav.is_file():
             return False, "", [], (r.stderr or "ffmpeg fehlgeschlagen")[:300]
 
         vd = cfg.get("vad") if isinstance(cfg.get("vad"), dict) else {}
         vad_on = bool(vd.get("enabled", True))
+        thr = float(vd.get("threshold") or 0.42)
+        min_speech_ms = float(vd.get("min_speech_ms") or 150)
+        min_silence_ms = float(vd.get("min_silence_ms") or 400)
+        speech_pad_ms = float(vd.get("speech_pad_ms") or 400)
+        no_speech_thold = float(vd.get("no_speech_thold") or 0.45)
+        suppress_nst = bool(vd.get("suppress_nst", False))
         if vad_on and bool(vd.get("prefilter", True)):
             if prog_stem:
                 _pct(3, "vad")
@@ -942,8 +990,8 @@ def transcribe_mp3(
 
                 gate = probe_speech(
                     wav,
-                    min_speech_ms=float(vd.get("min_speech_ms") or 250),
-                    threshold=float(vd.get("threshold") or 0.55),
+                    min_speech_ms=min_speech_ms,
+                    threshold=thr,
                 )
             except Exception as exc:  # noqa: BLE001
                 log.debug("speech_gate: %s", exc)
@@ -969,6 +1017,9 @@ def transcribe_mp3(
             "-l", lang,
             "-t", str(threads),
             "-mc", "0",  # kein Vortext-Kontext → weniger Wiederholungsschleifen
+            "-nth", f"{no_speech_thold:.2f}",
+            "-et", "2.80",
+            "-lpt", "-1.20",
             "-oj",
             "-of", str(out_base),
             "-nt",  # no timestamps in stdout
@@ -983,19 +1034,24 @@ def transcribe_mp3(
         if _hp:
             cmd.extend(["--prompt", _hp])
         vad_model = resolve_vad_model(cfg) if vad_on else None
+        vad_args: list[str] = []
         if vad_model is not None:
-            cmd.extend(
-                [
-                    "--vad",
-                    "-vm",
-                    str(vad_model),
-                    "-vt",
-                    str(float(vd.get("threshold") or 0.55)),
-                    "-vspd",
-                    str(int(float(vd.get("min_speech_ms") or 250))),
-                    "-sns",  # Non-Speech-Tokens (Musik/Beeps) unterdrücken
-                ]
-            )
+            vad_args = [
+                "--vad",
+                "-vm",
+                str(vad_model),
+                "-vt",
+                f"{thr:.2f}",
+                "-vspd",
+                str(int(min_speech_ms)),
+                "-vsd",
+                str(int(min_silence_ms)),
+                "-vp",
+                str(int(speech_pad_ms)),
+            ]
+            if suppress_nst:
+                vad_args.append("-sns")
+            cmd.extend(vad_args)
         if prog_stem:
             _pct(5, "whisper")
 
@@ -1021,26 +1077,17 @@ def transcribe_mp3(
                 return False, "", [], "Timeout"
             if r2.returncode != 0 and vad_model is not None:
                 # Fallback: ohne VAD (ältere Builds / Modellprobleme)
-                drop = {
-                    "--vad",
-                    "-vm",
-                    str(vad_model),
-                    "-vt",
-                    str(float(vd.get("threshold") or 0.55)),
-                    "-vspd",
-                    str(int(float(vd.get("min_speech_ms") or 250))),
-                    "-sns",
-                }
+                drop_flags = {"--vad", "-sns", "-vm", "-vt", "-vspd", "-vsd", "-vp"}
                 cmd3 = []
                 skip_next = False
                 for c in cmd2:
                     if skip_next:
                         skip_next = False
                         continue
-                    if c in ("-vm", "-vt", "-vspd"):
+                    if c in ("-vm", "-vt", "-vspd", "-vsd", "-vp"):
                         skip_next = True
                         continue
-                    if c in drop:
+                    if c in drop_flags:
                         continue
                     cmd3.append(c)
                 try:

@@ -125,12 +125,22 @@ if not isinstance(vd, dict):
 for k, v in (
     ("enabled", True),
     ("prefilter", True),
-    ("threshold", 0.55),
-    ("min_speech_ms", 250),
+    ("threshold", 0.42),
+    ("min_speech_ms", 150),
+    ("min_silence_ms", 400),
+    ("speech_pad_ms", 400),
+    ("no_speech_thold", 0.45),
+    ("suppress_nst", False),
 ):
     if k not in vd:
         vd[k] = v
         changed = True
+try:
+    if abs(float(vd.get("threshold")) - 0.55) < 1e-9:
+        vd["threshold"] = 0.42
+        changed = True
+except (TypeError, ValueError):
+    pass
 if not str(vd.get("model_path") or "").strip():
     vd["model_path"] = vad
     changed = True

@@ -207,7 +207,12 @@ def _ffmpeg_bin() -> str:
     raise RuntimeError(t("eng.ffmpeg_missing", path=str(bin_dir())))
 
 
-def load_audio_f32_mono(path: Path, sample_rate: int = _FW_SAMPLE_RATE):
+def load_audio_f32_mono(
+    path: Path,
+    sample_rate: int = _FW_SAMPLE_RATE,
+    *,
+    radio_eq: bool = False,
+):
     """MP3/WAV → float32 mono via ffmpeg (umgeht PyAV/faster-whisper metadata_errors)."""
     import numpy as np
 
@@ -219,19 +224,29 @@ def load_audio_f32_mono(path: Path, sample_rate: int = _FW_SAMPLE_RATE):
         "-nostdin",
         "-i",
         str(path),
-        "-f",
-        "f32le",
-        "-acodec",
-        "pcm_f32le",
         "-ac",
         "1",
         "-ar",
         str(int(sample_rate)),
-        "-",
     ]
+    if radio_eq:
+        # NFM/Dialekt: Band begrenzen + leichte AGC vor Whisper
+        cmd.extend(["-af", "highpass=f=100,lowpass=f=5800,dynaudnorm=f=75:g=12:p=0.9"])
+    cmd.extend(
+        [
+            "-f",
+            "f32le",
+            "-acodec",
+            "pcm_f32le",
+            "-",
+        ]
+    )
     proc = _run_hidden(
         cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False
     )
+    if proc.returncode != 0 and radio_eq:
+        # ältere ffmpeg ohne dynaudnorm → ohne Filter erneut
+        return load_audio_f32_mono(path, sample_rate, radio_eq=False)
     if proc.returncode != 0:
         err = (proc.stderr or b"").decode("utf-8", errors="replace").strip()
         raise RuntimeError(err or t("eng.ffmpeg_exit", code=proc.returncode))
@@ -501,7 +516,16 @@ def transcribe_faster_whisper(
         _FW_MODEL = _load_fw_model(model, dev, ctype, threads)
         _FW_KEY = key
     assert _FW_MODEL is not None
-    audio = load_audio_f32_mono(Path(mp3))
+    audio = load_audio_f32_mono(Path(mp3), radio_eq=True)
+    # Peak-Norm: leisere Dialektstimmen sonst oft unter no_speech_threshold
+    try:
+        import numpy as np
+
+        peak = float(np.max(np.abs(audio))) if getattr(audio, "size", 0) else 0.0
+        if peak > 1e-4:
+            audio = audio * (0.92 / peak)
+    except Exception:  # noqa: BLE001
+        pass
     try:
         from ham_prompt import ham_initial_prompt
 
@@ -514,8 +538,18 @@ def transcribe_faster_whisper(
             audio,
             language=(language or "de") or None,
             vad_filter=True,
-            vad_parameters={"min_silence_duration_ms": 700},
+            vad_parameters={
+                "threshold": 0.35,
+                "min_silence_duration_ms": 400,
+                "min_speech_duration_ms": 150,
+                "speech_pad_ms": 400,
+            },
             beam_size=5,
+            best_of=5,
+            temperature=[0.0, 0.2, 0.4, 0.6],
+            no_speech_threshold=0.45,
+            compression_ratio_threshold=2.6,
+            log_prob_threshold=-1.2,
             initial_prompt=_prompt,
             condition_on_previous_text=False,
         )
@@ -571,7 +605,16 @@ def transcribe_whisper_cpp(
         "binary": str(binary),
         "model_path": str(mp),
         "model": model,
-        "vad": {"enabled": False, "prefilter": False},
+        "vad": {
+            "enabled": False,
+            "prefilter": False,
+            "threshold": 0.42,
+            "min_speech_ms": 150,
+            "min_silence_ms": 400,
+            "speech_pad_ms": 400,
+            "no_speech_thold": 0.45,
+            "suppress_nst": False,
+        },
     }
     ok, text, segs, err_or_model = transcribe_mp3(Path(mp3), cfg)
     if not ok:

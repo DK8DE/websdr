@@ -516,11 +516,14 @@ class RelayPlayer {
     };
     this._trCache = new Map(); // id → {text, segments}
     this._trShown = "";
-    this._trLastSeg = ""; // zuletzt angehängtes Segment (Dedup)
-    this._trEnding = false;
+    this._trSegKey = ""; // aktives Segment (recId|start|end)
+    this._trSegStart = 0;
+    this._trSegEnd = 0;
+    this._trMode = ""; // "sync" | "free"
     this._trX = 0;
     this._trRaf = 0;
     this._trLastTick = 0;
+    this._trFreeUntil = 0; // performance.now()-Deadline für Kurztext ohne Segmente
     this.el.calToggle.addEventListener("click", () => this.setCalOpen(!this.root.classList.contains("cal-open")));
     this.el.zoomIn.addEventListener("click", () => this.zoomStep(1));
     this.el.zoomOut.addEventListener("click", () => this.zoomStep(-1));
@@ -1242,28 +1245,72 @@ class RelayPlayer {
     if (!downloadAllowed()) return;
     const r = this.selected() || this.current;
     if (!r) return;
-    let href = r.mp3 || "";
-    // Download immer über media.php erzwingen (Recht serverseitig)
-    const path = String(href).replace(/^\.\//, "").replace(/^\/+/, "");
+    const raw = String(r.mp3 || "").replace(/^\.\//, "").replace(/^\/+/, "");
+    if (!raw) return;
     const eo = parentOriginCanon();
-    const eoQ = eo ? "&eo=" + encodeURIComponent(eo) : "";
-    if (path && path.indexOf("media.php") < 0) {
-      href = "media.php?f=" + encodeURIComponent(path) + "&download=1" + eoQ;
-      if (accessProtected() && _playerAuthToken) {
-        href += "&auth=" + encodeURIComponent(_playerAuthToken);
+    let href = "";
+    try {
+      const u = raw.indexOf("media.php") >= 0
+        ? new URL(raw, window.location.href)
+        : new URL("media.php", window.location.href);
+      if (raw.indexOf("media.php") < 0) {
+        u.searchParams.set("f", raw.split("?")[0].split("#")[0]);
       }
-    } else if (path.indexOf("media.php") === 0) {
-      href = path + (path.indexOf("?") >= 0 ? "&" : "?") + "download=1" + eoQ;
-      if (accessProtected() && _playerAuthToken && href.indexOf("auth=") < 0) {
-        href += "&auth=" + encodeURIComponent(_playerAuthToken);
+      u.searchParams.set("download", "1");
+      if (eo) u.searchParams.set("eo", eo);
+      if (accessProtected() && _playerAuthToken && !u.searchParams.get("auth")) {
+        u.searchParams.set("auth", _playerAuthToken);
       }
+      // Immer relativer media.php-Link (gleicher Ordner wie der Player)
+      href = "media.php?" + u.searchParams.toString();
+    } catch (_) {
+      href = "media.php?f=" + encodeURIComponent(raw) + "&download=1"
+        + (eo ? "&eo=" + encodeURIComponent(eo) : "")
+        + (accessProtected() && _playerAuthToken ? "&auth=" + encodeURIComponent(_playerAuthToken) : "");
     }
-    const a = document.createElement("a");
-    a.href = href;
-    a.download = r.file || `${r.id}.mp3`;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
+    const name = r.file || `${r.id}.mp3`;
+    this.setInfo(t("player.download_start", "Download wird vorbereitet …"));
+    this.infoUntil = Date.now() + 8000;
+    // fetch+Blob: zuverlässiger als <a download> (Bearer-Auth, Fehler sichtbar)
+    fetch(href, fetchOpts({ cache: "no-store" }))
+      .then(async (res) => {
+        if (!res.ok) {
+          let err = "http_" + res.status;
+          try {
+            const j = await res.json();
+            if (j && j.error) err = String(j.error);
+          } catch (_) { /* ignore */ }
+          throw new Error(err);
+        }
+        const ct = (res.headers.get("content-type") || "").toLowerCase();
+        if (ct.indexOf("json") >= 0) throw new Error("download_denied");
+        return res.blob();
+      })
+      .then((blob) => {
+        if (!blob || blob.size < 32) throw new Error("empty");
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = name;
+        a.rel = "noopener";
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 4000);
+        this.setInfo(t("player.download_ok", "Download gestartet."));
+        this.infoUntil = Date.now() + 4000;
+      })
+      .catch((e) => {
+        const code = (e && e.message) ? String(e.message) : "fail";
+        if (code === "download_denied" || code === "http_403") {
+          this.setInfo(t("player.download_denied", "Download nicht erlaubt."));
+        } else if (code === "auth" || code === "http_401") {
+          this.setInfo(t("player.login_needed", "Anmeldung erforderlich."));
+        } else {
+          this.setInfo(t("player.download_fail", "Download fehlgeschlagen."));
+        }
+        this.infoUntil = Date.now() + 5000;
+      });
   }
 
   /** Aufnahme unter dem Marker (oder die gerade gespielte) markieren/entfernen. */
@@ -1646,9 +1693,12 @@ class RelayPlayer {
     }
     this._trLastTick = 0;
     this._trShown = "";
-    this._trLastSeg = "";
-    this._trEnding = false;
+    this._trSegKey = "";
+    this._trSegStart = 0;
+    this._trSegEnd = 0;
+    this._trMode = "";
     this._trX = 0;
+    this._trFreeUntil = 0;
     const box = this.el.trBox;
     const span = this.el.trText;
     if (span) {
@@ -1656,6 +1706,13 @@ class RelayPlayer {
       span.style.transform = "translateX(0)";
     }
     if (box) box.hidden = true;
+  }
+
+  /** Fortschritt 0…1 im aktuellen Segment → X-Position (rechts rein, links raus). */
+  _transcriptProgressX(boxW, textW, progress) {
+    const p = Math.max(0, Math.min(1, progress));
+    const travel = Math.max(1, boxW + textW);
+    return boxW - p * travel;
   }
 
   _ensureTranscriptMarqueeTick() {
@@ -1666,31 +1723,56 @@ class RelayPlayer {
       const box = this.el.trBox;
       const span = this.el.trText;
       if (!box || !span || box.hidden || !this._trShown) return;
+
+      if (this._trMode === "sync") {
+        // Jedes Frame an Audio/Playhead – unabhängig vom Timeline-Throttle (~80 ms)
+        let offsetS = 0;
+        const r = this.current;
+        const a = this.audio;
+        if (r && this.playing && a && !a.paused && !a.seeking && a.readyState >= 2) {
+          offsetS = Math.max(0, a.currentTime);
+        } else if (r) {
+          offsetS = Math.max(0, (this.t - r.start) / 1000);
+        }
+        const dur = Math.max(0.05, this._trSegEnd - this._trSegStart);
+        const progress = (offsetS - this._trSegStart) / dur;
+        if (progress > 1.05) {
+          // Segment vorbei – nächstes Update räumt auf / wechselt
+          this._trRaf = requestAnimationFrame(step);
+          return;
+        }
+        const boxW = box.clientWidth || 0;
+        const textW = span.offsetWidth || 0;
+        this._trX = this._transcriptProgressX(boxW, textW, progress);
+        span.style.transform = `translateX(${this._trX}px)`;
+        this._trRaf = requestAnimationFrame(step);
+        return;
+      }
+
+      // Fallback ohne Segmente: feste Lesegeschwindigkeit, Deadline aus Textlänge
       const last = this._trLastTick || now;
       this._trLastTick = now;
       const dt = Math.min(0.05, Math.max(0, (now - last) / 1000));
-      // ~48 px/s ≈ früher ~12 Zeichen/s bei schmaler Schrift
-      this._trX -= 48 * dt;
-      span.style.transform = `translateX(${this._trX}px)`;
       const textW = span.offsetWidth || 0;
-      if (this._trX + textW <= 0) {
-        if (this._trEnding || !this._trLastSeg) {
-          this._stopTranscriptMarquee();
-          return;
-        }
-        // Aktives Segment noch gültig → von rechts erneut, nur letzter Teil
-        span.textContent = this._trLastSeg;
-        this._trShown = this._trLastSeg;
-        this._trX = box.clientWidth || 0;
-        span.style.transform = `translateX(${this._trX}px)`;
+      const boxW = box.clientWidth || 0;
+      const remainMs = Math.max(0, (this._trFreeUntil || 0) - now);
+      const remainPx = Math.max(0, this._trX + textW);
+      const speed = remainMs > 40 ? remainPx / (remainMs / 1000) : 90;
+      this._trX -= Math.max(36, Math.min(220, speed)) * dt;
+      span.style.transform = `translateX(${this._trX}px)`;
+      if (this._trX + textW <= 0 || (this._trFreeUntil && now >= this._trFreeUntil)) {
+        this._stopTranscriptMarquee();
+        return;
       }
       this._trRaf = requestAnimationFrame(step);
     };
     this._trRaf = requestAnimationFrame(step);
   }
 
-  /** Neuen Lauf starten (Text kommt von rechts). */
-  _startTranscriptMarquee(line) {
+  /**
+   * Segment an Playhead koppeln: Textwechsel sofort, Scroll-Position = Anteil start…end.
+   */
+  _applySyncedTranscript(line, startS, endS, offsetS, forceRestart) {
     const box = this.el.trBox;
     const span = this.el.trText;
     if (!box || !span) return;
@@ -1699,45 +1781,62 @@ class RelayPlayer {
       this._stopTranscriptMarquee();
       return;
     }
+    const a = Math.max(0, +startS || 0);
+    let b = Math.max(a + 0.05, +endS || a);
+    // Sehr kurze Segmente etwas strecken, damit der Text lesbar bleibt
+    if (b - a < 1.2) b = a + 1.2;
+    const key = `${a.toFixed(2)}|${b.toFixed(2)}|${text}`;
+    const changed = forceRestart || key !== this._trSegKey || this._trMode !== "sync";
     box.hidden = false;
     span.style.animation = "none";
-    span.textContent = text;
-    this._trShown = text;
-    this._trLastSeg = text;
-    this._trEnding = false;
-    this._trX = box.clientWidth || 0;
+    if (changed) {
+      span.textContent = text;
+      this._trShown = text;
+      this._trSegKey = key;
+      this._trMode = "sync";
+    }
+    this._trSegStart = a;
+    this._trSegEnd = b;
+    const dur = Math.max(0.05, b - a);
+    const progress = (offsetS - a) / dur;
+    const boxW = box.clientWidth || 0;
+    const textW = span.offsetWidth || 0;
+    this._trX = this._transcriptProgressX(boxW, textW, progress);
     span.style.transform = `translateX(${this._trX}px)`;
     this._ensureTranscriptMarqueeTick();
   }
 
-  /**
-   * Segmentwechsel: laufenden Text nicht abbrechen – neuen mit Abstand anhängen,
-   * damit er hinterherläuft statt erst nach komplettem Durchlauf.
-   */
-  _queueTranscriptMarquee(line) {
+  /** Kurztext ohne Segmente: einmal von rechts durchlaufen (Dauer ~ Textlänge). */
+  _startFreeTranscript(line, forceRestart) {
     const box = this.el.trBox;
     const span = this.el.trText;
     if (!box || !span) return;
     const text = String(line || "").trim();
     if (!text) {
-      if (this._trShown) this._trEnding = true;
-      else this._stopTranscriptMarquee();
+      this._stopTranscriptMarquee();
       return;
     }
-    this._trEnding = false;
-    if (!this._trShown || box.hidden) {
-      this._startTranscriptMarquee(text);
+    if (!forceRestart && this._trMode === "free" && text === this._trShown) {
+      this._ensureTranscriptMarqueeTick();
       return;
     }
-    if (text === this._trLastSeg) return;
-    const gap = "   ·   ";
-    span.textContent = `${this._trShown}${gap}${text}`;
-    this._trShown = span.textContent;
-    this._trLastSeg = text;
+    box.hidden = false;
+    span.style.animation = "none";
+    span.textContent = text;
+    this._trShown = text;
+    this._trSegKey = "";
+    this._trMode = "free";
+    const boxW = box.clientWidth || 0;
+    this._trX = boxW;
+    span.style.transform = `translateX(${this._trX}px)`;
+    // ~13 Zeichen/s Lesetempo, mind. 4 s / max. 45 s
+    const secs = Math.max(4, Math.min(45, text.length / 13));
+    this._trFreeUntil = performance.now() + secs * 1000;
+    this._trLastTick = 0;
     this._ensureTranscriptMarqueeTick();
   }
 
-  /** Transkript-Laufschrift: Segment zur Playhead-Zeit, sonst ganzer Text. */
+  /** Transkript-Laufschrift: Segment-Scroll exakt an Playhead, sonst Kurztext. */
   updateTranscriptMarquee() {
     const box = this.el.trBox;
     const span = this.el.trText;
@@ -1749,30 +1848,31 @@ class RelayPlayer {
     }
     const r = this.current || this.selected();
     if (!r || (!r.transcript && !r.transcriptShort)) {
-      if (this.scrubbing || this.drag) this._startTranscriptMarquee("");
-      else this._queueTranscriptMarquee("");
+      this._stopTranscriptMarquee();
       return;
     }
+    const forceRestart = Boolean(this.scrubbing || this.drag);
     const apply = (data) => {
       if (!data) {
-        if (this.scrubbing || this.drag) this._startTranscriptMarquee("");
-        else this._queueTranscriptMarquee("");
+        this._stopTranscriptMarquee();
         return;
       }
       const offsetS = Math.max(0, (this.t - r.start) / 1000);
-      let line = "";
       const segs = Array.isArray(data.segments) ? data.segments : [];
+      let active = null;
       for (const s of segs) {
         const a = +s.start_s || 0;
         const b = +s.end_s || a;
-        if (offsetS >= a - 0.05 && offsetS <= b + 0.35) {
-          line = String(s.text || "").trim();
+        const t = String(s.text || "").trim();
+        if (!t) continue;
+        // Knappes Fenster um die gesprochene Zeit – kein 12-s-Nachlauf mehr
+        if (offsetS >= a - 0.12 && offsetS <= b + 0.2) {
+          active = { text: t, start: a, end: Math.max(a + 0.05, b) };
           break;
         }
       }
-      // Kein Gesamtext in der Laufschrift: zu lang → gleiche Worte rasen unlesbar durch.
-      // Stattdessen letztes/ nächstes Segment halten, sonst nur Kurztext.
-      if (!line && segs.length) {
+      if (!active && segs.length) {
+        // Kurze Lücke: letztes Segment noch zu Ende scrollen lassen (max. ~0,8 s)
         let lastPast = null;
         let nextUp = null;
         for (const s of segs) {
@@ -1780,22 +1880,24 @@ class RelayPlayer {
           const b = +s.end_s || a;
           const t = String(s.text || "").trim();
           if (!t) continue;
-          if (b <= offsetS) lastPast = s;
-          if (nextUp == null && a > offsetS) nextUp = s;
+          if (b <= offsetS) lastPast = { text: t, start: a, end: Math.max(a + 0.05, b) };
+          if (!nextUp && a > offsetS) nextUp = { text: t, start: a, end: Math.max(a + 0.05, b) };
         }
-        if (lastPast) {
-          const end = +lastPast.end_s || +lastPast.start_s || 0;
-          if (offsetS - end <= 12) line = String(lastPast.text || "").trim();
-        }
-        if (!line && nextUp) {
-          const start = +nextUp.start_s || 0;
-          if (start - offsetS <= 4) line = String(nextUp.text || "").trim();
-        }
+        if (lastPast && offsetS - lastPast.end <= 0.8) active = lastPast;
+        else if (nextUp && nextUp.start - offsetS <= 0.25) active = nextUp;
       }
-      if (!line) line = String(r.transcriptShort || "").trim();
-      // Zeitleiste spulen → sofort aktueller Text; normales Play/Segment/nächste Datei → anhängen
-      if (this.scrubbing || this.drag) this._startTranscriptMarquee(line);
-      else this._queueTranscriptMarquee(line);
+      if (active) {
+        this._applySyncedTranscript(active.text, active.start, active.end, offsetS, forceRestart);
+        return;
+      }
+      // Mit Segmenten, aber Pause dazwischen → Laufschrift aus (kein veralteter Text)
+      if (segs.length) {
+        this._stopTranscriptMarquee();
+        return;
+      }
+      const short = String(r.transcriptShort || data.text || "").trim();
+      if (short) this._startFreeTranscript(short, forceRestart);
+      else this._stopTranscriptMarquee();
     };
     if (r.transcriptShort && !r.transcript) {
       apply({ text: r.transcriptShort, segments: [] });
@@ -1859,8 +1961,9 @@ class RelayPlayer {
         this._lastPlayDirty = nowP;
         this.dirty = true;
       } else {
-        // Uhrzeit trotzdem glatt aktualisieren
+        // Uhrzeit + Transkript-Segmentwechsel trotz Timeline-Throttle
         this.el.time.textContent = fmtClock(this.t);
+        this.updateTranscriptMarquee();
         return;
       }
     }

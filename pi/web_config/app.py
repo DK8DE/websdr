@@ -2889,16 +2889,35 @@ def transcript_settings_save():
         vd.update(block["vad"])
     vd["enabled"] = "tr_vad" in request.form
     vd["prefilter"] = "tr_vad_pre" in request.form
+
+    def _form_float(name: str, default: float) -> float:
+        raw_v = str(request.form.get(name) or "").strip().replace(",", ".")
+        if not raw_v:
+            return float(default)
+        return float(raw_v)
+
     try:
-        vd["threshold"] = max(0.15, min(0.95, float(request.form.get("tr_vad_thr") or 0.55)))
+        vd["threshold"] = max(0.15, min(0.95, _form_float("tr_vad_thr", 0.42)))
     except ValueError:
-        vd["threshold"] = 0.55
+        vd["threshold"] = 0.42
     try:
-        vd["min_speech_ms"] = max(
-            80.0, min(5000.0, float(request.form.get("tr_vad_ms") or 250))
-        )
+        vd["min_speech_ms"] = max(80.0, min(5000.0, _form_float("tr_vad_ms", 150)))
     except ValueError:
-        vd["min_speech_ms"] = 250.0
+        vd["min_speech_ms"] = 150.0
+    # Neue Keys aus Defaults behalten / ergänzen (UI speichert sie nicht separat)
+    try:
+        vd["min_silence_ms"] = max(50.0, min(2000.0, float(vd.get("min_silence_ms") or 400)))
+    except (TypeError, ValueError):
+        vd["min_silence_ms"] = 400.0
+    try:
+        vd["speech_pad_ms"] = max(0.0, min(1000.0, float(vd.get("speech_pad_ms") or 400)))
+    except (TypeError, ValueError):
+        vd["speech_pad_ms"] = 400.0
+    try:
+        vd["no_speech_thold"] = max(0.1, min(0.95, float(vd.get("no_speech_thold") or 0.45)))
+    except (TypeError, ValueError):
+        vd["no_speech_thold"] = 0.45
+    vd["suppress_nst"] = bool(vd.get("suppress_nst", False))
     vd["model_path"] = str(_HOME_VAD / "models" / "ggml-silero-v6.2.0.bin")
     block["vad"] = vd
     bf = dict(block.get("backfill") or {})
