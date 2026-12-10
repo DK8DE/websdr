@@ -60,7 +60,7 @@ class SdrOpenConfig:
     sample_rate_hz: float = 1_024_000.0
     center_freq_hz: float = 145_662_500.0  # Amateurfunk-Mitte
     hardware_offset_hz: float = 0.0
-    gain_db: float = 40.2
+    gain_db: float = 32.8
     ppm: int = 0
     # Soapy-Stufen (HackRF / Airspy)
     lna_gain: int = 24
@@ -278,6 +278,7 @@ class RtlSdrSource(SdrSource):
         self._cfg: Optional[SdrOpenConfig] = None
         self._receive_center = 0.0
         self._label = ""
+        self._stop = threading.Event()
 
     @property
     def driver_name(self) -> str:
@@ -292,6 +293,7 @@ class RtlSdrSource(SdrSource):
 
         self._cfg = cfg
         self._receive_center = float(cfg.center_freq_hz)
+        self._stop.clear()
         kwargs: dict[str, Any] = {}
         serial = (cfg.serial or "").strip()
         # Index zuerst: viele RTL-Sticks teilen dieselbe SN → Serial-Match wäre mehrdeutig
@@ -309,12 +311,13 @@ class RtlSdrSource(SdrSource):
         self._sdr = RtlSdr(**kwargs)
         self._sdr.sample_rate = float(cfg.sample_rate_hz)
         hw = hardware_freq_hz(cfg.center_freq_hz, cfg.hardware_offset_hz)
+        # Soft-PPM über LO: rtlsdr_set_freq_correction bricht FC0013-Sticks
+        # (auch bei ppm=0 / Exception) → nächstes USB-Read SEGFaultet.
+        ppm = int(cfg.ppm or 0)
+        if ppm:
+            hw = float(hw) * (1.0 + float(ppm) * 1e-6)
         self._sdr.center_freq = hw
         self._sdr.gain = float(cfg.gain_db)
-        try:
-            self._sdr.freq_correction = int(cfg.ppm)
-        except Exception:
-            pass
 
         try:
             serials = list(RtlSdr.get_device_serial_addresses() or [])
@@ -325,6 +328,7 @@ class RtlSdrSource(SdrSource):
             pass
 
     def close(self) -> None:
+        self._stop.set()
         if self._sdr is not None:
             try:
                 self._sdr.close()
@@ -335,18 +339,27 @@ class RtlSdrSource(SdrSource):
     def start_samples_async(
         self, on_iq: Callable[[np.ndarray], None], num_samples: int
     ) -> None:
+        """IQ lesen bis cancel/close (pyrtlsdr read_bytes_async)."""
         from iq_channel import bytes_to_iq
 
         if self._sdr is None:
             raise RuntimeError("SDR nicht geöffnet")
         num_bytes = max(512, int(num_samples) * 2)
+        self._stop.clear()
 
-        def on_bytes(values, _ctx) -> None:
-            on_iq(bytes_to_iq(bytes(values)))
+        def _cb(raw, _ctx=None):
+            if self._stop.is_set():
+                return
+            on_iq(bytes_to_iq(bytes(raw)))
 
-        self._sdr.read_bytes_async(on_bytes, num_bytes=num_bytes)
+        try:
+            self._sdr.read_bytes_async(_cb, num_bytes)
+        except Exception:
+            if not self._stop.is_set():
+                raise
 
     def cancel_async(self) -> None:
+        self._stop.set()
         if self._sdr is None:
             return
         try:
@@ -609,7 +622,7 @@ def open_sdr_from_config(
         gain_db=float(
             sdr_section.get(
                 "gain_db",
-                0.0 if driver in STAGE_GAIN_DRIVERS else 40.2,
+                0.0 if driver in STAGE_GAIN_DRIVERS else 32.8,
             )
         ),
         ppm=int(sdr_section.get("ppm") or 0),

@@ -240,7 +240,7 @@ class AppConfig:
 
     @property
     def gain_db(self) -> float:
-        return float(self.sdr.get("gain_db", 40.2))
+        return float(self.sdr.get("gain_db", 32.8))
 
     @property
     def recordings_dir(self) -> Path:

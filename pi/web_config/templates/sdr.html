@@ -62,6 +62,7 @@
       </label>
       <label>{{ _('sdr.ppm') }}
         <input name="ppm" type="number" step="1" class="rx-ppm" value="{{ rx.ppm }}">
+        <span class="muted" style="display:block;font-size:0.85em;margin-top:0.25rem">{{ _('sdr.ppm_help') }}</span>
       </label>
 
       <label class="rx-gain-overall">{{ _('sdr.gain_label') }}
@@ -99,6 +100,9 @@
 
     <div class="actions">
       <button class="btn" type="submit" name="action" value="save_receiver">{{ _('common.save') }}</button>
+      <button class="btn secondary" type="submit" name="action" value="calibrate_ppm"
+              formnovalidate
+              onclick="return confirm({{ _('sdr.ppm_cal_confirm')|tojson }});">{{ _('sdr.ppm_calibrate') }}</button>
       <button class="btn secondary" type="submit" name="action" value="delete_receiver"
               formnovalidate
               onclick="return confirm({{ _('sdr.delete_rx_confirm')|tojson }});">{{ _('sdr.delete_rx') }}</button>
@@ -146,6 +150,14 @@
         <input name="split_minutes" type="number" min="0" step="0.5"
                value="{{ audio.get('split_minutes', 5) }}">
       </label>
+      <label>{{ _('sdr.nfm_audio_scale') }}
+        <input name="nfm_audio_scale" type="number" min="1500" max="20000" step="100"
+               value="{{ audio.get('nfm_audio_scale', 6500) }}">
+      </label>
+      <label>{{ _('sdr.ssb_audio_scale') }}
+        <input name="ssb_audio_scale" type="number" min="3000" max="50000" step="500"
+               value="{{ audio.get('ssb_audio_scale', 20000) }}">
+      </label>
       <label class="row-check rx-check-field">
         <input type="checkbox" name="discard_noise_only" value="1"
                {% if audio.get('discard_noise_only', True) %}checked{% endif %}>
@@ -153,6 +165,7 @@
       </label>
     </div>
     <p class="muted">{{ _('sdr.split_minutes_help') }}</p>
+    <p class="muted">{{ _('sdr.nfm_audio_scale_help') }}</p>
     <p class="muted">{{ _('sdr.discard_noise_help') }}</p>
     <div class="actions">
       <button class="btn" type="submit" name="action" value="save_audio">{{ _('common.save') }}</button>

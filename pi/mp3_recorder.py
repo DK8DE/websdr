@@ -72,9 +72,9 @@ class Mp3Recorder:
     outdir: Path
     sample_rate: int = 16000
     bitrate_kbps: int = 32
-    # NFM-Demod liefert Winkel ~±π; 1.5e4 clippt Idle-Rauschen/starke Eingaben hart
-    # → Waveform als „Ziegel“. Weiches Soft-Clip hält Reserven für Sprache.
-    audio_scale: float = 9.0e3
+    # NFM-Demod liefert Winkel ~±π; zu hoher Scale → Soft-Clip/Übersteuerung
+    # (Live + MP3). Default konservativer; konfigurierbar unter audio.nfm_audio_scale.
+    audio_scale: float = 6.5e3
     # Reine Rausch-Clips vor lame verwerfen (abschaltbar im SDR-Tab)
     discard_noise_only: bool = True
     # Lange Durchgänge in Segmente teilen (Minuten). 0 = aus.

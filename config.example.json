@@ -11,7 +11,7 @@
     "serial": "",
     "hardware_offset_hz": 0,
     "ppm": 0,
-    "gain_db": 40.2,
+    "gain_db": 32.8,
     "sample_rate_hz": "auto",
     "center_freq_mode": "auto",
     "center_freq_hz": null,
@@ -25,7 +25,9 @@
     "sample_rate_hz": 16000,
     "mp3_bitrate_kbps": 32,
     "discard_noise_only": true,
-    "split_minutes": 5
+    "split_minutes": 5,
+    "nfm_audio_scale": 6500,
+    "ssb_audio_scale": 20000
   },
 
   "paths": {

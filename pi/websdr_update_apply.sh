@@ -381,6 +381,23 @@ except OSError:
 want_ram = mem_kb >= (3 * 1024 * 1024)
 sd_rec = str(p.parent / "recordings")
 ram_rec = "/mnt/websdr-ram"
+audio = raw.setdefault("audio", {})
+if not isinstance(audio, dict):
+    raw["audio"] = {}
+    audio = raw["audio"]
+    changed = True
+for _ak, _av in (("nfm_audio_scale", 6500), ("ssb_audio_scale", 20000), ("split_minutes", 5), ("discard_noise_only", True)):
+    if _ak not in audio:
+        audio[_ak] = _av
+        changed = True
+live = raw.setdefault("live", {})
+if not isinstance(live, dict):
+    raw["live"] = {}
+    live = raw["live"]
+    changed = True
+if "audio_scale" not in live:
+    live["audio_scale"] = float(audio.get("nfm_audio_scale") or 6500)
+    changed = True
 paths = raw.setdefault("paths", {})
 if not isinstance(paths, dict):
     raw["paths"] = {}

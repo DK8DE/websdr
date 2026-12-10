@@ -298,6 +298,14 @@ def build_runtime_channels(
                 split_min = float(cfg.audio.get("split_minutes", 5))
             except (TypeError, ValueError):
                 split_min = 5.0
+            try:
+                nfm_scale = float(cfg.audio.get("nfm_audio_scale") or 6500)
+            except (TypeError, ValueError):
+                nfm_scale = 6500.0
+            try:
+                ssb_scale = float(cfg.audio.get("ssb_audio_scale") or 20000)
+            except (TypeError, ValueError):
+                ssb_scale = 20000.0
             recorder = Mp3Recorder(
                 relay_id=r.id,
                 relay_name=r.name,
@@ -305,7 +313,7 @@ def build_runtime_channels(
                 outdir=cfg.recordings_dir,
                 sample_rate=audio_rate,
                 bitrate_kbps=int(cfg.audio.get("mp3_bitrate_kbps", 32)),
-                audio_scale=9.0e3 if not is_ssb else 2.5e4,
+                audio_scale=ssb_scale if is_ssb else nfm_scale,
                 # Noise-Gate ist NFM-Quieting – bei SSB aus
                 discard_noise_only=(
                     bool(cfg.audio.get("discard_noise_only", True)) and not is_ssb
@@ -740,7 +748,11 @@ def main() -> int:
         sample_rate=int(cfg.audio_rate_hz),
         host="127.0.0.1",
         port=int(cfg.raw.get("live", {}).get("port", 8090)),
-        audio_scale=float(cfg.raw.get("live", {}).get("audio_scale", 9.0e3)),
+        audio_scale=float(
+            (cfg.raw.get("live") or {}).get("audio_scale")
+            or (cfg.audio or {}).get("nfm_audio_scale")
+            or 6500
+        ),
         status_path=HOME / "live_status.json",
     )
     for ch in cfg.channels:

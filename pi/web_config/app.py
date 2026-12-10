@@ -931,8 +931,10 @@ _SDR_COMMON_AUTO = {
 SDR_DRIVER_PRESETS: dict[str, dict] = {
     "rtl-sdr": {
         **_SDR_COMMON_AUTO,
-        "ppm": 26,
-        "gain_db": 40.2,
+        # PPM stick-spezifisch kalibrieren (alter DX-Patrol oft ~26; Neutralstart 0)
+        "ppm": 0,
+        # Neue RTL-Sticks oft empfindlicher – 40.2 übersteuert NF/Stream leicht
+        "gain_db": 32.8,
         "lna_gain": 24,
         "vga_gain": 20,
         "amp_enable": False,
@@ -1217,7 +1219,7 @@ def _sync_legacy_sdr(raw: dict) -> None:
         "device_index": 0,
         "serial": "",
         "ppm": 0,
-        "gain_db": 40.2,
+        "gain_db": 32.8,
         "sample_rate_hz": "auto",
         "center_freq_mode": "auto",
         "center_freq_hz": None,
@@ -1295,6 +1297,74 @@ def sdr_settings():
             mark_restart_needed("Empfänger hinzugefügt")
             return redirect(url_for("sdr_settings"))
 
+        if action == "calibrate_ppm":
+            rid = (request.form.get("rx_id") or "").strip()
+            target = next((r for r in receivers if str(r.get("id")) == rid), None)
+            if target is None:
+                _flash("flash.sdr_rx_missing", "err")
+                return redirect(url_for("sdr_settings"))
+            drv = normalize_driver(str(target.get("driver") or "rtl-sdr"))
+            if drv != "rtl-sdr":
+                _flash("flash.sdr_ppm_rtl_only", "err")
+                return redirect(url_for("sdr_settings"))
+            was_active = False
+            try:
+                from ppm_calibrate import calibrate_rtl_receiver
+
+                # Gerät frei: Empfang kurz stoppen
+                was_active = _service_active() == "active"
+                if was_active:
+                    service_control("multi-rx", "stop")
+                    time.sleep(1.5)
+                cfg_live = load_config(CONFIG_PATH)
+                chs = cfg_live.channels_for_receiver(rid)
+                if not chs:
+                    _flash("flash.sdr_ppm_no_channels", "err")
+                    if was_active:
+                        _restart_multi_rx()
+                    return redirect(url_for("sdr_settings"))
+                center = cfg_live.center_freq_for(target, chs)
+                rate = float(cfg_live.sample_rate_for(target, chs))
+                gain = float(target.get("gain_db") if target.get("gain_db") is not None else 19.7)
+                idx = int(target.get("device_index") or 0)
+                off = float(target.get("hardware_offset_hz") or 0.0)
+                targets = [(c.name or c.id, float(c.frequency_hz)) for c in chs]
+                result = calibrate_rtl_receiver(
+                    device_index=idx,
+                    center_hz=center,
+                    sample_rate_hz=rate,
+                    gain_db=gain,
+                    targets=targets,
+                    hardware_offset_hz=off,
+                )
+                if not result.hits:
+                    _flash("flash.sdr_ppm_no_signal", "err")
+                else:
+                    target["ppm"] = int(result.ppm)
+                    raw["receivers"] = receivers
+                    _sync_legacy_sdr(raw)
+                    cfg.raw = raw
+                    save_config(cfg, CONFIG_PATH)
+                    names = ", ".join(
+                        f"{h.name} {h.err_hz/1e3:+.1f}kHz" for h in result.hits[:4]
+                    )
+                    _flash(
+                        "flash.sdr_ppm_calibrated",
+                        "ok",
+                        ppm=result.ppm,
+                        n=len(result.hits),
+                        detail=names,
+                    )
+            except Exception as exc:
+                get_logger("WEB").exception("PPM-Kalibrierung fehlgeschlagen")
+                _flash("flash.sdr_ppm_failed", "err", err=str(exc)[:160])
+            finally:
+                if was_active:
+                    _restart_multi_rx()
+                else:
+                    mark_restart_needed("PPM kalibriert")
+            return redirect(url_for("sdr_settings"))
+
         if action == "delete_receiver":
             rid = (request.form.get("rx_id") or "").strip()
             if not any(str(r.get("id")) == rid for r in receivers):
@@ -1320,6 +1390,20 @@ def sdr_settings():
             except (TypeError, ValueError):
                 split_m = 5.0
             audio["split_minutes"] = max(0.0, split_m)
+            try:
+                nfm_scale = float(request.form.get("nfm_audio_scale") or audio.get("nfm_audio_scale") or 6500)
+            except (TypeError, ValueError):
+                nfm_scale = 6500.0
+            audio["nfm_audio_scale"] = max(1500.0, min(20000.0, nfm_scale))
+            try:
+                ssb_scale = float(request.form.get("ssb_audio_scale") or audio.get("ssb_audio_scale") or 20000)
+            except (TypeError, ValueError):
+                ssb_scale = 20000.0
+            audio["ssb_audio_scale"] = max(3000.0, min(50000.0, ssb_scale))
+            # Live-Hub nutzt denselben NFM-Pegel (falls live.audio_scale gesetzt war: mitziehen)
+            live = raw.setdefault("live", {})
+            if isinstance(live, dict):
+                live["audio_scale"] = float(audio["nfm_audio_scale"])
             cfg.raw = raw
             save_config(cfg, CONFIG_PATH)
             _flash("flash.sdr_saved", "ok")
@@ -1505,7 +1589,7 @@ def sdr_settings():
         v.setdefault("usb_path", "")
         v.setdefault("hardware_offset_hz", 0)
         v.setdefault("ppm", 0)
-        v.setdefault("gain_db", 40.2)
+        v.setdefault("gain_db", 32.8)
         v.setdefault("lna_gain", 24)
         v.setdefault("vga_gain", 20)
         v.setdefault("amp_enable", False)
@@ -1564,6 +1648,14 @@ def sdr_settings():
         audio_view["split_minutes"] = max(0.0, float(audio_view.get("split_minutes", 5)))
     except (TypeError, ValueError):
         audio_view["split_minutes"] = 5.0
+    try:
+        audio_view["nfm_audio_scale"] = float(audio_view.get("nfm_audio_scale") or 6500)
+    except (TypeError, ValueError):
+        audio_view["nfm_audio_scale"] = 6500.0
+    try:
+        audio_view["ssb_audio_scale"] = float(audio_view.get("ssb_audio_scale") or 20000)
+    except (TypeError, ValueError):
+        audio_view["ssb_audio_scale"] = 20000.0
 
     return render_template(
         "sdr.html",

@@ -454,9 +454,22 @@ def desired_transcript_slots(
 ) -> int:
     """
     Ziel-Parallelität: Basis=threads, bei dynamic+Warteschlange bis threads_max.
-    Bei Aufnahme/Squelch-Open darf ebenfalls hochskaliert werden, solange Load ok ist.
+    Bei hoher Load immer drosseln – sonst stockt Live-Ton/Stream am Pi.
     """
     base = max(1, min(4, int(cfg.get("threads") or 2)))
+    try:
+        if load1 is None:
+            load1 = os.getloadavg()[0]
+    except Exception:
+        load1 = None
+    try:
+        if cpu_count is None:
+            cpu_count = max(1, (os.cpu_count() or 1))
+    except Exception:
+        cpu_count = 1
+    # Harte Bremse: bei Volllast nur 1 Whisper (Live-Audio/Stream haben Vorrang)
+    if load1 is not None and cpu_count and float(load1) >= max(2.0, float(cpu_count) * 1.1):
+        return 1
     if not cfg.get("dynamic"):
         return base
     hi = max(base, min(4, int(cfg.get("threads_max") or 4)))
@@ -464,22 +477,11 @@ def desired_transcript_slots(
     pend = int(pending or 0)
     if pend < thresh:
         return base
-    # Bei RX-Busy nur dann zusätzlich hochskalieren, wenn noch Lastreserve da ist.
-    # So bleiben 3 Worker bei Warteschlange möglich, aber nicht unter echter Volllast.
-    if recording_busy:
-        try:
-            if load1 is None:
-                load1 = os.getloadavg()[0]
-        except Exception:
-            load1 = None
-        try:
-            if cpu_count is None:
-                cpu_count = max(1, (os.cpu_count() or 1))
-        except Exception:
-            cpu_count = 1
-        if load1 is not None and cpu_count:
-            if float(load1) >= max(1.5, float(cpu_count) * 0.85):
-                return base
+    # Bei RX-Busy oder knapper Lastreserve nicht hochskalieren
+    if recording_busy or (
+        load1 is not None and cpu_count and float(load1) >= max(1.5, float(cpu_count) * 0.75)
+    ):
+        return base
     return hi
 
 

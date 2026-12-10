@@ -239,13 +239,12 @@ def main() -> int:
 
     try:
         sdr.sample_rate = args.rate
-        sdr.center_freq = args.center
+        # Soft-PPM: Hardware-freq_correction SEGFaultet auf FC0013
+        center = float(args.center)
+        if int(args.ppm):
+            center *= 1.0 + float(args.ppm) * 1e-6
+        sdr.center_freq = center
         sdr.gain = args.gain
-        # PPM-Korrektur gegen Kristallfehler (wichtig für NFM)
-        try:
-            sdr.freq_correction = args.ppm
-        except Exception as exc:  # ältere pyrtlsdr-Versionen
-            print(f"Hinweis: freq_correction nicht gesetzt ({exc})")
 
         block_len = int(args.rate * (args.block_ms / 1000.0))
         block_len = max(block_len, 8192)
