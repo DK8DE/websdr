@@ -299,8 +299,8 @@ Siehe [Abschnitt 1](#1-was-ist-websdr): z. B. **2 m und 70 cm gleichzeitig
 |---|---|
 | Haken **Aktiv** | Empfänger wird benutzt |
 | **Gerät** | Auswahl aus erkannten Sticks (Treiber, Index, Seriennummer) |
-| **Hardware-Offset** (kHz) | Korrektur, wenn das Gerät frequenzmäßig verschoben ist |
-| **PPM** | Feinkorrektur des Quarzfehlers |
+| **Hardware-Offset** (kHz) | Grober LO-Versatz (z. B. Upconverter), nicht der Quarzfehler |
+| **PPM** | Feinkorrektur des Quarzfehlers – **pro Empfänger/Stick** (siehe unten) |
 | **Gain** (dB) | Gesamtempfindlichkeit (RTL u. ä.) |
 | **LNA / VGA / Amp** | Gain-Stufen bei HackRF u. ä. |
 | **Abtastrate** (Hz) | IQ-Rate – bestimmt die nutzbare Bandbreite um die Centerfrequenz |
@@ -308,7 +308,24 @@ Siehe [Abschnitt 1](#1-was-ist-websdr): z. B. **2 m und 70 cm gleichzeitig
 | **Center-Modus** | **Automatisch** aus den Relais dieses Empfängers, oder **Manuell** |
 | **Center manuell** (MHz) | Nur bei manuellem Modus |
 | **Speichern** | In Config schreiben |
+| **PPM automatisch** | Misst Träger an den Relais-QRGs und setzt PPM (RTL-SDR; siehe unten) |
 | **Empfänger löschen** | Entfernen (mit Nachfrage) |
+
+### Frequenzkorrektur (PPM)
+
+Jeder Stick hat einen etwas anderen Quarz. Im Wasserfall wirken Relais dann leicht verschoben, NF kann „kratzen“ oder am Kanalrand liegen.
+
+| Vorgehen | Wirkung |
+|---|---|
+| **PPM** manuell | Ganzzahl eingeben (typisch 0…±100; ältere DX-Patrol oft ~26), speichern, Empfang neu starten |
+| **PPM automatisch** | Empfang wird kurz gestoppt; bekannte Relais-QRGs dieses Empfängers werden gemessen; PPM wird geschrieben und der Empfang neu gestartet |
+
+Hinweise:
+
+- Korrektur gilt **pro Empfänger** – bei zwei Sticks getrennt kalibrieren.
+- Bei **PPM automatisch** sollte mindestens ein Relais gerade senden (klarer Träger). Ohne Signal bricht die Messung ab.
+- Die Korrektur läuft weich über die LO-Frequenz (auch Tuner ohne Hardware-PPM, z. B. FC0013).
+- Nach dem Speichern bzw. nach Auto-Kalibrierung den Wasserfall kurz gegenprüfen; bei Bedarf PPM um wenige Einheiten nachziehen.
 
 ### Empfänger hinzufügen
 
@@ -961,6 +978,7 @@ Mithör-Auswahl, Lautstärke und Mute werden gespeichert und nach jedem Neustart
 | Symptom | Prüfen |
 |---|---|
 | Kein Empfang | Status → Empfangsdienst; SDR aktiv; Relais aktiv |
+| Relais im Wasserfall leicht verschoben / NF kratzt am Rand | SDR → **PPM** manuell oder **PPM automatisch** (bei sendendem Relais); Kapitel 6 |
 | Live nur Rauschen | Haken Rauschsperre am Live-Kanal |
 | Keine MP3s | Speicherziel an? Relais „Aufzeichnen“? SD-Wache Stopp? Nur-Live-Modus? |
 | 2 m und 70 cm gleichzeitig fehlt ein Band | Zweiten SDR anschließen und Relais zuweisen |

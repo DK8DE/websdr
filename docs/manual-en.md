@@ -299,8 +299,8 @@ See [section 1](#1-what-is-websdr): e.g. **2 m and 70 cm at once**. Each sti
 |---|---|
 | **Enabled** checkbox | Receiver is used |
 | **Device** | Pick from detected sticks (driver, index, serial) |
-| **Hardware offset** (kHz) | Correction if the device is frequency-shifted |
-| **PPM** | Fine crystal correction |
+| **Hardware offset** (kHz) | Coarse LO offset (e.g. upconverter), not crystal error |
+| **PPM** | Fine crystal correction – **per receiver/dongle** (see below) |
 | **Gain** (dB) | Overall sensitivity (RTL etc.) |
 | **LNA / VGA / Amp** | Gain stages on HackRF etc. |
 | **Sample rate** (Hz) | IQ rate – usable bandwidth around centre |
@@ -308,7 +308,24 @@ See [section 1](#1-what-is-websdr): e.g. **2 m and 70 cm at once**. Each sti
 | **Centre mode** | **Automatic** from this receiver’s relays, or **Manual** |
 | **Centre manual** (MHz) | Only in manual mode |
 | **Save** | Write config |
+| **Auto PPM** | Measures carriers at relay QRGs and sets PPM (RTL-SDR; see below) |
 | **Delete receiver** | Remove (with confirm) |
+
+### Frequency correction (PPM)
+
+Each dongle has a slightly different crystal. Relays then look slightly shifted on the waterfall, and audio can sound scratchy or sit at the channel edge.
+
+| Action | Effect |
+|---|---|
+| **PPM** manually | Enter an integer (typical 0…±100; older DX Patrol often ~26), save, restart reception |
+| **Auto PPM** | Reception pauses briefly; known relay frequencies for this receiver are measured; PPM is written and reception restarted |
+
+Notes:
+
+- Correction is **per receiver** – calibrate two dongles separately.
+- For **Auto PPM**, at least one relay should be transmitting (clear carrier). Without a signal the measurement aborts.
+- Correction is applied softly via the LO frequency (also for tuners without hardware PPM, e.g. FC0013).
+- After save or auto-calibration, check the waterfall briefly; nudge PPM by a few units if needed.
 
 ### Add receiver
 
@@ -961,6 +978,7 @@ Listen selection, volume and mute are saved and restored automatically after eve
 | Symptom | Check |
 |---|---|
 | No reception | Status → reception service; SDR enabled; relays enabled |
+| Relays slightly shifted on waterfall / scratchy AF at channel edge | SDR → **PPM** manually or **Auto PPM** (while a relay is on air); chapter 6 |
 | Live is only noise | Squelch checkbox on the live row |
 | No MP3s | Storage target on? Relay “Record”? SD guard stop? Live-only mode? |
 | 2 m and 70 cm missing one band | Second SDR + assign relays |
