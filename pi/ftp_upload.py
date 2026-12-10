@@ -2224,6 +2224,15 @@ def run_once(cfg: AppConfig, cred: dict) -> None:
             except Exception as exc:  # noqa: BLE001
                 log(f"Archiv→FTP Fenster: {exc}")
 
+        # Online-Player-Anmeldungen (klein) – auch bei Live-Upload abholen
+        if rem is not None:
+            try:
+                from login_events import import_login_events
+
+                import_login_events(rem, log=log)
+            except Exception as exc:  # noqa: BLE001
+                log(f"Login-Events: {exc}")
+
         # Tages-Restore-Meta immer veröffentlichen (auch bei Live-Upload)
         # Restore-Jobs nur wenn kein Live-Rückstau
         try:

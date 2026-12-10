@@ -137,6 +137,8 @@
     "default_lang": "de",
     "access_password_enabled": false,
     "access_password_hash": "",
+    "access_auth_rev": "",
+    "users": [],
     "live_av_delay_s": 4,
     "marks_enabled": true,
     "download_enabled": true,

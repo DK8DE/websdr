@@ -80,10 +80,11 @@ DEFAULT_PLAYER: dict[str, Any] = {
     "day_restore_enabled": False,
     "day_restore_token": "",
     "access_password_enabled": False,
-    "access_password_hash": "",
-    "access_auth_rev": "",  # wechselt bei Passwortänderung → alle Tokens ungültig
+    "access_password_hash": "",  # Legacy; Migration → users[]
+    "access_auth_rev": "",  # global; wechselt bei Strukturänderungen
     "access_login_max_attempts": 5,
     "access_login_window_s": 900,
+    "users": [],  # Online-Player-Benutzerverwaltung
     # Öffentliches Live (Pi pusht MP3-Segmente per HTTPS an live-ingest.php; kein Port am Pi)
     "live_public_enabled": False,
     "live_public_relays": [],
@@ -171,10 +172,25 @@ def get_player_cfg(raw: dict[str, Any]) -> dict[str, Any]:
     out["day_restore_enabled"] = bool(src.get("day_restore_enabled"))
     out["day_restore_token"] = str(src.get("day_restore_token") or "")
     out["access_password_hash"] = str(src.get("access_password_hash") or "")
-    out["access_password_enabled"] = bool(src.get("access_password_enabled")) and bool(
-        out["access_password_hash"].strip()
+    from player_access import (
+        access_password_set,
+        migrate_legacy_password_user,
+        normalize_users,
     )
-    out["access_password_set"] = bool(out["access_password_hash"].strip())
+
+    out["users"] = normalize_users(src.get("users"))
+    # Legacy-Hash → admin-User (Relais beim Speichern der UI ggf. nachziehen)
+    tmp = {
+        "users": out["users"],
+        "access_password_hash": out["access_password_hash"],
+        "access_auth_rev": str(src.get("access_auth_rev") or ""),
+    }
+    if migrate_legacy_password_user(tmp):
+        out["users"] = tmp["users"]
+    out["access_password_set"] = access_password_set(out)
+    out["access_password_enabled"] = bool(src.get("access_password_enabled")) and out[
+        "access_password_set"
+    ]
     out["access_auth_rev"] = re.sub(r"[^A-Fa-f0-9]", "", str(src.get("access_auth_rev") or ""))[:64]
     try:
         out["access_login_max_attempts"] = max(1, min(50, int(src.get("access_login_max_attempts", 5))))

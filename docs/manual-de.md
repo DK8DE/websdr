@@ -488,26 +488,30 @@ Alles unter **Webplayer** steuert den **lokalen** Player (`/player/` am Pi) und 
 | Farben (Dunkel/Hell) | Markenfarben; Haken setzt auf Standard zurück |
 | Speichern | Config + Branding; FTP spiegelt die Site beim nächsten Sync |
 
-### Online-Kennwort und Domain-Freigaben (wichtig)
+### Online-Zugang und Domain-Freigaben (wichtig)
 
 Zwei getrennte Mechanismen – nicht verwechseln:
 
 | Was | Schützt / steuert | Login nötig? |
 |---|---|---|
-| **Online-Player-Kennwort** | Nur die **volle** Player-Seite: `index`, Suche, Markiert, Kalender-Archiv auf dem Webspace. Dateien laufen dann über `media.php` | Ja, einmalig im Browser (Cookie/Token) |
-| **Erlaubte Embed-Domains** | Welche fremden Webseiten **Archiv-iframe**, **Live-iframe** und ggf. **Download im Embed** nutzen dürfen (`frame-ancestors` / Origin-Prüfung) | **Nein** – Embeds fragen kein Kennwort |
+| **Online-Player-Zugang** | Die **volle** Player-Seite: `index`, Suche, Markiert, Live und Archiv auf dem Webspace. Dateien laufen über `media.php`. Pro Benutzer eigene Relais-Rechte | Ja (Benutzername + Kennwort, Token im Browser) |
+| **Erlaubte Embed-Domains** | Welche fremden Webseiten **Archiv-iframe**, **Live-iframe** und ggf. **Download im Embed** nutzen dürfen | **Nein** – Embeds fragen kein Kennwort |
 
-**Kennwort-Block**
+**Zugang / Benutzerverwaltung**
 
 | Element | Wirkung |
 |---|---|
-| Player-Seite mit Kennwort schützen | Schutz ein |
-| Neues Kennwort / Wiederholen | Setzen oder ändern (leer lassen = behalten) |
-| Kennwort löschen … | Schutz aus |
+| Player-Seite mit Anmeldung schützen | Schutz ein (braucht ≥1 aktiven Benutzer mit Kennwort) |
+| **Benutzerverwaltung** | Benutzer anlegen: Name, Kennwort, erlaubte Ausgabe-Relais (Eingabe folgt automatisch) |
+| Alle Relais | Haken vergibt alle aktuellen Ausgabe-Kanäle |
 | Max. Fehlversuche / Sperrzeit | Brute-Force-Schutz pro IP |
-| Hinweis Apache | Braucht Apache mit erlaubten `.htaccess` (typisches Shared Hosting). Reines nginx ohne Apache-Schicht unterstützt das so nicht |
+| Hinweis Apache | Braucht Apache mit erlaubten `.htaccess` (typisches Shared Hosting) |
 
-Der **lokale** Player unter `/player/` auf dem Pi bleibt ohne dieses Online-Kennwort (Config-UI-Login ist getrennt, Kapitel 17).
+Ein vorhandenes Einzel-Kennwort wird beim Speichern zu Benutzer `admin` mit allen Relais migriert. Wird ein Relais gelöscht, verschwindet es auch aus den Benutzer-Listen.
+
+Anmeldeversuche (User, IP, Browser, OK/Fehl) landen auf dem Webspace und werden beim **FTP-Upload** in die Pi-Datenbank geholt – sichtbar unter **Protokolle → Anmeldungen** (letzte 100; CSV-Download aller).
+
+Der **lokale** Player unter `/player/` auf dem Pi bleibt ohne diesen Online-Zugang (Config-UI-Login ist getrennt, Kapitel 17).
 
 **Domain-Freigaben**
 
@@ -544,7 +548,7 @@ Voraussetzungen: **HTTPS-Basis-URL**, FTP/Webspace mit **PHP**, Live eingeschalt
 | Statuszeile | Ob der Pi frische `live/status.json` liefert |
 | MP3-Stream-Link je Kanal | Dauerstream für VLC/Apps – Hoster muss lange PHP-Laufzeiten erlauben |
 
-**Besucher (volle Seite):** Gerade aktiv · Mithören · Mix · Spektrum/Wasserfall. Typische Verzögerung 2–4 s. Freigegebene Live-Kanäle und der MP3-Dauerstream sind ohne Login nutzbar; Archiv/Markiert bleiben mit Kennwort geschützt. Kalender = Heatmap (mehr Aufnahmen → kräftigere Farbe).
+**Besucher (volle Seite):** Gerade aktiv · Mithören · Mix · Spektrum/Wasserfall. Typische Verzögerung 2–4 s. Ist das **Online-Player-Kennwort** aktiv, bleibt die **gesamte** Vollseite (inkl. Live) hinter dem Login – auch wenn Live für Embeds freigegeben ist. Ohne Kennwortschutz ist Live/Archiv wie konfiguriert offen. Kalender = Heatmap (mehr Aufnahmen → kräftigere Farbe).
 
 ### Live einbinden (iframe)
 
@@ -926,6 +930,11 @@ Hinweis auch auf der Status-Seite. CLI siehe README.
 ## 16. Protokolle
 
 Journal der Dienste anzeigen/exportieren – bei Fehlern an Empfang, Upload oder Display.
+
+| Bereich | Inhalt |
+|---|---|
+| SD-Log / Export / Letzte Zeilen | Dienst-Logs wie bisher |
+| **Anmeldungen** | Online-Player-Logins (User, IP, Browser, OK/Fehl) – Anzeige max. **100**; **Alle herunterladen** als CSV. Daten liegen in der Pi-Datenbank und werden mitgesichert |
 
 ---
 

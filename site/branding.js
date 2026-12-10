@@ -138,6 +138,11 @@
     root.classList.toggle("transcripts-disabled", !showTranscripts);
     root.classList.toggle("search-disabled", !searchOn);
     root.classList.toggle("bg-transparent", !!b.bg_transparent);
+    // Vollseite mit Kennwort: Inhalt sofort ausblenden (Live/Archiv), bis player.js Auth bestätigt
+    if (!isEmbed && !window.WEBSDR_LOCAL_PLAYER && !!b.access_password_enabled && !readAuthToken()
+        && !window.__websdrPlayerReady) {
+      root.classList.add("player-auth-pending");
+    }
 
     if (window.WebsdrTheme && typeof window.WebsdrTheme.setMode === "function") {
       // Nur Default setzen, wenn Nutzer noch nicht umgeschaltet hat

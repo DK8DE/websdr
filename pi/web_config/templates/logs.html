@@ -103,6 +103,46 @@
 {% else %}{{ _('logs.empty') }}{% endfor %}</pre>
 </div>
 
+<div class="card" id="logs-logins-card">
+  <div style="display:flex;flex-wrap:wrap;align-items:baseline;justify-content:space-between;gap:.75rem">
+    <h2 style="margin:0">{{ _('logs.logins_h') }}</h2>
+    <a class="btn secondary small" href="{{ url_for('logs_logins_export') }}">{{ _('logs.logins_download') }}</a>
+  </div>
+  <p class="muted">{{ _('logs.logins_help', n=login_events|length, total=login_events_total) }}</p>
+  <div style="overflow-x:auto">
+    <table>
+      <thead>
+        <tr>
+          <th>{{ _('logs.logins_ts') }}</th>
+          <th>{{ _('logs.logins_user') }}</th>
+          <th>{{ _('logs.logins_ip') }}</th>
+          <th>{{ _('logs.logins_ua') }}</th>
+          <th>{{ _('logs.logins_result') }}</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for e in login_events %}
+        <tr>
+          <td><code>{{ e.ts }}</code></td>
+          <td>{{ e.username }}</td>
+          <td><code>{{ e.ip }}</code></td>
+          <td title="{{ e.ua }}">{{ e.ua[:80] }}{% if e.ua|length > 80 %}…{% endif %}</td>
+          <td>
+            {% if e.ok %}
+            <span class="badge on">{{ _('logs.logins_ok') }}</span>
+            {% else %}
+            <span class="badge warn">{{ _('logs.logins_fail') }}{% if e.reason %} · {{ e.reason }}{% endif %}</span>
+            {% endif %}
+          </td>
+        </tr>
+        {% else %}
+        <tr><td colspan="5" class="muted">{{ _('logs.logins_empty') }}</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+
 <div class="card" id="logs-top-card">
   <div style="display:flex;flex-wrap:wrap;align-items:baseline;justify-content:space-between;gap:.75rem">
     <h2 style="margin:0">{{ _('logs.top_h') }}</h2>

@@ -329,8 +329,22 @@ function ensureLogoutButton() {
   actions.appendChild(btn);
 }
 
+function setPlayerAuthPending(on) {
+  try {
+    document.documentElement.classList.toggle("player-auth-pending", !!on);
+  } catch (_) { /* ignore */ }
+}
+
+function signalPlayerReady() {
+  window.__websdrPlayerReady = true;
+  try {
+    document.dispatchEvent(new Event("websdr:player-ready"));
+  } catch (_) { /* ignore */ }
+}
+
 function showLoginOverlay() {
   return new Promise(resolve => {
+    setPlayerAuthPending(true);
     let overlay = document.getElementById("player-login");
     if (overlay) overlay.remove();
     overlay = document.createElement("div");
@@ -340,12 +354,15 @@ function showLoginOverlay() {
       `<div class="player-login-card" role="dialog" aria-labelledby="player-login-title">` +
       `<h2 id="player-login-title">${t("player.login_title")}</h2>` +
       `<p class="player-login-body">${t("player.login_body")}</p>` +
+      `<label class="player-login-label" for="player-login-user">${t("player.login_username")}</label>` +
+      `<input id="player-login-user" type="text" autocomplete="username" maxlength="64">` +
       `<label class="player-login-label" for="player-login-pw">${t("player.login_password")}</label>` +
       `<input id="player-login-pw" type="password" autocomplete="current-password" maxlength="128">` +
       `<p class="player-login-err" hidden></p>` +
       `<button type="button" class="player-login-go">${t("player.login_submit")}</button>` +
       `</div>`;
     document.body.appendChild(overlay);
+    const userInput = overlay.querySelector("#player-login-user");
     const input = overlay.querySelector("#player-login-pw");
     const err = overlay.querySelector(".player-login-err");
     const go = overlay.querySelector(".player-login-go");
@@ -355,7 +372,10 @@ function showLoginOverlay() {
         const r = await fetch("login.php?action=login", fetchOpts({
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ password: input.value || "" }),
+          body: JSON.stringify({
+            username: (userInput && userInput.value) || "",
+            password: input.value || "",
+          }),
           cache: "no-store",
         }));
         const j = await r.json().catch(() => ({}));
@@ -373,6 +393,7 @@ function showLoginOverlay() {
           try { await window.WebsdrReloadBranding(); } catch (_) {}
         }
         overlay.remove();
+        setPlayerAuthPending(false);
         resolve(true);
       } catch (_) {
         err.textContent = t("player.login_error");
@@ -380,10 +401,11 @@ function showLoginOverlay() {
       }
     }
     go.addEventListener("click", tryLogin);
-    input.addEventListener("keydown", e => {
-      if (e.key === "Enter") tryLogin();
-    });
-    input.focus();
+    const onEnter = e => { if (e.key === "Enter") tryLogin(); };
+    if (userInput) userInput.addEventListener("keydown", onEnter);
+    input.addEventListener("keydown", onEnter);
+    if (userInput) userInput.focus();
+    else input.focus();
   });
 }
 
@@ -391,10 +413,16 @@ async function ensurePlayerAccess() {
   if (isLocalPlayer()) return true;
   // Embeds: kein Login – Freigabe über Domain-Liste / Origin
   if (isEmbedPlayer()) return true;
+  // Vollseite: Inhalt (inkl. freigegebenem Live) erst nach Auth – kein Durchscheinen
+  setPlayerAuthPending(true);
   // Immer login.php fragen – auch wenn branding.json das Flag noch nicht hat
   const st = await authStatus();
-  if (!st.enabled) return true;
+  if (!st.enabled) {
+    setPlayerAuthPending(false);
+    return true;
+  }
   if (st.authed) {
+    setPlayerAuthPending(false);
     ensureLogoutButton();
     return true;
   }
@@ -1976,6 +2004,8 @@ async function main() {
     window.__websdrNeedLogin = false;
     await showLoginOverlay();
   }
+  // Live erst nach Login-Gate (auch wenn Live öffentlich freigegeben ist)
+  if (!isEmbedPlayer()) signalPlayerReady();
   try {
     document.documentElement.classList.toggle("download-disabled", !downloadAllowed());
   } catch (_) {}

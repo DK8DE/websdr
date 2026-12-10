@@ -381,6 +381,14 @@ except OSError:
 want_ram = mem_kb >= (3 * 1024 * 1024)
 sd_rec = str(p.parent / "recordings")
 ram_rec = "/mnt/websdr-ram"
+player = raw.setdefault("player", {})
+if not isinstance(player, dict):
+    raw["player"] = {}
+    player = raw["player"]
+    changed = True
+if "users" not in player or not isinstance(player.get("users"), list):
+    player["users"] = []
+    changed = True
 audio = raw.setdefault("audio", {})
 if not isinstance(audio, dict):
     raw["audio"] = {}

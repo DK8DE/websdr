@@ -272,6 +272,31 @@ html[data-theme="dark"] .power-btn:hover {
   margin-top: 0.75rem;
 }
 
+.player-users-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.92rem;
+}
+.player-users-table th,
+.player-users-table td {
+  text-align: left;
+  padding: 0.45rem 0.55rem;
+  border-bottom: 1px solid var(--line);
+  vertical-align: middle;
+}
+.player-users-table th {
+  color: var(--muted);
+  font-weight: 600;
+  font-size: 0.82rem;
+}
+.player-users-table tr.player-user-disabled td {
+  opacity: 0.72;
+}
+.player-users-table .btn.small {
+  padding: 0.2rem 0.5rem;
+  font-size: 0.8rem;
+}
+
 nav {
   display: flex;
   flex-wrap: wrap;

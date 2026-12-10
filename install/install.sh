@@ -278,6 +278,15 @@ if not str(tblock.get("timezone") or "").strip():
     tblock["timezone"] = sys_tz or "Europe/Berlin"
     p.write_text(json.dumps(raw, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     print(f"Config: time.timezone → {tblock['timezone']}")
+# Online-Player Benutzerverwaltung
+pl = raw.setdefault("player", {})
+if not isinstance(pl, dict):
+    raw["player"] = {}
+    pl = raw["player"]
+if "users" not in pl or not isinstance(pl.get("users"), list):
+    pl["users"] = []
+    p.write_text(json.dumps(raw, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    print("Config: player.users [] ergänzt.")
 # Aufnahmen: Ramdisk nur bei ≥3 GiB RAM, sonst SD (Legacy + Zwang weg von Ramdisk bei wenig RAM)
 import re
 mem_kb = 0

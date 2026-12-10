@@ -35,7 +35,7 @@ from typing import Any, Iterable, Iterator, Optional
 from runtime_home import HOME
 
 TARGETS = ("usb", "nas", "ftp")
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 _FTS_TOKENIZE = "unicode61 remove_diacritics 1"
 _FTS_CREATE = (
     "CREATE VIRTUAL TABLE IF NOT EXISTS transcripts_fts USING fts5("
@@ -167,6 +167,21 @@ CREATE TABLE IF NOT EXISTS transcript_segments(
   UNIQUE(stem, seg_idx)
 );
 CREATE INDEX IF NOT EXISTS trseg_stem ON transcript_segments(stem, start_s);
+
+CREATE TABLE IF NOT EXISTS login_events(
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  ts TEXT NOT NULL,
+  ok INTEGER NOT NULL DEFAULT 0,
+  username TEXT NOT NULL DEFAULT '',
+  ip TEXT NOT NULL DEFAULT '',
+  ua TEXT NOT NULL DEFAULT '',
+  reason TEXT NOT NULL DEFAULT '',
+  source TEXT NOT NULL DEFAULT 'online',
+  remote_name TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS login_events_ts ON login_events(ts DESC);
+CREATE UNIQUE INDEX IF NOT EXISTS login_events_remote ON login_events(remote_name)
+  WHERE remote_name != '';
 """
 
 
@@ -1661,6 +1676,69 @@ def config_history_get(entry_id: Optional[int] = None) -> Optional[dict[str, Any
     else:
         row = c.execute("SELECT * FROM config_history WHERE id=?", (int(entry_id),)).fetchone()
     return dict(row) if row else None
+
+
+# ------------------------------------------------------------------ Login-Events (Online-Player)
+
+def login_events_insert_many(rows: Iterable[dict[str, Any]]) -> int:
+    """Events einfügen; Dedup über remote_name. Rückgabe: neu eingefügt."""
+    c = get_conn()
+    n = 0
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        ts = str(row.get("ts") or utc_now())[:32]
+        username = str(row.get("username") or "")[:64]
+        ip = str(row.get("ip") or "")[:64]
+        ua = str(row.get("ua") or "")[:300]
+        reason = str(row.get("reason") or "")[:64]
+        source = str(row.get("source") or "online")[:32]
+        remote_name = str(row.get("remote_name") or "")[:128]
+        ok_i = 1 if row.get("ok") else 0
+        try:
+            cur = c.execute(
+                "INSERT OR IGNORE INTO login_events(ts,ok,username,ip,ua,reason,source,remote_name) "
+                "VALUES(?,?,?,?,?,?,?,?)",
+                (ts, ok_i, username, ip, ua, reason, source, remote_name),
+            )
+            if cur.rowcount:
+                n += 1
+        except sqlite3.Error:
+            continue
+    return n
+
+
+def login_events_recent(limit: int = 100) -> list[dict[str, Any]]:
+    lim = max(1, min(500, int(limit)))
+    rows = get_conn().execute(
+        "SELECT id,ts,ok,username,ip,ua,reason,source FROM login_events "
+        "ORDER BY ts DESC, id DESC LIMIT ?",
+        (lim,),
+    ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def login_events_all_iter(batch: int = 500) -> Iterator[dict[str, Any]]:
+    """Alle Events älteste zuerst (für CSV-Export)."""
+    c = get_conn()
+    last_id = 0
+    while True:
+        rows = c.execute(
+            "SELECT id,ts,ok,username,ip,ua,reason,source FROM login_events "
+            "WHERE id>? ORDER BY id ASC LIMIT ?",
+            (last_id, int(batch)),
+        ).fetchall()
+        if not rows:
+            break
+        for r in rows:
+            d = dict(r)
+            last_id = int(d["id"])
+            yield d
+
+
+def login_events_count() -> int:
+    row = get_conn().execute("SELECT COUNT(*) AS n FROM login_events").fetchone()
+    return int(row["n"]) if row else 0
 
 
 # ------------------------------------------------------------------ Diagnose

@@ -1,9 +1,9 @@
 <?php
 declare(strict_types=1);
 /**
- * Online-Player Login / Logout / Status.
- * Auth per HMAC-Token (kein Cookie nötig – funktioniert ohne Cookie-Zustimmung).
- * Rate-Limit konfigurierbar (WEBSDR_PLAYER_LOGIN_MAX / _WINDOW).
+ * Online-Player Login / Logout / Status (Multi-User).
+ * Auth per HMAC-Token (kein Cookie). Rate-Limit konfigurierbar.
+ * Login-Events → inbox/login-*.json (Pi holt per FTP ab).
  */
 require_once __DIR__ . '/security-headers.php';
 websdr_security_headers();
@@ -28,7 +28,10 @@ require $config;
 require_once __DIR__ . '/player-token.php';
 
 $enabled = defined('WEBSDR_PLAYER_AUTH_ENABLED') && WEBSDR_PLAYER_AUTH_ENABLED
-    && defined('WEBSDR_PLAYER_PASSWORD_HASH') && WEBSDR_PLAYER_PASSWORD_HASH !== '';
+    && (
+        (defined('WEBSDR_PLAYER_USERS_JSON') && WEBSDR_PLAYER_USERS_JSON !== '' && WEBSDR_PLAYER_USERS_JSON !== '[]')
+        || (defined('WEBSDR_PLAYER_PASSWORD_HASH') && WEBSDR_PLAYER_PASSWORD_HASH !== '')
+    );
 
 function websdr_verify_password(string $password, string $stored): bool {
     $parts = explode('$', $stored);
@@ -64,6 +67,51 @@ function websdr_request_token(): string {
 function websdr_client_ip(): string {
     $ip = (string)($_SERVER['REMOTE_ADDR'] ?? '0.0.0.0');
     return preg_match('/^[0-9a-fA-F:.]+$/', $ip) ? $ip : '0.0.0.0';
+}
+
+function websdr_client_ua(): string {
+    $ua = (string)($_SERVER['HTTP_USER_AGENT'] ?? '');
+    if (strlen($ua) > 300) {
+        $ua = substr($ua, 0, 300);
+    }
+    return $ua;
+}
+
+/** Best-effort Login-Event für Pi-Inbox. */
+function websdr_log_login_event(bool $okFlag, string $username, string $reason): void {
+    try {
+        $inbox = __DIR__ . '/inbox';
+        if (!is_dir($inbox) && !@mkdir($inbox, 0750, true)) {
+            return;
+        }
+        $ht = $inbox . '/.htaccess';
+        if (!is_file($ht)) {
+            @file_put_contents(
+                $ht,
+                "<IfModule mod_authz_core.c>\n  Require all denied\n</IfModule>\n"
+                . "<IfModule !mod_authz_core.c>\n  Order deny,allow\n  Deny from all\n</IfModule>\n"
+            );
+        }
+        $user = preg_replace('/[^\x20-\x7E]/u', '?', $username);
+        if (strlen($user) > 64) {
+            $user = substr($user, 0, 64);
+        }
+        $payload = [
+            'ts' => gmdate('Y-m-d\TH:i:s\Z'),
+            'ok' => $okFlag,
+            'username' => $user,
+            'ip' => websdr_client_ip(),
+            'ua' => websdr_client_ua(),
+            'reason' => $reason,
+        ];
+        $name = 'login-' . gmdate('Ymd\THis') . '-' . bin2hex(random_bytes(4)) . '.json';
+        $tmp = $inbox . '/.' . $name . '.tmp';
+        $file = $inbox . '/' . $name;
+        @file_put_contents($tmp, json_encode($payload, JSON_UNESCAPED_UNICODE), LOCK_EX);
+        @rename($tmp, $file);
+    } catch (Throwable $e) {
+        // ignore
+    }
 }
 
 function websdr_rate_path(): string {
@@ -107,7 +155,6 @@ function websdr_rate_check(): array {
     }
     $row['fails'] = $fails;
     $all[$key] = $row;
-    // alte IPs aufräumen
     foreach ($all as $k => $r) {
         if (!is_array($r)) {
             unset($all[$k]);
@@ -170,11 +217,11 @@ if ($action === 'status') {
         'enabled' => $enabled,
         'authed' => $authed,
         'cookie_free' => true,
+        'users' => true,
     ]);
 }
 
 if ($action === 'logout') {
-    // Client löscht Token; serverlos nichts zu tun
     ok(['authed' => false, 'enabled' => $enabled, 'token' => '']);
 }
 
@@ -185,24 +232,54 @@ if ($action === 'login') {
     if (!$enabled) {
         ok(['authed' => true, 'enabled' => false, 'token' => '']);
     }
-    $rate = websdr_rate_check();
-    if (!$rate['ok']) {
-        $wait = (int)($rate['wait'] ?? 60);
-        header('Retry-After: ' . max(1, $wait));
-        fail(429, 'locked');
-    }
     $raw = file_get_contents('php://input') ?: '';
     $data = json_decode($raw, true);
     if (!is_array($data)) {
         $data = $_POST;
     }
+    $username = trim((string)($data['username'] ?? $data['user'] ?? ''));
     $password = (string)($data['password'] ?? '');
+
+    $rate = websdr_rate_check();
+    if (!$rate['ok']) {
+        $wait = (int)($rate['wait'] ?? 60);
+        header('Retry-After: ' . max(1, $wait));
+        websdr_log_login_event(false, $username, 'locked');
+        fail(429, 'locked');
+    }
+
+    $users = websdr_users();
+    if ($users) {
+        $user = websdr_find_user_by_username($username);
+        if ($user === null || empty($user['enabled'])) {
+            websdr_rate_fail();
+            websdr_log_login_event(false, $username, $user === null ? 'unknown_user' : 'disabled');
+            fail(403, 'bad_password');
+        }
+        if ($password === '' || !websdr_verify_password($password, $user['password_hash'])) {
+            websdr_rate_fail();
+            websdr_log_login_event(false, $username, 'bad_password');
+            fail(403, 'bad_password');
+        }
+        websdr_rate_clear();
+        $token = websdr_make_token($user);
+        websdr_log_login_event(true, $username, 'ok');
+        ok(['authed' => true, 'enabled' => true, 'token' => $token, 'username' => $user['username']]);
+    }
+
+    // Legacy Einzel-Kennwort (kein Username nötig, akzeptiere leeren Username)
+    if (!defined('WEBSDR_PLAYER_PASSWORD_HASH') || WEBSDR_PLAYER_PASSWORD_HASH === '') {
+        websdr_log_login_event(false, $username, 'not_configured');
+        fail(503, 'not_configured');
+    }
     if ($password === '' || !websdr_verify_password($password, WEBSDR_PLAYER_PASSWORD_HASH)) {
         websdr_rate_fail();
+        websdr_log_login_event(false, $username !== '' ? $username : 'legacy', 'bad_password');
         fail(403, 'bad_password');
     }
     websdr_rate_clear();
-    $token = websdr_make_token();
+    $token = websdr_make_token(null);
+    websdr_log_login_event(true, $username !== '' ? $username : 'legacy', 'ok');
     ok(['authed' => true, 'enabled' => true, 'token' => $token]);
 }
 

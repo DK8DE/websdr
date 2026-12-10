@@ -1933,10 +1933,33 @@ def _save_relay(cfg, relay_id: str | None, is_new: bool):
     if action == "delete" and relay_id:
         raw["relays"] = [e for e in relays if e.get("id") != relay_id]
         raw["_allow_relay_delete"] = True  # bewusste Löschung in der UI
+        removed = [relay_id, f"{relay_id}-in"]
+        try:
+            from player_access import (
+                apply_access_protection_to_site,
+                prune_player_relay_lists,
+                prune_users_relays,
+            )
+
+            pl = raw.setdefault("player", {})
+            if not isinstance(pl, dict):
+                pl = {}
+                raw["player"] = pl
+            users_changed = prune_users_relays(pl, removed)
+            lists_changed = prune_player_relay_lists(pl, removed)
+            if users_changed:
+                apply_access_protection_to_site(pl)
+                from ftp_upload import queue_site_resync
+
+                queue_site_resync(full=True, reason=f"User-ACL nach Relais-Löschung: {relay_id}")
+            elif lists_changed:
+                pass
+        except Exception:
+            get_logger("WEB").exception("Relais-Löschung: Player-ACL nicht bereinigt")
         cfg.raw = raw
         save_config(cfg, CONFIG_PATH)
         _flash("flash.relay_deleted", "ok")
-        _queue_online_purge([relay_id, f"{relay_id}-in"])
+        _queue_online_purge(removed)
         try:
             from player_embeds import remove_embed
 
@@ -3540,6 +3563,7 @@ def _apply_player_form(raw: dict, cfg, note, log) -> dict:
         str(prev_pl.get("access_auth_rev") or ""),
         str(prev_pl.get("access_password_hash") or ""),
         bool(prev_pl.get("access_password_enabled")),
+        json.dumps(prev_pl.get("users") or [], sort_keys=True, ensure_ascii=False),
     )
     pl["live_public_enabled"] = "player_live_enabled" in request.form
     pl["live_public_relays"] = _order_ids_like_relays(
@@ -3589,9 +3613,19 @@ def _apply_player_form(raw: dict, cfg, note, log) -> dict:
     ) or tuple(prev_pl.get("live_embed_relays") or []) != tuple(pl.get("live_embed_relays") or []) or (
         bool(prev_pl.get("live_spectrum_enabled", False)) != bool(pl.get("live_spectrum_enabled"))
     ) or int(prev_pl.get("live_av_delay_s", 4) or 4) != int(pl.get("live_av_delay_s", 4) or 4)
-    # Online-Player-Kennwort (Hash lokal; PHP auf dem Webspace)
-    from player_access import hash_player_password, new_auth_rev
+    # Online-Player-Benutzerverwaltung (Users + Legacy-Migration)
+    from player_access import (
+        USERNAME_RE,
+        access_password_set,
+        hash_player_password,
+        migrate_legacy_password_user,
+        new_auth_rev,
+        new_user_id,
+        normalize_users,
+    )
 
+    prev_users = normalize_users((raw.get("player") or {}).get("users") or pl.get("users") or [])
+    prev_by_id = {str(u.get("id")): u for u in prev_users}
     prev_hash = str(
         (raw.get("player") or {}).get("access_password_hash") or pl.get("access_password_hash") or ""
     )
@@ -3599,6 +3633,7 @@ def _apply_player_form(raw: dict, cfg, note, log) -> dict:
         (raw.get("player") or {}).get("access_auth_rev") or pl.get("access_auth_rev") or ""
     )
     pl["access_auth_rev"] = prev_rev
+    pl["access_password_hash"] = prev_hash
     try:
         pl["access_login_max_attempts"] = max(
             1, min(50, int(request.form.get("player_access_login_max") or 5))
@@ -3615,46 +3650,124 @@ def _apply_player_form(raw: dict, cfg, note, log) -> dict:
         pl["access_login_window_s"] = int(
             (raw.get("player") or {}).get("access_login_window_s") or 900
         )
-    if "player_access_clear" in request.form:
-        pl["access_password_hash"] = ""
-        pl["access_password_enabled"] = False
-        pl["access_auth_rev"] = new_auth_rev()
-        note(
-            "Online-Player-Kennwort gelöscht – direkter Zugriff wieder offen; "
-            "bisherige Anmeldungen sind ungültig.",
-            "warn",
-        )
-    else:
-        pw = request.form.get("player_access_password") or ""
-        pw2 = request.form.get("player_access_password2") or ""
-        want_protect = "player_access_enabled" in request.form
-        if pw or pw2:
-            if pw != pw2:
-                note("Online-Player-Kennwort: Eingaben stimmen nicht überein.", "err")
-                pl["access_password_hash"] = prev_hash
-                pl["access_password_enabled"] = bool(prev_hash) and want_protect
-            elif len(pw) < 4:
-                note("Online-Player-Kennwort: mindestens 4 Zeichen.", "err")
-                pl["access_password_hash"] = prev_hash
-                pl["access_password_enabled"] = bool(prev_hash) and want_protect
+
+    all_relay_ids = [
+        str(getattr(r, "id", "") or "")
+        for r in (getattr(cfg, "relays", None) or [])
+        if getattr(r, "enabled", True) and str(getattr(r, "id", "") or "")
+    ]
+    # Legacy → admin, falls noch kein User
+    migrate_legacy_password_user(pl, all_relay_ids)
+    if not prev_users and pl.get("users"):
+        prev_users = normalize_users(pl.get("users"))
+        prev_by_id = {str(u.get("id")): u for u in prev_users}
+
+    want_protect = "player_access_enabled" in request.form
+    users_raw: list = []
+    try:
+        users_raw = json.loads(request.form.get("player_users_json") or "[]")
+    except (TypeError, ValueError, json.JSONDecodeError):
+        users_raw = []
+        note("Benutzerliste ungültig – bisherige Benutzer behalten.", "err")
+        users_raw = [{"_keep": True}]
+
+    new_users: list[dict] = []
+    users_ok = True
+    if users_raw and isinstance(users_raw, list) and not (
+        len(users_raw) == 1 and users_raw[0].get("_keep")
+    ):
+        seen_names: set[str] = set()
+        for row in users_raw:
+            if not isinstance(row, dict):
+                continue
+            username = str(row.get("username") or "").strip()
+            if not USERNAME_RE.fullmatch(username):
+                note(f"Benutzername ungültig: {username or '∅'}", "err")
+                users_ok = False
+                continue
+            key = username.lower()
+            if key in seen_names:
+                note(f"Doppelter Benutzername: {username}", "err")
+                users_ok = False
+                continue
+            seen_names.add(key)
+            uid = str(row.get("id") or "").strip()
+            prev_u = prev_by_id.get(uid) if uid else None
+            if prev_u is None:
+                # Username-Match für Legacy-Migration
+                for pu in prev_users:
+                    if str(pu.get("username") or "").lower() == key:
+                        prev_u = pu
+                        uid = str(pu.get("id") or "")
+                        break
+            pw = str(row.get("password") or "")
+            pw2 = str(row.get("password2") or "")
+            hash_val = str((prev_u or {}).get("password_hash") or "")
+            urev = str((prev_u or {}).get("auth_rev") or "") or new_auth_rev()
+            if pw or pw2:
+                if pw != pw2:
+                    note(f"Kennwort für {username}: Eingaben stimmen nicht.", "err")
+                    users_ok = False
+                    continue
+                if len(pw) < 4:
+                    note(f"Kennwort für {username}: mindestens 4 Zeichen.", "err")
+                    users_ok = False
+                    continue
+                hash_val = hash_player_password(pw)
+                urev = new_auth_rev()
+            if not hash_val:
+                note(f"Benutzer {username}: Kennwort fehlt.", "err")
+                users_ok = False
+                continue
+            if bool(row.get("all_relays")):
+                relays = list(all_relay_ids)
             else:
-                pl["access_password_hash"] = hash_player_password(pw)
-                pl["access_password_enabled"] = True
-                pl["access_auth_rev"] = new_auth_rev()
-                note(
-                    "Online-Player-Kennwort gesetzt – alle bisherigen Anmeldungen "
-                    "sind ungültig. PHP/.htaccess auf dem Webspace nötig.",
-                    "ok",
-                )
+                relays = [
+                    str(x)
+                    for x in (row.get("relay_ids") or [])
+                    if re.fullmatch(r"[A-Za-z0-9_-]{1,64}", str(x) or "")
+                ]
+            if prev_u and list(prev_u.get("relay_ids") or []) != relays and not (pw or pw2):
+                urev = new_auth_rev()
+            new_users.append(
+                {
+                    "id": uid or new_user_id(),
+                    "username": username,
+                    "password_hash": hash_val,
+                    "enabled": bool(row.get("enabled", True)),
+                    "relay_ids": relays,
+                    "auth_rev": urev,
+                }
+            )
+        if users_ok:
+            pl["users"] = normalize_users(new_users)
         else:
-            pl["access_password_hash"] = prev_hash
-            if want_protect and not prev_hash:
-                note("Kennwortschutz an, aber kein Kennwort gesetzt – bitte vergeben.", "err")
-                pl["access_password_enabled"] = False
-            else:
-                pl["access_password_enabled"] = bool(want_protect and prev_hash)
-                if not prev_rev and prev_hash:
-                    pl["access_auth_rev"] = new_auth_rev()
+            pl["users"] = prev_users
+    elif not (users_raw and users_raw[0].get("_keep")):
+        pl["users"] = []
+    else:
+        pl["users"] = prev_users
+
+    if want_protect and not access_password_set(pl):
+        note(
+            "Kennwortschutz an, aber kein Benutzer mit Kennwort – bitte unter Benutzerverwaltung anlegen.",
+            "err",
+        )
+        pl["access_password_enabled"] = False
+    else:
+        pl["access_password_enabled"] = bool(want_protect and access_password_set(pl))
+
+    users_sig = json.dumps(pl.get("users") or [], sort_keys=True, ensure_ascii=False)
+    prev_users_sig = json.dumps(prev_users, sort_keys=True, ensure_ascii=False)
+    if users_sig != prev_users_sig or bool(prev_pl.get("access_password_enabled")) != bool(
+        pl.get("access_password_enabled")
+    ):
+        pl["access_auth_rev"] = new_auth_rev()
+        if pl.get("access_password_enabled"):
+            note(
+                "Benutzerverwaltung gespeichert – Anmeldungen ggf. neu; Site-Sync für den Webspace.",
+                "ok",
+            )
     if "player_colors_reset" in request.form:
         pl["colors"] = {"dark": {}, "light": {}}
     else:
@@ -3757,12 +3870,12 @@ def _apply_player_form(raw: dict, cfg, note, log) -> dict:
         str(pl_now.get("access_auth_rev") or ""),
         str(pl_now.get("access_password_hash") or ""),
         bool(pl_now.get("access_password_enabled")),
+        json.dumps(pl_now.get("users") or [], sort_keys=True, ensure_ascii=False),
     )
     auth_touch = bool(
         live_changed
         or "player_access_enabled" in request.form
-        or "player_access_clear" in request.form
-        or (request.form.get("player_access_password") or "").strip()
+        or (request.form.get("player_users_json") or "").strip()
         or pl_now.get("access_password_enabled")
         or access_prev != access_now
     )
@@ -3836,6 +3949,11 @@ def webplayer_settings():
                     "player_url": url_for("player.index"),
                     "player_colors": _player_colors_ui(player_now),
                     "embed_relays": _embed_relay_rows(cfg_now, player_now),
+                    "player_user_relays": [
+                        {"id": str(r.id), "name": str(r.name or r.id)}
+                        for r in (getattr(cfg_now, "relays", None) or [])
+                        if getattr(r, "enabled", True)
+                    ],
                     "live_embed_ok": live_on and bool(base),
                     "live_embed_snippet": live_iframe_snippet(base) if live_on else "",
                     "live_embed_preview": f"{base}/live.html" if live_on and base else "",
@@ -3859,6 +3977,11 @@ def webplayer_settings():
         player=player_now,
         player_colors=_player_colors_ui(player_now),
         embed_relays=_embed_relay_rows(cfg, player_now),
+        player_user_relays=[
+            {"id": str(r.id), "name": str(r.name or r.id)}
+            for r in (getattr(cfg, "relays", None) or [])
+            if getattr(r, "enabled", True)
+        ],
         live_embed_ok=live_on and bool(base),
         live_embed_snippet=live_iframe_snippet(base) if live_on else "",
         live_embed_preview=f"{base}/live.html" if live_on and base else "",
@@ -4718,6 +4841,14 @@ def logs_view():
     n_lines = max(50, min(2000, n_lines))
     lines = read_log_tail(n_lines, level=level or None, component=component or None)
     usage = log_disk_usage()
+    try:
+        from db import login_events_count, login_events_recent
+
+        login_events = login_events_recent(100)
+        login_events_total = login_events_count()
+    except Exception:
+        login_events = []
+        login_events_total = 0
     # Export-Defaults: letzte 24 h (UTC), für datetime-local ohne Z
     now = datetime.now(timezone.utc)
     export_to = now.strftime("%Y-%m-%dT%H:%M")
@@ -4738,6 +4869,8 @@ def logs_view():
         export_from=export_from,
         export_to=export_to,
         top_procs=_top_cpu_processes(20),
+        login_events=login_events,
+        login_events_total=login_events_total,
     )
 
 
@@ -4793,6 +4926,42 @@ def logs_export():
     return Response(
         body,
         mimetype="text/plain; charset=utf-8",
+        headers={
+            "Content-Disposition": f'attachment; filename="{name}"',
+            "Cache-Control": "no-store",
+        },
+    )
+
+
+@app.route("/logs/logins/export")
+@login_required
+def logs_logins_export():
+    """Alle Online-Player-Anmeldungen als CSV."""
+    import csv
+    import io
+
+    from db import login_events_all_iter
+
+    buf = io.StringIO()
+    w = csv.writer(buf)
+    w.writerow(["ts", "ok", "username", "ip", "ua", "reason", "source"])
+    for e in login_events_all_iter():
+        w.writerow(
+            [
+                e.get("ts") or "",
+                1 if e.get("ok") else 0,
+                e.get("username") or "",
+                e.get("ip") or "",
+                e.get("ua") or "",
+                e.get("reason") or "",
+                e.get("source") or "",
+            ]
+        )
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%MZ")
+    name = f"{SERVICE_PREFIX}-logins_{stamp}.csv"
+    return Response(
+        "\ufeff" + buf.getvalue(),
+        mimetype="text/csv; charset=utf-8",
         headers={
             "Content-Disposition": f'attachment; filename="{name}"',
             "Cache-Control": "no-store",

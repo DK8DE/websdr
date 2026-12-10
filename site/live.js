@@ -919,15 +919,23 @@
     const go = () => {
       const run = () => {
         const start = () => { if (brand().live_enabled) M.start(); };
-        // Live-iframe: Auth (player.js) zuerst abwarten – nur einmal starten
-        if (window.WEBSDR_LIVE_EMBED) {
-          let kicked = false;
-          const once = () => { if (kicked) return; kicked = true; start(); };
-          document.addEventListener("websdr:player-ready", once, { once: true });
-          setTimeout(once, 2500);
+        // Vollseite + Live-iframe: erst nach player.js (Login-Gate), sonst Live hinter dem Modal
+        let kicked = false;
+        const once = () => { if (kicked) return; kicked = true; start(); };
+        if (window.__websdrPlayerReady) {
+          once();
           return;
         }
-        start();
+        document.addEventListener("websdr:player-ready", once, { once: true });
+        // Fallback: Embed ohne player.js / lokaler Player ohne Gate
+        const fallbackMs = window.WEBSDR_LIVE_EMBED ? 2500 : 4000;
+        setTimeout(() => {
+          if (kicked) return;
+          if (window.WEBSDR_LIVE_EMBED || window.WEBSDR_LOCAL_PLAYER) once();
+          // Vollseite mit Kennwort: kein Start ohne Gate
+          const pw = !!(brand().access_password_enabled || window.__websdrAuthEnabled);
+          if (!pw) once();
+        }, fallbackMs);
       };
       if (window.WebsdrI18n && WebsdrI18n.whenReady) WebsdrI18n.whenReady(run); else run();
     };
@@ -936,7 +944,8 @@
     const once = () => { if (done) return; done = true; go(); };
     document.addEventListener("websdr:branding", once, { once: true });
     document.addEventListener("websdr:branding", () => {
-      if (brand().live_enabled) M.start();
+      // Nur nachziehen wenn Live schon freigegeben gestartet wurde – kein Start hinter Login
+      if (brand().live_enabled && (M.started || window.__websdrPlayerReady)) M.start();
     });
     setTimeout(once, 1200);
   }

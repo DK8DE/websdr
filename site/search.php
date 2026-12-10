@@ -23,8 +23,12 @@ if (is_file($config)) {
 require_once __DIR__ . '/player-token.php';
 
 $enabled = defined('WEBSDR_PLAYER_AUTH_ENABLED') && WEBSDR_PLAYER_AUTH_ENABLED
-    && defined('WEBSDR_PLAYER_PASSWORD_HASH') && WEBSDR_PLAYER_PASSWORD_HASH !== '';
+    && (
+        (defined('WEBSDR_PLAYER_USERS_JSON') && WEBSDR_PLAYER_USERS_JSON !== '' && WEBSDR_PLAYER_USERS_JSON !== '[]')
+        || (defined('WEBSDR_PLAYER_PASSWORD_HASH') && WEBSDR_PLAYER_PASSWORD_HASH !== '')
+    );
 
+$authUser = null;
 if ($enabled) {
     $tok = (string)($_GET['auth'] ?? '');
     if ($tok === '') {
@@ -33,11 +37,13 @@ if ($enabled) {
             $tok = trim(substr($hdr, 7));
         }
     }
-    if (!websdr_check_token($tok)) {
+    $parsed = websdr_parse_token($tok);
+    if (empty($parsed['ok'])) {
         http_response_code(401);
         echo json_encode(['ok' => false, 'error' => 'auth'], JSON_UNESCAPED_UNICODE);
         exit;
     }
+    $authUser = $parsed['user'] ?? null;
 }
 
 if (!extension_loaded('pdo_sqlite')) {
@@ -243,6 +249,9 @@ try {
 $hits = [];
 foreach ($rows as $r) {
     $relay = (string)($r['relay'] ?? '');
+    if ($authUser !== null && $relay !== '' && !websdr_user_allows_relay($authUser, $relay)) {
+        continue;
+    }
     $day = (string)($r['day'] ?? '');
     $mp3 = (string)($r['mp3'] ?? '');
     if ($mp3 === '') {

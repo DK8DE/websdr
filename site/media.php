@@ -24,7 +24,10 @@ require_once __DIR__ . '/embed-access.php';
 websdr_load_embed_policy();
 
 $enabled = defined('WEBSDR_PLAYER_AUTH_ENABLED') && WEBSDR_PLAYER_AUTH_ENABLED
-    && defined('WEBSDR_PLAYER_PASSWORD_HASH') && WEBSDR_PLAYER_PASSWORD_HASH !== '';
+    && (
+        (defined('WEBSDR_PLAYER_USERS_JSON') && WEBSDR_PLAYER_USERS_JSON !== '' && WEBSDR_PLAYER_USERS_JSON !== '[]')
+        || (defined('WEBSDR_PLAYER_PASSWORD_HASH') && WEBSDR_PLAYER_PASSWORD_HASH !== '')
+    );
 
 $wantDownload = isset($_GET['download']) && (string)$_GET['download'] !== '' && (string)$_GET['download'] !== '0';
 
@@ -35,7 +38,9 @@ if ($tok === '') {
         $tok = trim(substr($hdr, 7));
     }
 }
-$siteAuthed = $tok !== '' && websdr_check_token($tok);
+$tokenInfo = websdr_parse_token($tok);
+$siteAuthed = !empty($tokenInfo['ok']);
+$authUser = $siteAuthed ? ($tokenInfo['user'] ?? null) : null;
 
 $rel = (string)($_GET['f'] ?? '');
 $rel = str_replace('\\', '/', $rel);
@@ -78,6 +83,18 @@ if ($enabled && !$siteAuthed) {
     }
 }
 
+// Angemeldeter User: nur erlaubte Relais (Vollseite); Embeds ohne Token bleiben Domain-Policy
+if ($enabled && $siteAuthed && $authUser !== null) {
+    $rid = websdr_path_relay_id($rel);
+    if ($rid !== '' && !websdr_user_allows_relay($authUser, $rid)) {
+        http_response_code(403);
+        header('Content-Type: application/json; charset=utf-8');
+        websdr_security_headers();
+        echo json_encode(['ok' => false, 'error' => 'relay_denied'], JSON_UNESCAPED_UNICODE);
+        exit;
+    }
+}
+
 // Download-Recht
 if ($wantDownload) {
     $dlOk = false;
@@ -116,6 +133,49 @@ $mimes = [
     'json' => 'application/json; charset=utf-8',
 ];
 $mime = $mimes[$ext] ?? 'application/octet-stream';
+
+// relays.json für User filtern (Ausgabe + zugehörige Eingabe)
+if (
+    $rel === 'data/relays.json'
+    && $enabled
+    && $siteAuthed
+    && $authUser !== null
+    && $ext === 'json'
+) {
+    $rawJson = @file_get_contents($path);
+    $data = json_decode((string)$rawJson, true);
+    if (is_array($data) && isset($data['relays']) && is_array($data['relays'])) {
+        $filtered = [];
+        foreach ($data['relays'] as $row) {
+            if (!is_array($row)) {
+                continue;
+            }
+            $id = (string)($row['id'] ?? '');
+            $parent = (string)($row['parent_id'] ?? '');
+            $check = $id;
+            if (($row['kind'] ?? '') === 'input' && $parent !== '') {
+                $check = $parent;
+            }
+            if ($id !== '' && websdr_user_allows_relay($authUser, $check)) {
+                $filtered[] = $row;
+            }
+        }
+        $data['relays'] = $filtered;
+        $body = json_encode($data, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+        if ($body === false) {
+            http_response_code(500);
+            exit;
+        }
+        header('Accept-Ranges: none');
+        header('Content-Type: application/json; charset=utf-8');
+        header('Content-Length: ' . strlen($body));
+        header('Content-Disposition: inline');
+        websdr_security_headers();
+        echo $body;
+        exit;
+    }
+}
+
 $size = filesize($path);
 if ($size === false) {
     http_response_code(500);

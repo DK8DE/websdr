@@ -457,6 +457,14 @@ html.consent-open body { padding-bottom: 7.5rem; }
 #players { max-width: 1200px; margin: 0 auto; }
 .loading { color: var(--muted); }
 
+/* Vollseite: vor Kennwort nichts zeigen (auch kein freigegebenes Live) */
+html.player-auth-pending body > *:not(#player-login) {
+  display: none !important;
+}
+html.player-auth-pending {
+  background: var(--bg, #0a0e14);
+}
+
 /* Online-Player Login */
 .player-login {
   position: fixed;
@@ -466,7 +474,10 @@ html.consent-open body { padding-bottom: 7.5rem; }
   align-items: center;
   justify-content: center;
   padding: 1rem;
-  background: rgba(10, 14, 20, 0.72);
+  background: var(--bg, #0a0e14);
+}
+html.player-auth-pending .player-login {
+  background: var(--bg, #0a0e14);
 }
 .player-login-card {
   width: min(22rem, 100%);
@@ -492,7 +503,8 @@ html.consent-open body { padding-bottom: 7.5rem; }
   font-size: 0.85rem;
   margin-bottom: 0.25rem;
 }
-.player-login-card input[type="password"] {
+.player-login-card input[type="password"],
+.player-login-card input[type="text"] {
   width: 100%;
   box-sizing: border-box;
   padding: 0.5rem 0.6rem;

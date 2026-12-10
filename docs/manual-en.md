@@ -488,26 +488,30 @@ Everything under **Web player** controls the **local** player (`/player/` on the
 | Colours (dark/light) | Brand colours; checkbox resets to defaults |
 | Save | Config + branding; FTP mirrors the site on the next sync |
 
-### Online password and allowed embed domains (important)
+### Online access and allowed embed domains (important)
 
 Two separate mechanisms – do not confuse them:
 
 | What | Protects / controls | Login required? |
 |---|---|---|
-| **Online player password** | Only the **full** player site: `index`, search, marks, calendar archive on web space. Files then go through `media.php` | Yes, once in the browser (cookie/token) |
-| **Allowed embed domains** | Which third-party sites may use **archive iframe**, **live iframe** and optionally **download in embed** (`frame-ancestors` / Origin checks) | **No** – embeds never ask for the password |
+| **Online player access** | The **full** player site: `index`, search, marks, live and archive on web space. Files go through `media.php`. Per-user relay rights | Yes (username + password, browser token) |
+| **Allowed embed domains** | Which third-party sites may use **archive iframe**, **live iframe** and optionally **download in embed** | **No** – embeds never ask for the password |
 
-**Password block**
+**Access / user management**
 
 | Element | Effect |
 |---|---|
-| Protect player page with password | Enable protection |
-| New password / repeat | Set or change (leave empty to keep) |
-| Clear password … | Turn protection off |
-| Max. failed attempts / lockout window | Brute-force protection per IP |
-| Apache note | Needs Apache with allowed `.htaccess` (typical shared hosting). Plain nginx without an Apache layer does not support this path |
+| Protect player site with login | Enable (needs ≥1 active user with password) |
+| **User management** | Create users: name, password, allowed output relays (inputs follow) |
+| All relays | Grants every current output channel |
+| Max. failed attempts / lockout | Brute-force protection per IP |
+| Apache note | Needs Apache with allowed `.htaccess` (typical shared hosting) |
 
-The **local** player at `/player/` on the Pi does not use this online password (config UI login is separate, chapter 17).
+An existing single password migrates on save to user `admin` with all relays. Deleting a relay also removes it from user lists.
+
+Login attempts (user, IP, browser, OK/fail) are written on the web host and pulled into the Pi database during **FTP upload** – see **Logs → Logins** (last 100; CSV download of all).
+
+The **local** player at `/player/` on the Pi does not use this online access (config UI login is separate, chapter 17).
 
 **Domain allow-list**
 
@@ -544,7 +548,7 @@ Requirements: **HTTPS base URL**, FTP/web space with **PHP**, live enabled, at l
 | Status line | Whether the Pi serves fresh `live/status.json` |
 | MP3 stream link per channel | Continuous stream for VLC/apps – host must allow long PHP runtimes |
 
-**Visitors (full site):** Active now · Listen · Mix · Spectrum/waterfall. Typical delay 2–4 s. Allowed live channels and the MP3 continuous stream work without login; archive/marks stay password-protected. Calendar = heat map (more recordings → stronger colour).
+**Visitors (full site):** Active now · Listen · Mix · Spectrum/waterfall. Typical delay 2–4 s. With **online player access** enabled, the **entire** full site (including Live) stays behind username/password — even if Live is allowed for embeds. Relays shown depend on the user’s rights. Without protection, Live/archive follow the normal config. Calendar = heat map (more recordings → stronger colour).
 
 ### Embed live (iframe)
 
@@ -926,6 +930,11 @@ Also shown on the Status page. CLI: see README.
 ## 16. Logs
 
 View/export service journals – useful for reception, upload or display faults.
+
+| Area | Content |
+|---|---|
+| SD log / export / recent lines | Service logs as before |
+| **Logins** | Online player logins (user, IP, browser, OK/fail) – list max. **100**; **Download all** as CSV. Stored in the Pi database and included in DB backups |
 
 ---
 

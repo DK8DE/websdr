@@ -268,25 +268,6 @@
       <input type="checkbox" name="player_access_enabled" value="1" {% if player.access_password_enabled %}checked{% endif %}>
       {{ _('storage.player_access_enable') }}
     </label>
-    {% if player.access_password_set %}
-    <p class="muted">{{ _('storage.player_access_set') }}</p>
-    {% endif %}
-    <div class="grid2">
-      <div>
-        <label for="player_access_password">{{ _('storage.player_access_password') }}</label>
-        <input id="player_access_password" name="player_access_password" type="password"
-               autocomplete="new-password" maxlength="128" placeholder="••••••••">
-      </div>
-      <div>
-        <label for="player_access_password2">{{ _('storage.player_access_password2') }}</label>
-        <input id="player_access_password2" name="player_access_password2" type="password"
-               autocomplete="new-password" maxlength="128" placeholder="••••••••">
-      </div>
-    </div>
-    <label class="row-check">
-      <input type="checkbox" name="player_access_clear" value="1">
-      {{ _('storage.player_access_clear') }}
-    </label>
     <div class="grid2">
       <div>
         <label for="player_access_login_max">{{ _('storage.player_access_login_max') }}</label>
@@ -308,9 +289,29 @@
     </div>
     <p class="muted">{{ _('storage.player_access_login_help') }}</p>
     <p class="muted">{{ _('storage.player_access_apache') }}</p>
-    <div class="actions" style="justify-content:flex-end">
+
+    <h3 style="margin-top:1.25rem">{{ _('storage.player_users_h') }}</h3>
+    <p class="muted">{{ _('storage.player_users_help') }}</p>
+    <input type="hidden" name="player_users_json" id="player_users_json" value="">
+    <div style="overflow-x:auto">
+      <table class="player-users-table" id="player-users-table">
+        <thead>
+          <tr>
+            <th>{{ _('storage.player_users_username') }}</th>
+            <th>{{ _('storage.player_users_relays') }}</th>
+            <th>{{ _('storage.player_users_actions') }}</th>
+          </tr>
+        </thead>
+        <tbody id="player-users-tbody"></tbody>
+      </table>
+    </div>
+    <p class="muted" id="player-users-empty" hidden>{{ _('storage.player_users_empty') }}</p>
+    <div class="actions" style="margin-top:0.75rem;gap:0.5rem;flex-wrap:wrap;justify-content:space-between">
+      <button class="btn secondary" type="button" id="player-user-add">{{ _('storage.player_users_add') }}</button>
       <button class="btn" type="submit" name="action" value="save_player">{{ _('common.save') }}</button>
     </div>
+    <script type="application/json" id="player-users-initial">{{ (player.users or [])|tojson }}</script>
+    <script type="application/json" id="player-users-relay-opts">{{ player_user_relays|tojson }}</script>
   </div>
 
   <div class="card">
@@ -397,6 +398,41 @@
     </div>
   </div>
 </form>
+
+<dialog class="power-dialog net-dialog" id="player-user-dialog" aria-labelledby="player-user-dialog-title">
+  <form method="dialog" class="power-dialog-inner" id="player-user-dialog-form">
+    <h2 id="player-user-dialog-title">{{ _('storage.player_users_edit') }}</h2>
+    <input type="hidden" id="pu-edit-idx" value="-1">
+    <div class="grid2">
+      <div>
+        <label for="pu-edit-username">{{ _('storage.player_users_username') }}</label>
+        <input id="pu-edit-username" type="text" maxlength="64" autocomplete="off" required>
+      </div>
+      <div>
+        <label class="row-check" style="margin-top:1.5rem">
+          <input type="checkbox" id="pu-edit-enabled" value="1" checked>
+          {{ _('storage.player_users_enabled') }}
+        </label>
+      </div>
+      <div>
+        <label for="pu-edit-password">{{ _('storage.player_users_password') }}</label>
+        <input id="pu-edit-password" type="password" maxlength="128" autocomplete="new-password" placeholder="••••••••">
+      </div>
+      <div>
+        <label for="pu-edit-password2">{{ _('storage.player_users_password2') }}</label>
+        <input id="pu-edit-password2" type="password" maxlength="128" autocomplete="new-password" placeholder="••••••••">
+      </div>
+    </div>
+    <p class="muted" style="margin:0.75rem 0 0.25rem">{{ _('storage.player_users_relays') }}</p>
+    <label class="row-check"><input type="checkbox" id="pu-edit-all-relays"> {{ _('storage.player_users_all_relays') }}</label>
+    <div id="pu-edit-relays" style="display:flex;flex-wrap:wrap;gap:0.45rem 1rem;margin:0.35rem 0 0.75rem"></div>
+    <p class="flash" id="pu-edit-err" hidden></p>
+    <div class="power-dialog-actions">
+      <button class="btn secondary" type="button" id="pu-edit-cancel">{{ _('common.cancel') }}</button>
+      <button class="btn" type="submit" id="pu-edit-ok">{{ _('common.save') }}</button>
+    </div>
+  </form>
+</dialog>
 
 <div class="card" id="player-embed-codes">
   <h2>{{ _('storage.player_embed_h') }}</h2>
@@ -618,10 +654,269 @@
     });
   }
 
+  // --- Benutzerverwaltung (kompakte Liste + Lightbox) ---
+  var userRelayOpts = [];
+  var playerUsersState = [];
+  try {
+    var roEl = document.getElementById('player-users-relay-opts');
+    if (roEl) userRelayOpts = JSON.parse(roEl.textContent || '[]') || [];
+  } catch (_) { userRelayOpts = []; }
+
+  function relayLabel(id) {
+    for (var i = 0; i < userRelayOpts.length; i++) {
+      if (String(userRelayOpts[i].id) === String(id)) {
+        return userRelayOpts[i].name || id;
+      }
+    }
+    return id;
+  }
+
+  function formatRelaySummary(u) {
+    var ids = u.relay_ids || [];
+    if (!ids.length) return '—';
+    if (userRelayOpts.length && ids.length >= userRelayOpts.length
+        && userRelayOpts.every(function (r) { return ids.indexOf(r.id) >= 0; })) {
+      return t('storage.player_users_all_relays');
+    }
+    return ids.map(relayLabel).join(', ');
+  }
+
+  function syncPlayerUsersJson() {
+    var hid = document.getElementById('player_users_json');
+    if (!hid) return;
+    hid.value = JSON.stringify(playerUsersState.map(function (u) {
+      return {
+        id: u.id || '',
+        username: u.username || '',
+        enabled: u.enabled !== false,
+        password: u.password || '',
+        password2: u.password2 || '',
+        relay_ids: u.relay_ids || [],
+        all_relays: !!u.all_relays,
+      };
+    }));
+  }
+
+  function renderUsersTable() {
+    var tbody = document.getElementById('player-users-tbody');
+    var empty = document.getElementById('player-users-empty');
+    if (!tbody) return;
+    tbody.innerHTML = '';
+    playerUsersState.forEach(function (u, idx) {
+      var tr = document.createElement('tr');
+      if (u.enabled === false) tr.className = 'player-user-disabled';
+      var nameTd = document.createElement('td');
+      nameTd.innerHTML = '<strong></strong>'
+        + (u.enabled === false
+          ? ' <span class="badge warn">' + t('storage.player_users_locked') + '</span>'
+          : '');
+      nameTd.querySelector('strong').textContent = u.username || '—';
+      var relTd = document.createElement('td');
+      relTd.className = 'muted';
+      relTd.textContent = formatRelaySummary(u);
+      var actTd = document.createElement('td');
+      actTd.style.whiteSpace = 'nowrap';
+      var lockBtn = document.createElement('button');
+      lockBtn.type = 'button';
+      lockBtn.className = 'btn secondary small';
+      lockBtn.textContent = u.enabled === false
+        ? t('storage.player_users_unlock')
+        : t('storage.player_users_lock');
+      lockBtn.addEventListener('click', function () {
+        u.enabled = !(u.enabled !== false);
+        renderUsersTable();
+      });
+      var editBtn = document.createElement('button');
+      editBtn.type = 'button';
+      editBtn.className = 'btn secondary small';
+      editBtn.style.marginLeft = '0.35rem';
+      editBtn.textContent = t('storage.player_users_edit_btn');
+      editBtn.addEventListener('click', function () { openUserDialog(idx); });
+      var delBtn = document.createElement('button');
+      delBtn.type = 'button';
+      delBtn.className = 'btn secondary small danger';
+      delBtn.style.marginLeft = '0.35rem';
+      delBtn.textContent = t('storage.player_users_delete');
+      delBtn.addEventListener('click', function () {
+        if (!confirm(t('storage.player_users_delete_confirm', { name: u.username || '' }))) return;
+        playerUsersState.splice(idx, 1);
+        renderUsersTable();
+      });
+      actTd.appendChild(lockBtn);
+      actTd.appendChild(editBtn);
+      actTd.appendChild(delBtn);
+      tr.appendChild(nameTd);
+      tr.appendChild(relTd);
+      tr.appendChild(actTd);
+      tbody.appendChild(tr);
+    });
+    if (empty) empty.hidden = playerUsersState.length > 0;
+  }
+
+  function fillDialogRelays(selectedIds, allOn) {
+    var box = document.getElementById('pu-edit-relays');
+    var allEl = document.getElementById('pu-edit-all-relays');
+    if (!box) return;
+    var selected = {};
+    (selectedIds || []).forEach(function (id) { selected[id] = true; });
+    var allSelected = !!allOn || (userRelayOpts.length > 0
+      && userRelayOpts.every(function (r) { return selected[r.id]; }));
+    if (allEl) allEl.checked = allSelected;
+    box.innerHTML = userRelayOpts.map(function (r) {
+      var id = String(r.id || '').replace(/"/g, '');
+      var name = String(r.name || r.id || '').replace(/</g, '&lt;');
+      var chk = allSelected || selected[r.id] ? ' checked' : '';
+      return '<label class="row-check" style="margin:0"><input type="checkbox" value="' + id + '"' + chk + '> '
+        + name + '</label>';
+    }).join('');
+    function syncAll() {
+      var on = !!(allEl && allEl.checked);
+      box.querySelectorAll('input[type=checkbox]').forEach(function (cb) {
+        cb.disabled = on;
+        if (on) cb.checked = true;
+      });
+    }
+    if (allEl) {
+      allEl.onchange = syncAll;
+    }
+    syncAll();
+  }
+
+  function openUserDialog(idx) {
+    var dlg = document.getElementById('player-user-dialog');
+    var title = document.getElementById('player-user-dialog-title');
+    var isNew = idx < 0;
+    var u = isNew
+      ? { id: '', username: '', enabled: true, password: '', password2: '', relay_ids: [], all_relays: false }
+      : playerUsersState[idx];
+    if (!u || !dlg) return;
+    document.getElementById('pu-edit-idx').value = String(idx);
+    document.getElementById('pu-edit-username').value = u.username || '';
+    document.getElementById('pu-edit-enabled').checked = u.enabled !== false;
+    document.getElementById('pu-edit-password').value = '';
+    document.getElementById('pu-edit-password2').value = '';
+    var err = document.getElementById('pu-edit-err');
+    if (err) { err.hidden = true; err.textContent = ''; }
+    if (title) {
+      title.textContent = isNew
+        ? t('storage.player_users_add')
+        : t('storage.player_users_edit');
+    }
+    fillDialogRelays(u.relay_ids || [], !!u.all_relays);
+    if (typeof dlg.showModal === 'function') dlg.showModal();
+    else dlg.setAttribute('open', 'open');
+    document.getElementById('pu-edit-username').focus();
+  }
+
+  function closeUserDialog() {
+    var dlg = document.getElementById('player-user-dialog');
+    if (!dlg) return;
+    if (typeof dlg.close === 'function') dlg.close();
+    else dlg.removeAttribute('open');
+  }
+
+  (function initUsers() {
+    try {
+      var el = document.getElementById('player-users-initial');
+      var initial = el ? JSON.parse(el.textContent || '[]') || [] : [];
+      playerUsersState = initial.map(function (u) {
+        return {
+          id: u.id || '',
+          username: u.username || '',
+          enabled: u.enabled !== false,
+          password: '',
+          password2: '',
+          relay_ids: Array.isArray(u.relay_ids) ? u.relay_ids.slice() : [],
+          all_relays: false,
+        };
+      });
+    } catch (_) {
+      playerUsersState = [];
+    }
+    renderUsersTable();
+    var addBtn = document.getElementById('player-user-add');
+    if (addBtn) addBtn.addEventListener('click', function () { openUserDialog(-1); });
+    var cancelBtn = document.getElementById('pu-edit-cancel');
+    if (cancelBtn) cancelBtn.addEventListener('click', function (e) {
+      e.preventDefault();
+      closeUserDialog();
+    });
+    var form = document.getElementById('player-user-dialog-form');
+    if (form) {
+      form.addEventListener('submit', function (e) {
+        e.preventDefault();
+        var err = document.getElementById('pu-edit-err');
+        var idx = parseInt(document.getElementById('pu-edit-idx').value, 10);
+        var username = (document.getElementById('pu-edit-username').value || '').trim();
+        var enabled = !!document.getElementById('pu-edit-enabled').checked;
+        var password = document.getElementById('pu-edit-password').value || '';
+        var password2 = document.getElementById('pu-edit-password2').value || '';
+        var allRelays = !!document.getElementById('pu-edit-all-relays').checked;
+        var relayIds = [];
+        if (allRelays) {
+          relayIds = userRelayOpts.map(function (r) { return r.id; });
+        } else {
+          document.querySelectorAll('#pu-edit-relays input[type=checkbox]:checked').forEach(function (cb) {
+            relayIds.push(cb.value);
+          });
+        }
+        if (!username) {
+          if (err) { err.textContent = t('storage.player_users_username_required'); err.hidden = false; }
+          return;
+        }
+        if (password || password2) {
+          if (password !== password2) {
+            if (err) { err.textContent = t('storage.player_users_password_mismatch'); err.hidden = false; }
+            return;
+          }
+          if (password.length < 4) {
+            if (err) { err.textContent = t('storage.player_users_password_short'); err.hidden = false; }
+            return;
+          }
+        }
+        if (idx < 0 && !password) {
+          if (err) { err.textContent = t('storage.player_users_password_required'); err.hidden = false; }
+          return;
+        }
+        var dup = playerUsersState.some(function (u, i) {
+          return i !== idx && String(u.username || '').toLowerCase() === username.toLowerCase();
+        });
+        if (dup) {
+          if (err) { err.textContent = t('storage.player_users_username_dup'); err.hidden = false; }
+          return;
+        }
+        var prev = idx >= 0 ? playerUsersState[idx] : null;
+        var entry = {
+          id: (prev && prev.id) || '',
+          username: username,
+          enabled: enabled,
+          password: password,
+          password2: password2,
+          relay_ids: relayIds,
+          all_relays: allRelays,
+        };
+        // Passwort nur mitsenden wenn neu gesetzt; sonst leer behalten (Server: behalten)
+        if (!password && prev) {
+          entry.password = prev.password || '';
+          entry.password2 = prev.password2 || '';
+        }
+        if (idx < 0) playerUsersState.push(entry);
+        else playerUsersState[idx] = entry;
+        closeUserDialog();
+        renderUsersTable();
+      });
+    }
+    var dlg = document.getElementById('player-user-dialog');
+    if (dlg) {
+      dlg.addEventListener('cancel', function (e) { e.preventDefault(); closeUserDialog(); });
+    }
+  })();
+
   document.querySelectorAll('form[data-ajax]').forEach(function (form) {
     form.addEventListener('submit', async function (ev) {
       ev.preventDefault();
       syncEmbedSitesJson();
+      syncPlayerUsersJson();
       const submitter = ev.submitter;
       const fd = new FormData(form);
       if (submitter && submitter.name) fd.set(submitter.name, submitter.value);
