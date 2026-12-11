@@ -113,44 +113,99 @@ class SoftAfc:
     nur die Kanal-ZF – der LO bleibt fest (FC0013 ruckelt sonst).
     """
 
-    WINDOW_S = 2.0       # so viel Trägerzeit mitteln, bevor nachgeführt wird
-    MIN_STEP_HZ = 120.0  # kleinere Ablagen ignorieren (stört FM nicht)
-    MAX_ERR_HZ = 5_000.0
+    WINDOW_S = 4.0        # so viel Trägerzeit (je Kanal) mitteln, bevor nachgeführt wird
+    MIN_INTERVAL_S = 10.0 # Drift ist langsam – nie öfter nachführen
+    MIN_STEP_HZ = 150.0   # kleinere Ablagen ignorieren (stört FM nicht)
+    MAX_STEP_HZ = 300.0   # je Schritt; Ausreißer/Rauschen können nicht weglaufen
+    MAX_ERR_HZ = 4_000.0
     MAX_PPM = 80.0
+    QUIET_RATIO = 0.75    # nur klar gequietschte Träger (level < idle*ratio)
+    HOLD_S = 0.5          # nach Nachführung: Umschalt-Knacks nicht mitmessen
 
     def __init__(self, center_hz: float, ppm: float, audio_rate_hz: float):
         self.center = float(center_hz)
         self.ppm = float(ppm)
         self.fs = float(audio_rate_hz)
-        self._sum = 0.0
-        self._t = 0.0
+        self._acc: dict[str, list[float]] = {}  # relay_id → [sum_err*s, s]
+        self._last_update = 0.0
+        self._hold_until = 0.0
 
-    def feed(self, dc_rad: float, seconds: float) -> None:
-        err = float(dc_rad) * self.fs / (2.0 * math.pi)
-        if abs(err) > self.MAX_ERR_HZ or seconds <= 0:
+    def feed(self, relay_id: str, dc_rad: float, seconds: float, now: float) -> None:
+        if now < self._hold_until or seconds <= 0:
             return
-        self._sum += err * seconds
-        self._t += seconds
+        err = float(dc_rad) * self.fs / (2.0 * math.pi)
+        if abs(err) > self.MAX_ERR_HZ:
+            return
+        a = self._acc.setdefault(relay_id, [0.0, 0.0])
+        a[0] += err * seconds
+        a[1] += seconds
 
-    def update(self) -> Optional[float]:
+    def update(self, now: float) -> Optional[float]:
         """Neue Soft-PPM, wenn nachgeführt werden soll, sonst None."""
-        if self._t < self.WINDOW_S:
+        if now - self._last_update < self.MIN_INTERVAL_S:
             return None
-        err = self._sum / self._t
-        self._sum = 0.0
-        self._t = 0.0
+        ready = [s / t for s, t in self._acc.values() if t >= self.WINDOW_S]
+        if not ready:
+            return None
+        self._acc.clear()
+        self._last_update = now
+        # Median über Kanäle: ein gestörter Kanal kippt das Ergebnis nicht
+        err = float(np.median(ready))
         if abs(err) < self.MIN_STEP_HZ:
             return None
-        # gedämpft: Modulations-Unsymmetrie soll nicht pendeln
-        new = self.ppm + 0.8 * err / self.center * 1e6
+        step = max(-self.MAX_STEP_HZ, min(self.MAX_STEP_HZ, 0.8 * err))
+        new = self.ppm + step / self.center * 1e6
         new = max(-self.MAX_PPM, min(self.MAX_PPM, new))
         if abs(new - self.ppm) < 0.05:
             return None
         self.ppm = new
+        self._hold_until = now + self.HOLD_S
         return new
 
     def offset_hz(self, frequency_hz: float) -> float:
         return (float(frequency_hz) - self.center) + self.center * self.ppm * 1e-6
+
+
+_AFC_STATE = HOME / "afc_state.json"
+
+
+def _afc_load(rid: str, serial: str, base_ppm: int) -> Optional[float]:
+    """
+    Zuletzt gelernte Soft-PPM (gleicher Stick) – Neustart startet warm.
+    Neuer PPM-Wert in der Config (Kalibrierung) verwirft den gelernten.
+    """
+    try:
+        import json
+
+        st = json.loads(_AFC_STATE.read_text(encoding="utf-8")).get(rid) or {}
+        if str(st.get("serial") or "") != str(serial or ""):
+            return None
+        if int(st.get("base", 0)) != int(base_ppm):
+            return None
+        v = float(st.get("ppm"))
+        return v if abs(v) <= SoftAfc.MAX_PPM else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _afc_save(rid: str, serial: str, base_ppm: int, ppm: float) -> None:
+    try:
+        import json
+
+        try:
+            data = json.loads(_AFC_STATE.read_text(encoding="utf-8"))
+        except Exception:  # noqa: BLE001
+            data = {}
+        data[rid] = {
+            "serial": str(serial or ""),
+            "base": int(base_ppm),
+            "ppm": round(float(ppm), 2),
+        }
+        tmp = _AFC_STATE.with_suffix(".tmp")
+        tmp.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+        tmp.replace(_AFC_STATE)
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def ssb_demod(ch: RuntimeChannel, bb: np.ndarray) -> np.ndarray:
@@ -475,6 +530,17 @@ def run_receiver_pipeline(
         recording_enabled=recording_enabled,
         ppm=ppm_i,
     )
+    afc_on = bool(rx.get("afc", True)) and any(
+        ch.modulation in ("nfm", "wfm") for ch in channels
+    )
+    rx_serial = str(rx.get("serial") or "")
+    afc_start = float(ppm_i)
+    if afc_on:
+        learned = _afc_load(rid, rx_serial, ppm_i)
+        if learned is not None:
+            afc_start = learned
+            for ch in channels:
+                ch.offset_hz = (ch.frequency_hz - center) + center * learned * 1e-6
     try:
         sdr = open_sdr_from_config(rx, center, rate)
     except Exception as exc:
@@ -529,10 +595,8 @@ def run_receiver_pipeline(
         )
 
     afc: Optional[SoftAfc] = None
-    if bool(rx.get("afc", True)) and any(
-        ch.modulation in ("nfm", "wfm") for ch in channels
-    ):
-        afc = SoftAfc(center, ppm_i, actual_rate / decim)
+    if afc_on:
+        afc = SoftAfc(center, afc_start, actual_rate / decim)
 
     block_ms = float(rx.get("block_ms", 100))
     block_len = int(actual_rate * (block_ms / 1000.0))
@@ -574,7 +638,7 @@ def run_receiver_pipeline(
         actual_rate / 1e3,
         len(channels),
         (f" | Soft-PPM {ppm_i} (ZF {ppm_corr_hz:+.0f} Hz, LO fest)" if ppm_i else "")
-        + (" | AFC an" if afc is not None else ""),
+        + (f" | AFC an (Start {afc_start:+.1f} PPM)" if afc is not None else ""),
     )
     for ch in channels:
         log.info(
@@ -685,8 +749,10 @@ def run_receiver_pipeline(
                     afc is not None
                     and ch.modulation in ("nfm", "wfm")
                     and bool(getattr(st, "carrier", st.open))
+                    and st.idle_level > 0
+                    and st.level < st.idle_level * SoftAfc.QUIET_RATIO
                 ):
-                    afc.feed(ch.fm_dc, audio.size / afc.fs)
+                    afc.feed(ch.relay_id, ch.fm_dc, audio.size / afc.fs, now)
 
                 if not calibrated[ch.relay_id] and ch.squelch.calibrating:
                     if (now - t0) >= ch.calibrate_s:
@@ -760,11 +826,12 @@ def run_receiver_pipeline(
                 _sanitize_idle_levels(rid, channels, calibrated, log)
 
             if afc is not None:
-                new_ppm = afc.update()
+                new_ppm = afc.update(now)
                 if new_ppm is not None:
                     for i, ch in enumerate(channels):
                         ch.offset_hz = afc.offset_hz(ch.frequency_hz)
                         channelizer.set_offset(i, ch.offset_hz)
+                    _afc_save(rid, rx_serial, ppm_i, new_ppm)
                     log.info(
                         "[%s] AFC: Soft-PPM %.1f (ZF %+.0f Hz, LO fest)",
                         rid,

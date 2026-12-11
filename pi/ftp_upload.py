@@ -1296,10 +1296,10 @@ def cleanup_local(cfg: AppConfig, st: dict, local_days: int, remote_days: int) -
             p.unlink(missing_ok=True)
             total -= sz
 
-    from sd_guard import get_sd_guard_cfg
+    from sd_guard import get_sd_guard_cfg, thresholds_for_path
 
     free_gb = shutil.disk_usage(str(cfg.recordings_dir)).free / 1024**3
-    sd_cfg = get_sd_guard_cfg(cfg.raw)
+    sd_cfg = thresholds_for_path(Path(cfg.recordings_dir), get_sd_guard_cfg(cfg.raw))
     if free_gb < sd_cfg["stop_gb"]:
         log(f"WARNUNG: SD kritisch – nur noch {free_gb:.1f} GB frei (Stopp < {sd_cfg['stop_gb']:.1f} GB)")
     elif free_gb < sd_cfg["warn_gb"]:

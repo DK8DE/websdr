@@ -1349,11 +1349,19 @@ def open_count(targets: Iterable[str]) -> int:
 
 
 def queue_counts() -> dict[str, dict[str, int]]:
-    """Status-Zähler je Ziel (index-only Scan über deliveries)."""
+    """
+    Status-Zähler je Ziel. Offene Zustellungen ohne lokale Datei zählen nicht:
+    der Upload überspringt sie (count_pending), sonst bliebe die Anzeige ewig stehen.
+    """
     out: dict[str, dict[str, int]] = {
         t: {"pending": 0, "error": 0, "completed": 0, "disabled": 0} for t in TARGETS
     }
-    for row in get_conn().execute("SELECT target,status,COUNT(*) FROM deliveries GROUP BY target,status"):
+    for row in get_conn().execute(
+        """SELECT d.target, d.status, COUNT(*) FROM deliveries d
+           LEFT JOIN recordings r ON r.stem=d.stem
+           WHERE NOT (d.status IN ('pending','error','') AND COALESCE(r.local_present,0)=0)
+           GROUP BY d.target, d.status"""
+    ):
         t, st, n = row[0], row[1] or "pending", int(row[2])
         if t not in out:
             continue

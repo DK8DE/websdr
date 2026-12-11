@@ -231,10 +231,6 @@ class AudioSquelch:
                 elif self.is_power_sense:
                     if level <= self.idle_level * 1.15:
                         self.idle_level = 0.995 * self.idle_level + 0.005 * level
-                elif level >= self.idle_level * 1.2:
-                    # Deutlich lauteres Rauschen bei zu: Idle war zu tief
-                    # (z. B. beim Start kalibriert, während ein Träger da war)
-                    self.idle_level = 0.97 * self.idle_level + 0.03 * level
                 elif level >= self.idle_level * self.config.close_ratio:
                     self.idle_level = 0.998 * self.idle_level + 0.002 * level
             if active and instant_active:
