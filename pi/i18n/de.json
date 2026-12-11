@@ -441,7 +441,7 @@
   "sdr.offset_help": "Positiv oder negativ. Beispiel Upconverter +125000 kHz. 0 = kein Offset.",
   "sdr.hw_lo": "Daraus Hardware-LO (bei aktueller Mitte):",
   "sdr.ppm": "Frequenzkorrektur (PPM)",
-  "sdr.ppm_help": "Kristallfehler des Sticks, pro Empfänger. Soft-Korrektur über die LO-Frequenz (auch FC0013). Typisch 0…±100; alter DX Patrol oft ~26.",
+  "sdr.ppm_help": "Kristallfehler des Sticks, pro Empfänger (Startwert). Korrektur digital in der ZF, LO bleibt fest – kein Ruckeln bei FC0013. Im Betrieb führt eine automatische Nachführung (AFC) die Temperaturdrift anhand der Relais-Träger nach.",
   "sdr.ppm_calibrate": "PPM automatisch",
   "sdr.ppm_cal_confirm": "Empfang wird kurz gestoppt und PPM an aktive Relais-Träger angepasst. Mindestens ein Relais sollte gerade senden. Fortfahren?",
   "flash.sdr_ppm_calibrated": "PPM auf {ppm} gesetzt ({n} Träger: {detail}). Bitte Wasserfall prüfen.",

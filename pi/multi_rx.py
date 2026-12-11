@@ -48,6 +48,7 @@ from sd_notify import watchdog as sd_watchdog  # noqa: E402
 from sd_notify import watchdog_interval_s  # noqa: E402
 from sdr_device import (  # noqa: E402
     hardware_freq_hz,
+    soft_ppm_channel_offset_hz,
     open_sdr_from_config,
     validate_center_with_offset,
 )
@@ -75,6 +76,7 @@ class RuntimeChannel:
     opens: int = 0
     closes: int = 0
     calibrate_s: float = 4.0
+    fm_dc: float = 0.0  # Diskriminator-Mittel (rad/Sample) = Trägerablage für AFC
 
 
 def fm_demod(ch: RuntimeChannel, bb: np.ndarray) -> np.ndarray:
@@ -96,11 +98,59 @@ def fm_demod(ch: RuntimeChannel, bb: np.ndarray) -> np.ndarray:
 
     d = seq[1:] * np.conj(seq[:-1])
     audio = np.arctan2(d.imag, d.real).astype(np.float32, copy=False)
-    audio -= float(np.mean(audio))
+    ch.fm_dc = float(np.mean(audio))
+    audio -= ch.fm_dc
     # WFM: etwas mehr Hub → leiser skalieren
     if ch.modulation == "wfm":
         audio *= 0.55
     return audio
+
+
+class SoftAfc:
+    """
+    Digitale AFC: gemeinsame Quarzdrift aller Kanäle eines Sticks aus der
+    FM-Trägerablage (Diskriminator-Mittel bei offenem Träger). Korrigiert
+    nur die Kanal-ZF – der LO bleibt fest (FC0013 ruckelt sonst).
+    """
+
+    WINDOW_S = 2.0       # so viel Trägerzeit mitteln, bevor nachgeführt wird
+    MIN_STEP_HZ = 120.0  # kleinere Ablagen ignorieren (stört FM nicht)
+    MAX_ERR_HZ = 5_000.0
+    MAX_PPM = 80.0
+
+    def __init__(self, center_hz: float, ppm: float, audio_rate_hz: float):
+        self.center = float(center_hz)
+        self.ppm = float(ppm)
+        self.fs = float(audio_rate_hz)
+        self._sum = 0.0
+        self._t = 0.0
+
+    def feed(self, dc_rad: float, seconds: float) -> None:
+        err = float(dc_rad) * self.fs / (2.0 * math.pi)
+        if abs(err) > self.MAX_ERR_HZ or seconds <= 0:
+            return
+        self._sum += err * seconds
+        self._t += seconds
+
+    def update(self) -> Optional[float]:
+        """Neue Soft-PPM, wenn nachgeführt werden soll, sonst None."""
+        if self._t < self.WINDOW_S:
+            return None
+        err = self._sum / self._t
+        self._sum = 0.0
+        self._t = 0.0
+        if abs(err) < self.MIN_STEP_HZ:
+            return None
+        # gedämpft: Modulations-Unsymmetrie soll nicht pendeln
+        new = self.ppm + 0.8 * err / self.center * 1e6
+        new = max(-self.MAX_PPM, min(self.MAX_PPM, new))
+        if abs(new - self.ppm) < 0.05:
+            return None
+        self.ppm = new
+        return new
+
+    def offset_hz(self, frequency_hz: float) -> float:
+        return (float(frequency_hz) - self.center) + self.center * self.ppm * 1e-6
 
 
 def ssb_demod(ch: RuntimeChannel, bb: np.ndarray) -> np.ndarray:
@@ -254,9 +304,11 @@ def build_runtime_channels(
     center: float,
     *,
     recording_enabled: bool = True,
+    ppm: int = 0,
 ) -> list[RuntimeChannel]:
     audio_rate = int(cfg.audio_rate_hz)
     channels: list[RuntimeChannel] = []
+    ppm_i = int(ppm or 0)
 
     for r in relay_channels:
         mod = normalize_modulation(r.modulation)
@@ -327,7 +379,7 @@ def build_runtime_channels(
                 relay_id=r.id,
                 name=r.name,
                 frequency_hz=r.frequency_hz,
-                offset_hz=r.frequency_hz - center,
+                offset_hz=soft_ppm_channel_offset_hz(r.frequency_hz, center, ppm_i),
                 record=r.record,
                 modulation=mod,
                 bandwidth_hz=bw,
@@ -339,6 +391,40 @@ def build_runtime_channels(
             )
         )
     return channels
+
+
+def _sanitize_idle_levels(
+    rid: str,
+    channels: list[RuntimeChannel],
+    calibrated: dict[str, bool],
+    log,
+) -> None:
+    """
+    Kanäle eines Sticks haben ähnliches Idle-Rauschen. Lief beim Start auf
+    einem Kanal schon ein Träger, ist sein Idle viel zu tief → Schwelle zu
+    knapp, Live-Ton zerhackt. Dann den Median der anderen übernehmen.
+    """
+    cal = [
+        c for c in channels
+        if calibrated.get(c.relay_id)
+        and not c.squelch.is_power_sense
+        and c.squelch.config.threshold <= 0
+        and c.squelch.idle_level > 0
+    ]
+    if len(cal) < 3:
+        return
+    med = float(np.median([c.squelch.idle_level for c in cal]))
+    for c in cal:
+        if c.squelch.idle_level < 0.6 * med:
+            log.info(
+                "[%s] %s: Auto-Squelch beim Start mit Träger kalibriert "
+                "(idle %.4f) → idle %.4f",
+                rid,
+                c.relay_id,
+                c.squelch.idle_level,
+                med,
+            )
+            c.squelch.idle_level = med
 
 
 def run_receiver_pipeline(
@@ -381,8 +467,13 @@ def run_receiver_pipeline(
         else:
             log.info("[%s] %s", rid, w)
 
+    ppm_i = int(rx.get("ppm") or 0)
     channels = build_runtime_channels(
-        cfg, relay_channels, center, recording_enabled=recording_enabled
+        cfg,
+        relay_channels,
+        center,
+        recording_enabled=recording_enabled,
+        ppm=ppm_i,
     )
     try:
         sdr = open_sdr_from_config(rx, center, rate)
@@ -437,6 +528,12 @@ def run_receiver_pipeline(
             nfft=nfft,
         )
 
+    afc: Optional[SoftAfc] = None
+    if bool(rx.get("afc", True)) and any(
+        ch.modulation in ("nfm", "wfm") for ch in channels
+    ):
+        afc = SoftAfc(center, ppm_i, actual_rate / decim)
+
     block_ms = float(rx.get("block_ms", 100))
     block_len = int(actual_rate * (block_ms / 1000.0))
     block_len = max(block_len, 8192)
@@ -467,14 +564,17 @@ def run_receiver_pipeline(
             reader_stop.set()
 
     hw_center = hardware_freq_hz(center, hw_off)
+    ppm_corr_hz = float(center) * float(ppm_i) * 1e-6 if ppm_i else 0.0
     log.info(
-        "[%s] %s | Empfang %.4f MHz | LO %.4f MHz | %.0f kS/s | %d Kanäle",
+        "[%s] %s | Empfang %.4f MHz | LO %.4f MHz | %.0f kS/s | %d Kanäle%s",
         rid,
         sdr.device_label,
         center / 1e6,
         hw_center / 1e6,
         actual_rate / 1e3,
         len(channels),
+        (f" | Soft-PPM {ppm_i} (ZF {ppm_corr_hz:+.0f} Hz, LO fest)" if ppm_i else "")
+        + (" | AFC an" if afc is not None else ""),
     )
     for ch in channels:
         log.info(
@@ -497,6 +597,7 @@ def run_receiver_pipeline(
     next_spec = t0
     samples_total = 0
     calibrated = {ch.relay_id: False for ch in channels}
+    cal_checked = False
     guard_state = guard.status.state
     rx_label = str(rx.get("name") or rx.get("serial") or sdr.device_label or rid)
 
@@ -580,6 +681,13 @@ def run_receiver_pipeline(
 
                 gated, st, event = ch.squelch.process(audio)
 
+                if (
+                    afc is not None
+                    and ch.modulation in ("nfm", "wfm")
+                    and bool(getattr(st, "carrier", st.open))
+                ):
+                    afc.feed(ch.fm_dc, audio.size / afc.fs)
+
                 if not calibrated[ch.relay_id] and ch.squelch.calibrating:
                     if (now - t0) >= ch.calibrate_s:
                         margin = float(ch.squelch.config.open_ratio)
@@ -644,6 +752,25 @@ def run_receiver_pipeline(
                     idle_level=float(st.idle_level),
                     recording=bool(ch.recorder and ch.recorder.active),
                 )
+
+            if not cal_checked and any(calibrated.values()) and not any(
+                c.squelch.calibrating for c in channels
+            ):
+                cal_checked = True
+                _sanitize_idle_levels(rid, channels, calibrated, log)
+
+            if afc is not None:
+                new_ppm = afc.update()
+                if new_ppm is not None:
+                    for i, ch in enumerate(channels):
+                        ch.offset_hz = afc.offset_hz(ch.frequency_hz)
+                        channelizer.set_offset(i, ch.offset_hz)
+                    log.info(
+                        "[%s] AFC: Soft-PPM %.1f (ZF %+.0f Hz, LO fest)",
+                        rid,
+                        new_ppm,
+                        center * new_ppm * 1e-6,
+                    )
 
             if now >= next_report:
                 elapsed = now - t0

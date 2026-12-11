@@ -74,6 +74,29 @@ def hardware_freq_hz(receive_hz: float, hardware_offset_hz: float) -> float:
     return float(receive_hz) + float(hardware_offset_hz or 0.0)
 
 
+def soft_ppm_channel_offset_hz(
+    frequency_hz: float,
+    receive_center_hz: float,
+    ppm: int = 0,
+) -> float:
+    """
+    Kanal-ZF mit Soft-PPM bei festem LO (FC0013: LO nicht verstimmen).
+
+    Äquivalent zum Soft-LO center*(1+ppm/1e6):
+      ppm>0 (Peak zu hoch / LO effektiv zu niedrig) → Offset anheben,
+      damit der Channelizer den Träger trifft, ohne den Tuner zu bewegen.
+    """
+    base = float(frequency_hz) - float(receive_center_hz)
+    p = int(ppm or 0)
+    if not p:
+        return base
+    corr = float(receive_center_hz) * float(p) * 1e-6
+    # Harte Grenze: Korrektur größer als Kanalraster → eher Kalibrierfehler
+    if abs(corr) > 12_500.0:
+        corr = 12_500.0 if corr > 0 else -12_500.0
+    return base + corr
+
+
 def uses_stage_gains(driver: str) -> bool:
     return normalize_driver(driver) in STAGE_GAIN_DRIVERS
 
@@ -310,12 +333,9 @@ class RtlSdrSource(SdrSource):
 
         self._sdr = RtlSdr(**kwargs)
         self._sdr.sample_rate = float(cfg.sample_rate_hz)
+        # Nie freq_correction und nie Soft-PPM am LO (FC0013: sonst USB-Drops/Ruckeln).
+        # PPM wirkt nur digital in multi_rx (soft_ppm_channel_offset_hz).
         hw = hardware_freq_hz(cfg.center_freq_hz, cfg.hardware_offset_hz)
-        # Soft-PPM über LO: rtlsdr_set_freq_correction bricht FC0013-Sticks
-        # (auch bei ppm=0 / Exception) → nächstes USB-Read SEGFaultet.
-        ppm = int(cfg.ppm or 0)
-        if ppm:
-            hw = float(hw) * (1.0 + float(ppm) * 1e-6)
         self._sdr.center_freq = hw
         self._sdr.gain = float(cfg.gain_db)
 

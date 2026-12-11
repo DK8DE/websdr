@@ -154,6 +154,11 @@ class MixerBank:
             out.append(dec.process(mixed))
         return out
 
+    def set_offset(self, i: int, offset_hz: float) -> None:
+        """Kanal-ZF zur Laufzeit verschieben (AFC), Phase läuft weiter."""
+        self._dphi[i] = -2.0 * np.pi * float(offset_hz) / self.fs
+        self._lo_cache = {k: v for k, v in self._lo_cache.items() if k[0] != i}
+
     def _lo_table(self, i: int, n: int) -> np.ndarray:
         key = (i, n)
         tab = self._lo_cache.get(key)
@@ -276,6 +281,17 @@ class FftChannelizer:
         self._buf = buf[used:]
         self._pos += used
         return out
+
+    def set_offset(self, i: int, offset_hz: float) -> None:
+        """Kanal-ZF zur Laufzeit verschieben (AFC), ohne Neuaufbau des Filters."""
+        bin_hz = self.fs / self.n
+        rel = np.arange(-self.band // 2, self.band // 2)
+        c = int(round(float(offset_hz) / bin_hz))
+        resid = float(offset_hz) - c * bin_hz
+        self._c[i] = c
+        self._bins[i] = (c + rel) % self.n
+        self._dphi[i] = -2.0 * np.pi * resid * self.decim / self.fs
+        self._rot_tab = {k: v for k, v in self._rot_tab.items() if k[0] != i}
 
     def _rotation(self, i: int, n: int) -> np.ndarray:
         """Mischtabelle für n Samples ab der aktuellen Phase (Grundtabelle gecacht)."""

@@ -441,7 +441,7 @@
   "sdr.offset_help": "Positive or negative. Example upconverter +125000 kHz. 0 = no offset.",
   "sdr.hw_lo": "Resulting hardware LO (at current center):",
   "sdr.ppm": "Frequency correction (PPM)",
-  "sdr.ppm_help": "Crystal offset per receiver. Soft LO correction (works on FC0013 too). Typical 0…±100; older DX Patrol often ~26.",
+  "sdr.ppm_help": "Crystal offset per receiver (start value). Corrected digitally in the IF, LO stays fixed – no FC0013 stutter. During operation an automatic frequency control (AFC) tracks thermal drift using the repeater carriers.",
   "sdr.ppm_calibrate": "Auto PPM",
   "sdr.ppm_cal_confirm": "Reception will pause briefly while PPM is matched to active repeater carriers. At least one repeater should be transmitting. Continue?",
   "flash.sdr_ppm_calibrated": "PPM set to {ppm} ({n} carriers: {detail}). Please check the waterfall.",

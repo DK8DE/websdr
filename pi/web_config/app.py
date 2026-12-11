@@ -1951,7 +1951,11 @@ def _save_relay(cfg, relay_id: str | None, is_new: bool):
                 apply_access_protection_to_site(pl)
                 from ftp_upload import queue_site_resync
 
-                queue_site_resync(full=True, reason=f"User-ACL nach Relais-Löschung: {relay_id}")
+                queue_site_resync(
+                    full=True,
+                    reason=f"User-ACL nach Relais-Löschung: {relay_id}",
+                    immediate=True,
+                )
             elif lists_changed:
                 pass
         except Exception:
@@ -3778,13 +3782,14 @@ def _apply_player_form(raw: dict, cfg, note, log) -> dict:
 
     users_sig = json.dumps(pl.get("users") or [], sort_keys=True, ensure_ascii=False)
     prev_users_sig = json.dumps(prev_users, sort_keys=True, ensure_ascii=False)
-    if users_sig != prev_users_sig or bool(prev_pl.get("access_password_enabled")) != bool(
-        pl.get("access_password_enabled")
-    ):
+    users_or_protect_changed = users_sig != prev_users_sig or bool(
+        prev_pl.get("access_password_enabled")
+    ) != bool(pl.get("access_password_enabled"))
+    if users_or_protect_changed:
         pl["access_auth_rev"] = new_auth_rev()
         if pl.get("access_password_enabled"):
             note(
-                "Benutzerverwaltung gespeichert – Anmeldungen ggf. neu; Site-Sync für den Webspace.",
+                "Benutzerverwaltung gespeichert – Anmeldungen ggf. neu; Upload zum Webspace startet sofort.",
                 "ok",
             )
     if "player_colors_reset" in request.form:
@@ -3898,12 +3903,19 @@ def _apply_player_form(raw: dict, cfg, note, log) -> dict:
         or pl_now.get("access_password_enabled")
         or access_prev != access_now
     )
+    # User/Auth-Änderung → sofort hochladen; sonst nur vormerken (nächster FTP-Zyklus)
+    users_upload_now = bool(users_or_protect_changed or access_prev != access_now)
     try:
         from ftp_upload import queue_site_resync
 
         queue_site_resync(
             full=bool(logos_changed or auth_touch),
-            reason="Webplayer-Branding/Embeds/Auth",
+            reason=(
+                "Player-Benutzer/Auth"
+                if users_upload_now
+                else "Webplayer-Branding/Embeds/Auth"
+            ),
+            immediate=users_upload_now,
         )
     except Exception:
         pass
@@ -3914,12 +3926,17 @@ def _apply_player_form(raw: dict, cfg, note, log) -> dict:
             "HTTPS-Basis-URL fehlt – Embed-Code braucht die öffentliche Adresse.",
             "warn",
         )
+    sync_msg = (
+        " – Site-Upload läuft"
+        if users_upload_now
+        else " – Site-Sync für FTP vorgemerkt"
+    )
     note(
         "Webplayer "
         + ("aktiviert" if raw["player"]["enabled"] else "deaktiviert")
         + f" · „{raw['player']['title']}“"
         + f" · {raw['player']['default_lang'].upper()}"
-        + " – Site-Sync für FTP vorgemerkt"
+        + sync_msg
         + f" – {url_for('player.index')}",
         "ok",
     )

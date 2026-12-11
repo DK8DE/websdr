@@ -2,7 +2,7 @@
 EINRICHTUNG.md
 pi/config.json
 pi/sdr_config.env
-# Fremd-Tool (Rufzeichen/Geo) – nicht Teil von WebSDR; persönliche Hosts (dk8.de)
+# Fremd-Tool (Rufzeichen/Geo) – nicht Teil von WebSDR
 settings.json
 # Live-Config bleibt lokal; Example ist config.example.json
 **/ftp.json

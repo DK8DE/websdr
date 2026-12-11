@@ -42,7 +42,7 @@ jobs:
           HITS="$(grep -RInE 'dk8\.de|192\.168\.0\.82|BEGIN OPENSSH|your-server\.de' \
               --exclude-dir=.git --exclude-dir=.github \
               --exclude='EINRICHTUNG.md' --exclude='_migrate_websdr.py' \
-              --exclude='*.jpg' --exclude='*.png' \
+              --exclude='.gitignore' --exclude='*.jpg' --exclude='*.png' \
               . || true)"
           if [[ -n "$HITS" ]]; then
             echo "$HITS"

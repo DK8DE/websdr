@@ -322,10 +322,50 @@ def write_site_manifest(site_dir: Path = SITE_DIR) -> Optional[Path]:
     return out
 
 
-def queue_site_resync(*, full: bool = False, reason: str = "") -> None:
+_KICK_LOCK = threading.Lock()
+_KICK_LAST = 0.0
+
+
+def kick_ftp_upload(*, reason: str = "") -> bool:
     """
-    Player-Seite (~/websdr/site) beim nächsten FTP-Lauf hochladen.
+    Einen FTP-Durchlauf sofort im Hintergrund anstoßen.
+    Nutzt dieselbe Lock-Datei wie der Upload-Dienst (kein Parallel-Chaos).
+    """
+    global _KICK_LAST
+    with _KICK_LOCK:
+        now = time.time()
+        # Doppelklicks / Mehrfach-Saves nicht mit Dutzenden --once fluten
+        if now - _KICK_LAST < 2.0:
+            return False
+        _KICK_LAST = now
+    try:
+        import subprocess
+
+        script = Path(__file__).resolve()
+        py = sys.executable
+        env = os.environ.copy()
+        env["PYTHONUNBUFFERED"] = "1"
+        subprocess.Popen(
+            [py, "-u", str(script), "--once"],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            cwd=str(script.parent.parent),
+            start_new_session=True,
+            env=env,
+        )
+        log(f"FTP-Kick gestartet{(': ' + reason) if reason else ''}")
+        return True
+    except Exception as exc:  # noqa: BLE001
+        log(f"FTP-Kick fehlgeschlagen: {exc}")
+        return False
+
+
+def queue_site_resync(*, full: bool = False, reason: str = "", immediate: bool = False) -> None:
+    """
+    Player-Seite (~/websdr/site) zum Hochladen vormerken.
     full=True: alle Hashes verwerfen → kompletter Neuabgleich (Erstaktivierung).
+    immediate=True: zusätzlich sofort einen FTP-Durchlauf anstoßen.
     """
     st = load_state()
     st["site_resync"] = True
@@ -339,6 +379,8 @@ def queue_site_resync(*, full: bool = False, reason: str = "") -> None:
     except Exception as exc:  # noqa: BLE001
         log(f"Site-Manifest: {exc}")
     log(f"Seiten-Sync vorgemerkt{(': ' + reason) if reason else ''}{' (vollständig)' if full else ''}")
+    if immediate:
+        kick_ftp_upload(reason=reason or "site-resync")
 
 
 def queue_restore_meta_resync(*, force_cleanup: bool = False) -> None:
