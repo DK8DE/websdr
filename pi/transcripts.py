@@ -37,12 +37,12 @@ def _subprocess_hidden_kwargs() -> dict[str, Any]:
 DEFAULT_VAD: dict[str, Any] = {
     "enabled": True,
     "prefilter": True,
-    # Etwas weicher: Dialekt/NFM sonst oft „kein Wort“ trotz klarer Stimme
-    "threshold": 0.42,
-    "min_speech_ms": 150,
+    # Weich für NFM/Dialekt: 0.42 + Silero hat echte Durchgänge als „kein Sprache“ verworfen
+    "threshold": 0.32,
+    "min_speech_ms": 100,
     "min_silence_ms": 400,
     "speech_pad_ms": 400,
-    "no_speech_thold": 0.45,
+    "no_speech_thold": 0.55,
     "suppress_nst": False,
     "sweep_batch": 20,
     # Extra-Kern: parallel Schrott aussortieren (kurze Dateien), Whisper bleibt bei threads_max
@@ -154,13 +154,13 @@ def transcript_cfg(raw: Optional[dict[str, Any]] = None) -> dict[str, Any]:
     vd["enabled"] = bool(vd.get("enabled", True))
     vd["prefilter"] = bool(vd.get("prefilter", True))
     try:
-        vd["threshold"] = max(0.15, min(0.95, float(vd.get("threshold") or 0.42)))
+        vd["threshold"] = max(0.15, min(0.95, float(vd.get("threshold") or 0.32)))
     except (TypeError, ValueError):
-        vd["threshold"] = 0.42
+        vd["threshold"] = 0.32
     try:
-        vd["min_speech_ms"] = max(80.0, min(5000.0, float(vd.get("min_speech_ms") or 150)))
+        vd["min_speech_ms"] = max(80.0, min(5000.0, float(vd.get("min_speech_ms") or 100)))
     except (TypeError, ValueError):
-        vd["min_speech_ms"] = 150.0
+        vd["min_speech_ms"] = 100.0
     try:
         vd["min_silence_ms"] = max(50.0, min(2000.0, float(vd.get("min_silence_ms") or 400)))
     except (TypeError, ValueError):
@@ -170,9 +170,10 @@ def transcript_cfg(raw: Optional[dict[str, Any]] = None) -> dict[str, Any]:
     except (TypeError, ValueError):
         vd["speech_pad_ms"] = 400.0
     try:
-        vd["no_speech_thold"] = max(0.1, min(0.95, float(vd.get("no_speech_thold") or 0.45)))
+        # Höher = seltener als „kein Sprache“ verwerfen
+        vd["no_speech_thold"] = max(0.1, min(0.95, float(vd.get("no_speech_thold") or 0.55)))
     except (TypeError, ValueError):
-        vd["no_speech_thold"] = 0.45
+        vd["no_speech_thold"] = 0.55
     vd["suppress_nst"] = bool(vd.get("suppress_nst", False))
     try:
         vd["sweep_batch"] = max(0, min(100, int(vd.get("sweep_batch") or 20)))
@@ -1059,6 +1060,31 @@ def transcribe_mp3(
             # Whisper 0–100 → Dashboard 5–99
             _pct(5 + int(p * 0.94), "whisper")
 
+        def _strip_vad_args(argv: list[str]) -> list[str]:
+            drop = {"--vad", "-sns", "-vm", "-vt", "-vspd", "-vsd", "-vp"}
+            out: list[str] = []
+            skip_next = False
+            for c in argv:
+                if skip_next:
+                    skip_next = False
+                    continue
+                if c in ("-vm", "-vt", "-vspd", "-vsd", "-vp"):
+                    skip_next = True
+                    continue
+                if c in drop:
+                    continue
+                out.append(c)
+            return out
+
+        def _read_whisper_json() -> tuple[str, list]:
+            js = out_base.with_suffix(".json")
+            if not js.is_file():
+                alt = Path(str(out_base) + ".json")
+                js = alt if alt.is_file() else js
+            if not js.is_file():
+                raise FileNotFoundError("whisper JSON fehlt")
+            return _parse_whisper_json(js)
+
         try:
             r2 = _run_whisper(cmd, limit, on_progress=_on_prog if prog_stem else None)
         except subprocess.TimeoutExpired:
@@ -1077,39 +1103,48 @@ def transcribe_mp3(
                 return False, "", [], "Timeout"
             if r2.returncode != 0 and vad_model is not None:
                 # Fallback: ohne VAD (ältere Builds / Modellprobleme)
-                drop_flags = {"--vad", "-sns", "-vm", "-vt", "-vspd", "-vsd", "-vp"}
-                cmd3 = []
-                skip_next = False
-                for c in cmd2:
-                    if skip_next:
-                        skip_next = False
-                        continue
-                    if c in ("-vm", "-vt", "-vspd", "-vsd", "-vp"):
-                        skip_next = True
-                        continue
-                    if c in drop_flags:
-                        continue
-                    cmd3.append(c)
                 try:
                     r2 = _run_whisper(
-                        cmd3, limit, on_progress=_on_prog if prog_stem else None
+                        _strip_vad_args(cmd2),
+                        limit,
+                        on_progress=_on_prog if prog_stem else None,
                     )
                 except subprocess.TimeoutExpired:
                     return False, "", [], "Timeout"
             if r2.returncode != 0:
                 return False, "", [], (r2.stderr or r2.stdout or "whisper fehlgeschlagen")[:400]
 
-        js = out_base.with_suffix(".json")
-        if not js.is_file():
-            # Manche Builds schreiben out.json direkt
-            alt = Path(str(out_base) + ".json")
-            js = alt if alt.is_file() else js
-        if not js.is_file():
-            return False, "", [], "whisper JSON fehlt"
         try:
-            text, segs = _parse_whisper_json(js)
+            text, segs = _read_whisper_json()
+        except FileNotFoundError:
+            return False, "", [], "whisper JSON fehlt"
         except (OSError, json.JSONDecodeError, UnicodeError, ValueError) as exc:
             return False, "", [], f"JSON parse: {exc}"
+
+        # Silero-VAD verwirft oft NFM/Dialekt komplett → einmal ohne VAD nachziehen
+        if (not text and not segs) and vad_model is not None:
+            try:
+                wav_s = float(wav.stat().st_size) / (16000 * 2)  # grob PCM 16-bit mono
+            except OSError:
+                wav_s = 0.0
+            if wav_s >= 3.0:
+                log.info("%s: Whisper leer mit VAD – Retry ohne Silero-VAD", mp3.name)
+                if prog_stem:
+                    _pct(50, "whisper-novad")
+                try:
+                    r3 = _run_whisper(
+                        _strip_vad_args([c for c in cmd if c != "-pp"]),
+                        limit,
+                        on_progress=_on_prog if prog_stem else None,
+                    )
+                except subprocess.TimeoutExpired:
+                    return False, "", [], "Timeout"
+                if r3.returncode == 0:
+                    try:
+                        text, segs = _read_whisper_json()
+                    except Exception:  # noqa: BLE001
+                        pass
+
         if prog_stem:
             _pct(99, "done")
         if not text and not segs:

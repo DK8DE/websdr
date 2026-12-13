@@ -533,21 +533,23 @@ def transcribe_faster_whisper(
     except Exception:  # noqa: BLE001
         _prompt = None
 
-    def _fw_run():
+    def _fw_run(*, use_vad: bool):
         segments_iter, _info = _FW_MODEL.transcribe(
             audio,
             language=(language or "de") or None,
-            vad_filter=True,
+            vad_filter=use_vad,
             vad_parameters={
-                "threshold": 0.35,
-                "min_silence_duration_ms": 400,
-                "min_speech_duration_ms": 150,
-                "speech_pad_ms": 400,
-            },
+                "threshold": 0.28,
+                "min_silence_duration_ms": 450,
+                "min_speech_duration_ms": 100,
+                "speech_pad_ms": 450,
+            }
+            if use_vad
+            else None,
             beam_size=5,
             best_of=5,
             temperature=[0.0, 0.2, 0.4, 0.6],
-            no_speech_threshold=0.45,
+            no_speech_threshold=0.55,
             compression_ratio_threshold=2.6,
             log_prob_threshold=-1.2,
             initial_prompt=_prompt,
@@ -556,7 +558,7 @@ def transcribe_faster_whisper(
         return _segments_from_fw(segments_iter)
 
     try:
-        text, segs = _fw_run()
+        text, segs = _fw_run(use_vad=True)
     except Exception as exc:  # noqa: BLE001
         msg = str(exc)
         cuda_lib_missing = "cublas" in msg.lower() or "cudnn" in msg.lower()
@@ -569,7 +571,13 @@ def transcribe_faster_whisper(
         key = (model, dev, ctype)
         _FW_MODEL = _load_fw_model(model, dev, ctype, threads)
         _FW_KEY = key
-        text, segs = _fw_run()
+        text, segs = _fw_run(use_vad=True)
+    # Silero-VAD im faster-whisper schneidet NFM/Dialekt oft komplett weg
+    if not (text or "").strip() and not segs:
+        try:
+            text, segs = _fw_run(use_vad=False)
+        except Exception:  # noqa: BLE001
+            pass
     try:
         from ham_polish import polish_transcript_result
 

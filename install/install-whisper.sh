@@ -125,19 +125,32 @@ if not isinstance(vd, dict):
 for k, v in (
     ("enabled", True),
     ("prefilter", True),
-    ("threshold", 0.42),
-    ("min_speech_ms", 150),
+    ("threshold", 0.32),
+    ("min_speech_ms", 100),
     ("min_silence_ms", 400),
     ("speech_pad_ms", 400),
-    ("no_speech_thold", 0.45),
+    ("no_speech_thold", 0.55),
     ("suppress_nst", False),
 ):
     if k not in vd:
         vd[k] = v
         changed = True
 try:
-    if abs(float(vd.get("threshold")) - 0.55) < 1e-9:
-        vd["threshold"] = 0.42
+    _thr = float(vd.get("threshold"))
+    if abs(_thr - 0.55) < 1e-9 or abs(_thr - 0.42) < 1e-9:
+        vd["threshold"] = 0.32
+        changed = True
+except (TypeError, ValueError):
+    pass
+try:
+    if abs(float(vd.get("min_speech_ms")) - 150.0) < 1e-9:
+        vd["min_speech_ms"] = 100.0
+        changed = True
+except (TypeError, ValueError):
+    pass
+try:
+    if abs(float(vd.get("no_speech_thold")) - 0.45) < 1e-9:
+        vd["no_speech_thold"] = 0.55
         changed = True
 except (TypeError, ValueError):
     pass
