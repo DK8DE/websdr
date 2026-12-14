@@ -197,7 +197,10 @@
       "tail_s": 1.5,
       "prebuffer_s": 0.5,
       "calibrate_s": 4.0,
-      "threshold": 0
+      "threshold": 0,
+      "use_carrier": true,
+      "carrier_ratio": 2.5,
+      "carrier_close_ratio": 1.6
     },
     "filter": {
       "notch_hz": [],

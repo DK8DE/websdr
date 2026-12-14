@@ -1464,13 +1464,18 @@ class DisplayApp:
                     }
                 )
         rank = self._relay_rank(cfg_relays)
-        if rank:
-            out.sort(
-                key=lambda row: (
-                    rank.get(str(row.get("id") or ""), 10_000),
-                    str(row.get("id") or ""),
-                )
+        # Ausgaben zuerst (Config-Reihenfolge), danach Eingaben – sonst rutscht
+        # ein neues Relais hinter alle *-in und ist auf dem kleinen Display „weg“.
+        def _sort_key(row: dict) -> tuple:
+            rid = str(row.get("id") or "")
+            is_in = 1 if rid.endswith("-in") else 0
+            return (
+                is_in,
+                rank.get(rid, 10_000),
+                rid,
             )
+
+        out.sort(key=_sort_key)
         return self._add_demo_relays(out), sdr_ok
 
     @staticmethod

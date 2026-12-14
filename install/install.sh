@@ -268,6 +268,23 @@ for k, v in (
 if n_changed:
     p.write_text(json.dumps(raw, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     print("Config: notify Defaults ergänzt.")
+# FM-Trägergate Defaults (Quieting + ZF)
+dfl = raw.setdefault("defaults", {})
+if not isinstance(dfl, dict):
+    raw["defaults"] = {}
+    dfl = raw["defaults"]
+sqd = dfl.setdefault("squelch", {})
+if not isinstance(sqd, dict):
+    dfl["squelch"] = {}
+    sqd = dfl["squelch"]
+sq_changed = False
+for k, v in (("use_carrier", True), ("carrier_ratio", 2.5), ("carrier_close_ratio", 1.6)):
+    if k not in sqd:
+        sqd[k] = v
+        sq_changed = True
+if sq_changed:
+    p.write_text(json.dumps(raw, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    print("Config: defaults.squelch Trägergate ergänzt.")
 # Backup-Zeitplan Defaults
 b = raw.setdefault("backup", {})
 if not isinstance(b, dict):

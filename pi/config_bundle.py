@@ -3,9 +3,10 @@
 """
 Config-Bundle Export / Import / Factory-Reset (AP7).
 
-Enthält config.json (inkl. local_audio + touchdisplay) + ftp/nas
-(optional Secrets) + optional auth + local_audio_state (Play-Liste/Mute).
-Kein Netzwerk (NM), keine MP3s, kein upload_state.
+Enthält config.json (inkl. local_audio + touchdisplay + notify-Flags) +
+ftp/nas/telegram (optional Secrets) + optional auth + local_audio_state.
+Kein Netzwerk (NM), keine MP3s, kein upload_state / notify_state.
+Logos: separat über storage_backup branding/.
 """
 
 from __future__ import annotations
@@ -21,6 +22,33 @@ from config_loader import load_config, save_config
 from ftp_creds import default_cred, load_cred, save_cred
 from storage_nas import default_nas_cred, load_nas_cred, save_nas_cred
 
+
+def _load_telegram_cred() -> dict[str, str]:
+    try:
+        from notify_telegram import load_cred as _tg_load
+
+        return dict(_tg_load() or {})
+    except Exception:
+        return {"bot_token": "", "chat_id": ""}
+
+
+def _strip_telegram(cred: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "has_bot_token": bool(cred.get("bot_token")),
+        "has_chat_id": bool(cred.get("chat_id")),
+        "chat_id": str(cred.get("chat_id") or "") if cred.get("chat_id") else "",
+    }
+
+
+def _clear_telegram_cred() -> None:
+    try:
+        from notify_telegram import CRED_PATH
+
+        CRED_PATH.unlink(missing_ok=True)
+    except Exception:
+        pass
+
+
 FORMAT_VERSION = 1
 MAX_IMPORT_BYTES = 1_500_000  # ~1.5 MB
 
@@ -28,6 +56,15 @@ from runtime_home import HOME  # noqa: E402
 
 BUNDLE_BACKUP_DIR = HOME / "config_backups"
 LOCAL_AUDIO_STATE_NAME = "local_audio_state.json"
+# Sidecar-Dateien neben config.json (Admin-Zugangsdaten / State)
+SIDECAR_FILES = (
+    "config.json",
+    "ftp.json",
+    "nas.json",
+    "telegram.json",
+    "auth.json",
+    LOCAL_AUDIO_STATE_NAME,
+)
 
 
 def _software_version() -> str:
@@ -144,6 +181,11 @@ def build_export(*, includes_secrets: bool, include_auth: bool = False) -> dict[
         "config": raw,
         "ftp": deepcopy(ftp) if includes_secrets else _strip_ftp(ftp),
         "nas": deepcopy(nas) if includes_secrets else _strip_nas(nas),
+        "telegram": (
+            deepcopy(_load_telegram_cred())
+            if includes_secrets
+            else _strip_telegram(_load_telegram_cred())
+        ),
         "auth": None,
         "local_audio_state": _load_local_audio_state(),
     }
@@ -194,6 +236,10 @@ def validate_bundle(data: Any) -> tuple[bool, str]:
         return False, "ftp ungültig."
     if "nas" in data and data["nas"] is not None and not isinstance(data["nas"], dict):
         return False, "nas ungültig."
+    if "telegram" in data and data["telegram"] is not None and not isinstance(
+        data["telegram"], dict
+    ):
+        return False, "telegram ungültig."
     if data.get("auth") is not None and not isinstance(data["auth"], dict):
         return False, "auth ungültig."
     las = data.get("local_audio_state")
@@ -203,12 +249,12 @@ def validate_bundle(data: Any) -> tuple[bool, str]:
 
 
 def _snapshot_current() -> Path:
-    """Komplettes Pre-Import/Reset-Backup (config+ftp+nas+auth+audio-state)."""
+    """Komplettes Pre-Import/Reset-Backup (config + alle Admin-Sidecars)."""
     BUNDLE_BACKUP_DIR.mkdir(parents=True, exist_ok=True)
     stamp = _utc_file()
     dest = BUNDLE_BACKUP_DIR / f"bundle-{stamp}"
     dest.mkdir(parents=True, exist_ok=True)
-    for name in ("config.json", "ftp.json", "nas.json", "auth.json", LOCAL_AUDIO_STATE_NAME):
+    for name in SIDECAR_FILES:
         src = HOME / name
         if src.is_file():
             shutil.copy2(src, dest / name)
@@ -220,12 +266,12 @@ def _snapshot_current() -> Path:
 
 
 def _restore_snapshot(snap: Path) -> None:
-    for name in ("config.json", "ftp.json", "nas.json", "auth.json", LOCAL_AUDIO_STATE_NAME):
+    for name in SIDECAR_FILES:
         src = snap / name
         dst = HOME / name
         if src.is_file():
             shutil.copy2(src, dst)
-        elif name == LOCAL_AUDIO_STATE_NAME and dst.is_file():
+        elif name in (LOCAL_AUDIO_STATE_NAME, "telegram.json") and dst.is_file():
             try:
                 dst.unlink()
             except OSError:
@@ -339,6 +385,26 @@ def apply_import(
                 merged_n["password"] = nas_in.get("password") or ""
             save_nas_cred(merged_n)
 
+        # Telegram (Chat-ID immer; Bot-Token nur mit Secrets)
+        tg_in = bundle.get("telegram")
+        if isinstance(tg_in, dict):
+            try:
+                from notify_telegram import save_cred as save_tg_cred
+
+                kw: dict[str, Any] = {}
+                if tg_in.get("chat_id"):
+                    kw["chat_id"] = str(tg_in.get("chat_id") or "")
+                if (
+                    import_secrets
+                    and bundle.get("includes_secrets")
+                    and tg_in.get("bot_token")
+                ):
+                    kw["bot_token"] = str(tg_in.get("bot_token") or "")
+                if kw:
+                    save_tg_cred(**kw)
+            except Exception:
+                pass
+
         # Auth
         if import_auth and isinstance(bundle.get("auth"), dict) and bundle["auth"].get("password_hash"):
             from auth_store import save_auth
@@ -421,6 +487,7 @@ def factory_reset(*, confirm_phrase: str) -> tuple[bool, str]:
 
         save_cred(default_cred())
         save_nas_cred(default_nas_cred())
+        _clear_telegram_cred()
 
         from auth_store import DEFAULT_PASSWORD, DEFAULT_USER, save_auth
         from werkzeug.security import generate_password_hash
@@ -436,7 +503,7 @@ def factory_reset(*, confirm_phrase: str) -> tuple[bool, str]:
 
         return (
             True,
-            f"Factory-Reset nur Config/Creds/Auth. Aufnahmen unangetastet. Backup: {snap.name}.",
+            f"Factory-Reset nur Config/Creds/Auth/Telegram. Aufnahmen unangetastet. Backup: {snap.name}.",
         )
     except Exception as exc:  # noqa: BLE001
         try:

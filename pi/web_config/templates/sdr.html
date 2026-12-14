@@ -56,13 +56,19 @@
         </select>
       </label>
 
+      <label title="{{ _('sdr.eeprom_serial_help') }}">{{ _('sdr.eeprom_serial') }}
+        <input name="eeprom_serial" type="text" maxlength="32" pattern="[A-Za-z0-9._-]{1,32}"
+               class="rx-eeprom-serial" value="{{ rx.serial or '' }}"
+               title="{{ _('sdr.eeprom_serial_help') }}"
+               placeholder="{{ _('sdr.eeprom_serial_ph') }}">
+      </label>
       <label>{{ _('sdr.offset') }}
         <input name="hardware_offset_khz" type="number" step="0.001" class="rx-offset"
                value="{{ '%.3f'|format((rx.hardware_offset_hz or 0)/1000) }}">
       </label>
-      <label>{{ _('sdr.ppm') }}
-        <input name="ppm" type="number" step="1" class="rx-ppm" value="{{ rx.ppm }}">
-        <span class="muted" style="display:block;font-size:0.85em;margin-top:0.25rem">{{ _('sdr.ppm_help') }}</span>
+      <label title="{{ _('sdr.ppm_help') }}">{{ _('sdr.ppm') }}
+        <input name="ppm" type="number" step="1" class="rx-ppm" value="{{ rx.ppm }}"
+               title="{{ _('sdr.ppm_help') }}">
       </label>
 
       <label class="rx-gain-overall">{{ _('sdr.gain_label') }}
@@ -103,6 +109,9 @@
       <button class="btn secondary" type="submit" name="action" value="calibrate_ppm"
               formnovalidate
               onclick="return confirm({{ _('sdr.ppm_cal_confirm')|tojson }});">{{ _('sdr.ppm_calibrate') }}</button>
+      <button class="btn secondary" type="submit" name="action" value="write_serial"
+              formnovalidate
+              onclick="return confirm({{ _('sdr.eeprom_serial_confirm')|tojson }});">{{ _('sdr.eeprom_serial_write') }}</button>
       <button class="btn secondary" type="submit" name="action" value="delete_receiver"
               formnovalidate
               onclick="return confirm({{ _('sdr.delete_rx_confirm')|tojson }});">{{ _('sdr.delete_rx') }}</button>

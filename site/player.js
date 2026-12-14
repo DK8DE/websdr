@@ -2168,11 +2168,13 @@ async function main() {
   box.textContent = "";
   const players = [];
   for (const relay of relays) {
-    // Aktivierte Kanäle immer; deaktivierte nur, wenn noch Aufnahmen vorhanden
-    // (lokaler Player: Historie auf USB/NAS/SD bleibt sichtbar)
+    // Lokal: alle konfigurierten Kanäle (inkl. Eingaben) immer anzeigen.
+    // Öffentlich / deaktiviert: nur wenn noch Aufnahmen vorhanden.
     if (!relay.enabled) {
-      const dj = await fetchJson(`data/${relay.id}/days.json`);
-      if (!dj || !(dj.days || []).length) continue;
+      if (!isLocalPlayer() || !relay.configured) {
+        const dj = await fetchJson(`data/${relay.id}/days.json`);
+        if (!dj || !(dj.days || []).length) continue;
+      }
     }
     const root = tpl.content.firstElementChild.cloneNode(true);
     box.appendChild(root);

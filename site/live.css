@@ -57,30 +57,41 @@ html.embed-mode.bg-transparent .live-panel {
 
 .live-spec-wrap { position: relative; margin: .2rem 0 .6rem; }
 .live-spec-wrap[hidden] { display: none; }
-.live-spec-host { display: flex; flex-direction: column; gap: .45rem; }
+/* Ein Panel pro Kanal: gleiche Breite, bei schmalem Viewport Umbruch */
+.live-spec-host {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .45rem;
+  align-items: stretch;
+}
 .live-spec-panel {
   position: relative; border-radius: 8px; overflow: hidden;
   border: 1px solid #16263a; background: #050a14;
+  flex: 1 1 150px;
+  min-width: min(100%, 140px);
+  max-width: 100%;
 }
 .live-spec-title {
   font-size: .72rem; color: var(--muted); padding: .25rem .55rem 0; pointer-events: none;
 }
 .live-spec-title[hidden] { display: none; }
 .live-spec-labels {
-  display: flex; gap: 2px; padding: .2rem .35rem 0; font-size: .93rem;
+  display: flex; flex-wrap: wrap; gap: 2px; padding: .2rem .35rem 0; font-size: .93rem;
   color: rgba(160,185,210,.85); pointer-events: none;
 }
 .live-spec-labels span {
-  flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  flex: 1 1 100%; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   padding: 0 .2rem;
 }
 .live-spec-labels span.open { color: rgba(230,245,255,.95); }
-.live-spec-panel canvas { display: block; width: 100%; height: 140px; background: #070e1c; }
+.live-spec-panel canvas { display: block; width: 100%; height: 120px; background: #070e1c; }
 @media (min-width: 900px) {
-  .live-spec-host:has(.live-spec-panel:nth-child(2)) {
-    display: grid; grid-template-columns: 1fr 1fr; gap: .45rem;
-  }
-  .live-spec-host:has(.live-spec-panel:nth-child(2)) .live-spec-panel canvas { height: 132px; }
+  .live-spec-panel { flex: 1 1 110px; min-width: 100px; }
+  .live-spec-panel canvas { height: 132px; }
+}
+@media (max-width: 599px) {
+  .live-spec-panel { flex: 1 1 calc(50% - .25rem); min-width: calc(50% - .25rem); }
+  .live-spec-panel canvas { height: 100px; }
 }
 
 .live-list { display: flex; flex-direction: column; gap: .35rem; }

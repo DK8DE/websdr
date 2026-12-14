@@ -260,8 +260,10 @@
       return brand().live_spectrum === true;
     },
 
-    /** Anzeige-Filter: Ausgabe/Eingabe aus der Webplayer-Config (überall, nicht nur Embed). */
+    /** Anzeige-Filter: Ausgabe/Eingabe aus der Webplayer-Config (öffentlich/Embed). Lokal: keiner. */
     embedAllowSet() {
+      if (typeof isLocalPlayer === "function" && isLocalPlayer()) return null;
+      if (brand().live_local_all) return null;
       const ids = brand().live_embed_relays;
       if (!Array.isArray(ids)) return null;
       return new Set(ids.map(String));
@@ -269,10 +271,32 @@
 
     filterEmbedRelays(relays) {
       const allow = this.embedAllowSet();
-      if (!allow) return relays || {};
+      let src = relays || {};
+      // Lokal: fehlende konfigurierte Kanäle (z. B. Eingaben) als Platzhalter ergänzen
+      if ((typeof isLocalPlayer === "function" && isLocalPlayer()) || brand().live_local_all) {
+        const want = brand().live_local_relays;
+        if (Array.isArray(want) && want.length) {
+          src = Object.assign({}, src);
+          for (const id of want) {
+            const sid = String(id);
+            if (!sid || src[sid]) continue;
+            src[sid] = {
+              name: sid,
+              freq: 0,
+              open: false,
+              level: 0,
+              thr: 0,
+              rec: false,
+              idle: 0,
+              offline: true,
+            };
+          }
+        }
+      }
+      if (!allow) return src;
       const out = {};
-      for (const id of Object.keys(relays || {})) {
-        if (allow.has(id)) out[id] = relays[id];
+      for (const id of Object.keys(src)) {
+        if (allow.has(id)) out[id] = src[id];
       }
       return out;
     },
@@ -527,32 +551,48 @@
       const disp = this.displaySpec();
       const stamp = (disp && (disp._recv || disp.updated)) || 0;
       const order = this.relayOrderIndex();
-      const groups = ((disp && disp.rx) || [])
-        .map(g => this.filterRfGroup(Object.assign({}, g, { stamp: stamp })))
-        .filter(Boolean)
-        .sort((a, b) => {
-          const minIdx = g => {
-            let m = 9999;
-            for (const c of g.ch || []) {
-              const i = order.has(String(c.relay)) ? order.get(String(c.relay)) : 9999;
-              if (i < m) m = i;
-            }
-            return m;
-          };
-          return minIdx(a) - minIdx(b);
-        });
-      if (!groups.length) return;
-      const ids = groups.map(g => g.id || "rx");
+      // Ein Panel pro Kanal → gleiche Breite + flex-wrap auf schmalen Displays
+      const channels = [];
+      for (const raw of (disp && disp.rx) || []) {
+        const g = this.filterRfGroup(Object.assign({}, raw, { stamp }));
+        if (!g) continue;
+        for (const ch of g.ch || []) {
+          const rid = String(ch.relay || "");
+          if (!rid) continue;
+          channels.push({
+            id: rid,
+            rxId: String(g.id || "rx"),
+            ch,
+            meta: {
+              id: g.id,
+              label: g.label,
+              center: g.center,
+              rate: g.rate,
+              stamp,
+            },
+          });
+        }
+      }
+      channels.sort((a, b) => {
+        const ia = order.has(a.id) ? order.get(a.id) : 9999;
+        const ib = order.has(b.id) ? order.get(b.id) : 9999;
+        if (ia !== ib) return ia - ib;
+        return a.id.localeCompare(b.id);
+      });
+      if (!channels.length) return;
+      const ids = channels.map(c => c.id);
 
-      for (const id of ids) {
+      for (const entry of channels) {
+        const id = entry.id;
         if (this.specPanels.has(id)) continue;
         const wrap = document.createElement("div");
         wrap.className = "live-spec-panel";
-        wrap.dataset.rx = id;
+        wrap.dataset.relay = id;
+        wrap.dataset.rx = entry.rxId;
         wrap.innerHTML = `<div class="live-spec-title"></div><canvas></canvas>`;
         host.appendChild(wrap);
         const canvas = wrap.querySelector("canvas");
-        const rxId = id;
+        const relayId = id;
         let rfCache = { key: "", g: null };
         const spectrum = WebsdrSpectrum.create(
           canvas,
@@ -562,16 +602,38 @@
             getRf: () => {
               const d = this.displaySpec();
               if (!d) return null;
-              const stamp = d._recv || d.updated || 0;
-              const key = `${stamp}|${(d.rx && d.rx.length) || 0}`;
-              if (key === rfCache.key) return rfCache.g;
-              const g = (d.rx || []).find(x => (x.id || "rx") === rxId);
-              if (!g) { rfCache = { key, g: null }; return null; }
-              rfCache = {
-                key,
-                g: this.filterRfGroup(Object.assign({}, g, { stamp })),
-              };
-              return rfCache.g;
+              const st = d._recv || d.updated || 0;
+              let mark = `${st}|${relayId}`;
+              try {
+                for (const g of d.rx || []) {
+                  for (const c of g.ch || []) {
+                    if (String(c.relay) === relayId && c.bins && c.bins.length) {
+                      const b = c.bins;
+                      mark += `|${b.length}:${b[0] | 0}:${b[b.length >> 1] | 0}`;
+                      break;
+                    }
+                  }
+                }
+              } catch (_) { /* ignore */ }
+              if (mark === rfCache.key) return rfCache.g;
+              for (const raw of d.rx || []) {
+                const g = this.filterRfGroup(Object.assign({}, raw, { stamp: st }));
+                if (!g) continue;
+                const ch = (g.ch || []).find(c => String(c.relay) === relayId);
+                if (!ch) continue;
+                const out = {
+                  id: g.id,
+                  label: g.label,
+                  center: g.center,
+                  rate: g.rate,
+                  stamp: st,
+                  ch: [ch],
+                };
+                rfCache = { key: mark, g: out };
+                return out;
+              }
+              rfCache = { key: mark, g: null };
+              return null;
             },
           }
         );
@@ -585,7 +647,7 @@
           this.specPanels.delete(id);
         }
       }
-      // Panel-DOM in Listenreihenfolge (links = oben in der Liste)
+      // Panel-DOM in Listenreihenfolge; flex-wrap bricht auf schmalen Viewports um
       let prev = null;
       for (const id of ids) {
         const p = this.specPanels.get(id);

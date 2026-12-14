@@ -94,6 +94,19 @@
                value="{{ relay.squelch.open_ratio }}">
         <p class="muted" id="open_ratio_help"></p>
 
+        <div id="carrier_gate_block">
+          <label class="check">
+            <input type="checkbox" name="squelch_use_carrier" value="1"
+                   {% if relay.squelch.use_carrier is not defined or relay.squelch.use_carrier %}checked{% endif %}>
+            {{ _('relay_edit.use_carrier') }}
+          </label>
+          <p class="muted">{{ _('relay_edit.use_carrier_help') }}</p>
+          <label for="carrier_ratio">{{ _('relay_edit.carrier_ratio') }}</label>
+          <input id="carrier_ratio" name="squelch_carrier_ratio" type="number" min="1.2" step="0.1"
+                 value="{{ relay.squelch.carrier_ratio|default(2.5) }}">
+          <p class="muted">{{ _('relay_edit.carrier_ratio_help') }}</p>
+        </div>
+
         <label for="hang_s">{{ _('relay_edit.hang_s') }}</label>
         <input id="hang_s" name="squelch_hang_s" type="number" min="0" step="0.1" value="{{ relay.squelch.hang_s }}">
 
@@ -160,6 +173,7 @@
   const openLabel = document.getElementById('open_ratio_label');
   const sqHelp = document.getElementById('squelch_help');
   const openHelp = document.getElementById('open_ratio_help');
+  const carrierBlock = document.getElementById('carrier_gate_block');
   let prevSsb = null;
 
   function isSsb(v){ return v === 'usb' || v === 'lsb'; }
@@ -170,6 +184,7 @@
     if (openLabel) openLabel.textContent = t(ssb ? 'relay_edit.open_ratio_ssb' : 'relay_edit.open_ratio');
     if (sqHelp) sqHelp.textContent = t(ssb ? 'relay_edit.squelch_help_ssb' : 'relay_edit.squelch_help_fm');
     if (openHelp) openHelp.textContent = ssb ? t('relay_edit.open_ratio_help_ssb') : '';
+    if (carrierBlock) carrierBlock.style.display = ssb ? 'none' : '';
     if (openRatio) {
       openRatio.min = ssb ? '1' : '0';
       openRatio.step = 'any';

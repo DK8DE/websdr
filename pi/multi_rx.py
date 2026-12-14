@@ -77,14 +77,18 @@ class RuntimeChannel:
     closes: int = 0
     calibrate_s: float = 4.0
     fm_dc: float = 0.0  # Diskriminator-Mittel (rad/Sample) = Trägerablage für AFC
+    if_power: float = 0.0  # mean(|bb|²) – FM-Trägerenergie im Kanal
 
 
 def fm_demod(ch: RuntimeChannel, bb: np.ndarray) -> np.ndarray:
     """Kanal-IQ → FM-Demod (NFM/WFM) → float32-Audio."""
     if bb.size < 1:
+        ch.if_power = 0.0
         return np.zeros(0, dtype=np.float32)
 
     bb64 = bb.astype(np.complex64, copy=False)
+    # ZF-Leistung vor Demod: echter Träger hebt |IQ|² klar über Idle-Rauschen
+    ch.if_power = float(np.mean(bb64.real * bb64.real + bb64.imag * bb64.imag))
     if ch.has_last:
         seq = np.empty(len(bb64) + 1, dtype=np.complex64)
         seq[0] = np.complex64(ch.last_iq)
@@ -211,8 +215,11 @@ def _afc_save(rid: str, serial: str, base_ppm: int, ppm: float) -> None:
 def ssb_demod(ch: RuntimeChannel, bb: np.ndarray) -> np.ndarray:
     """USB/LSB aus komplexem Basisband (Kanal bereits auf Träger zentriert)."""
     if bb.size < 1:
+        ch.if_power = 0.0
         return np.zeros(0, dtype=np.float32)
     bb64 = bb.astype(np.complex64, copy=False)
+    ch.if_power = float(np.mean(bb64.real * bb64.real + bb64.imag * bb64.imag))
+
     if ch.modulation == "lsb":
         bb64 = np.conj(bb64)
     audio = np.real(bb64).astype(np.float32, copy=False)
@@ -353,6 +360,11 @@ def _choose_fft_params(
     return int(nfft), int(d2), float(audio * d2)
 
 
+# Idle-Pegel über USB-Reconnect behalten (sonst 4s Stummschaltung je Drop)
+_SQUELCH_IDLE: dict[str, float] = {}
+_SQUELCH_IF_IDLE: dict[str, float] = {}
+
+
 def build_runtime_channels(
     cfg: AppConfig,
     relay_channels: list[RelayChannel],
@@ -383,6 +395,17 @@ def build_runtime_channels(
             open_ratio = float(sq.get("open_ratio", 0.96))
             close_ratio = float(sq.get("close_ratio", 0.985))
             sense = "quieting"
+        use_carrier = bool(sq.get("use_carrier", True)) if not is_ssb else False
+        try:
+            carrier_ratio = float(sq.get("carrier_ratio") or 2.5)
+        except (TypeError, ValueError):
+            carrier_ratio = 2.5
+        try:
+            carrier_close = float(sq.get("carrier_close_ratio") or 1.6)
+        except (TypeError, ValueError):
+            carrier_close = 1.6
+        carrier_ratio = max(1.2, carrier_ratio)
+        carrier_close = max(1.05, min(carrier_close, carrier_ratio * 0.95))
         squelch = AudioSquelch(
             config=SquelchConfig(
                 sense=sense,
@@ -392,11 +415,22 @@ def build_runtime_channels(
                 hang_s=float(sq.get("hang_s", 5.0)),
                 tail_s=float(sq.get("tail_s", 2.0)),
                 prebuffer_s=float(sq.get("prebuffer_s", 0.5)),
+                use_carrier=use_carrier,
+                carrier_ratio=carrier_ratio,
+                carrier_close_ratio=carrier_close,
             ),
             sample_rate=float(audio_rate),
         )
         if float(sq.get("threshold") or 0) <= 0:
-            squelch.start_calibration()
+            warm = float(_SQUELCH_IDLE.get(r.id) or 0.0)
+            warm_if = float(_SQUELCH_IF_IDLE.get(r.id) or 0.0)
+            if warm > 0.05:
+                squelch.idle_level = warm
+                if warm_if > 0:
+                    squelch.idle_if_power = warm_if
+                squelch.calibrating = False
+            else:
+                squelch.start_calibration()
 
         recorder = None
         # Ohne Speicherziel (FTP/USB/NAS) nur Live-Mithören – kein Mp3Recorder.
@@ -455,9 +489,10 @@ def _sanitize_idle_levels(
     log,
 ) -> None:
     """
-    Kanäle eines Sticks haben ähnliches Idle-Rauschen. Lief beim Start auf
-    einem Kanal schon ein Träger, ist sein Idle viel zu tief → Schwelle zu
-    knapp, Live-Ton zerhackt. Dann den Median der anderen übernehmen.
+    Kanäle eines Sticks haben ähnliches Idle-Rauschen.
+    - Zu tief (Träger bei Kalibrierung) → Median hochsetzen
+    - Zu hoch (Noise-Spikes haben Idle aufgeblasen) → Median kappen
+      Sonst: Rauschen < open_thr → Dauer-OPEN und Rausch-Aufnahmen.
     """
     cal = [
         c for c in channels
@@ -469,17 +504,32 @@ def _sanitize_idle_levels(
     if len(cal) < 3:
         return
     med = float(np.median([c.squelch.idle_level for c in cal]))
+    if med <= 0:
+        return
     for c in cal:
-        if c.squelch.idle_level < 0.6 * med:
+        idle = float(c.squelch.idle_level)
+        if idle < 0.6 * med:
             log.info(
-                "[%s] %s: Auto-Squelch beim Start mit Träger kalibriert "
+                "[%s] %s: Auto-Squelch Idle zu niedrig "
                 "(idle %.4f) → idle %.4f",
                 rid,
                 c.relay_id,
-                c.squelch.idle_level,
+                idle,
                 med,
             )
             c.squelch.idle_level = med
+            _SQUELCH_IDLE[c.relay_id] = med
+        elif idle > 1.25 * med:
+            log.info(
+                "[%s] %s: Auto-Squelch Idle aufgeblasen "
+                "(idle %.4f) → idle %.4f",
+                rid,
+                c.relay_id,
+                idle,
+                med,
+            )
+            c.squelch.idle_level = med
+            _SQUELCH_IDLE[c.relay_id] = med
 
 
 def run_receiver_pipeline(
@@ -660,8 +710,13 @@ def run_receiver_pipeline(
     next_report = t0 + 5.0
     next_spec = t0
     samples_total = 0
-    calibrated = {ch.relay_id: False for ch in channels}
-    cal_checked = False
+    # Warm-Start nach USB-Reconnect: Idle schon gesetzt → nicht 4s stumm kalibrieren
+    calibrated = {ch.relay_id: (not ch.squelch.calibrating) for ch in channels}
+    cal_checked = all(calibrated.values())
+    last_idle_sanitize = 0.0
+    if cal_checked:
+        _sanitize_idle_levels(rid, channels, calibrated, log)
+        last_idle_sanitize = time.time()
     guard_state = guard.status.state
     rx_label = str(rx.get("name") or rx.get("serial") or sdr.device_label or rid)
 
@@ -743,7 +798,14 @@ def run_receiver_pipeline(
                 if audio.size == 0:
                     continue
 
-                gated, st, event = ch.squelch.process(audio)
+                gated, st, event = ch.squelch.process(
+                    audio,
+                    if_power=(
+                        float(ch.if_power)
+                        if ch.modulation in ("nfm", "wfm")
+                        else None
+                    ),
+                )
 
                 if (
                     afc is not None
@@ -759,12 +821,22 @@ def run_receiver_pipeline(
                         margin = float(ch.squelch.config.open_ratio)
                         thr = ch.squelch.finish_calibration(margin=margin)
                         calibrated[ch.relay_id] = True
+                        if ch.squelch.idle_level > 0.05:
+                            _SQUELCH_IDLE[ch.relay_id] = float(ch.squelch.idle_level)
+                        if ch.squelch.idle_if_power > 0:
+                            _SQUELCH_IF_IDLE[ch.relay_id] = float(
+                                ch.squelch.idle_if_power
+                            )
                         log.info(
-                            "[%s] %s: Auto-Squelch thr=%.4f idle=%.4f",
+                            "[%s] %s: Auto-Squelch thr=%.4f idle=%.4f if_idle=%.3g "
+                            "carrier=%s×%.2f",
                             rid,
                             ch.relay_id,
                             thr,
                             ch.squelch.idle_level,
+                            ch.squelch.idle_if_power,
+                            ch.squelch.config.use_carrier,
+                            ch.squelch.config.carrier_ratio,
                         )
 
                 if event == "open":
@@ -776,7 +848,13 @@ def run_receiver_pipeline(
                             ch.relay_id,
                         )
                     else:
-                        log.info("[%s] %s OPEN lvl=%.4f", rid, ch.relay_id, st.level)
+                        log.info(
+                            "[%s] %s OPEN lvl=%.4f if=%.3g",
+                            rid,
+                            ch.relay_id,
+                            st.level,
+                            getattr(st, "if_power", 0.0),
+                        )
                         if ch.recorder is not None:
                             pre = ch.squelch.take_prebuffer()
                             if ch.audio_filter is not None and pre.size:
@@ -784,7 +862,13 @@ def run_receiver_pipeline(
                             ch.recorder.start(pre)
                 elif event == "close":
                     ch.closes += 1
-                    log.info("[%s] %s CLOSE lvl=%.4f", rid, ch.relay_id, st.level)
+                    log.info(
+                        "[%s] %s CLOSE lvl=%.4f if=%.3g",
+                        rid,
+                        ch.relay_id,
+                        st.level,
+                        getattr(st, "if_power", 0.0),
+                    )
                     if ch.recorder is not None:
                         ch.recorder.finish()
 
@@ -824,6 +908,10 @@ def run_receiver_pipeline(
             ):
                 cal_checked = True
                 _sanitize_idle_levels(rid, channels, calibrated, log)
+                last_idle_sanitize = now
+            elif cal_checked and (now - last_idle_sanitize) >= 30.0:
+                _sanitize_idle_levels(rid, channels, calibrated, log)
+                last_idle_sanitize = now
 
             if afc is not None:
                 new_ppm = afc.update(now)
@@ -989,21 +1077,51 @@ def main() -> int:
     def _run_one(rx: dict) -> None:
         rid = str(rx.get("id") or "")
         chs = cfg.channels_for_receiver(rid)
-        try:
-            run_receiver_pipeline(
-                rx=rx,
-                cfg=cfg,
-                relay_channels=chs,
-                live=live,
-                guard=guard,
-                stop=stop,
-                seconds=float(args.seconds or 0),
-                recording_enabled=recording_enabled,
-                iq_progress=iq_progress,
-            )
-        except BaseException as exc:  # noqa: BLE001
-            errors.append(exc)
-            stop.set()
+        backoff = 2.0
+        while not stop.is_set():
+            try:
+                run_receiver_pipeline(
+                    rx=rx,
+                    cfg=cfg,
+                    relay_channels=chs,
+                    live=live,
+                    guard=guard,
+                    stop=stop,
+                    seconds=float(args.seconds or 0),
+                    recording_enabled=recording_enabled,
+                    iq_progress=iq_progress,
+                )
+                return
+            except BaseException as exc:  # noqa: BLE001
+                msg = str(exc).lower()
+                usb_blip = any(
+                    s in msg
+                    for s in (
+                        "libusb",
+                        "not_found",
+                        "no device",
+                        "usb",
+                        "busy",
+                        "pipe",
+                        "overflow",
+                    )
+                )
+                if usb_blip and not stop.is_set():
+                    log.error(
+                        "[%s] USB/SDR-Fehler – Pipeline neu in %.0fs: %s",
+                        rid,
+                        backoff,
+                        exc,
+                    )
+                    # Kurz warten bis Stick wieder da (Disconnect/Reconnect)
+                    t_end = time.time() + backoff
+                    while time.time() < t_end and not stop.is_set():
+                        time.sleep(0.2)
+                    backoff = min(20.0, backoff * 1.5)
+                    continue
+                errors.append(exc)
+                stop.set()
+                return
 
     for rx in receivers:
         rid = str(rx.get("id") or "")

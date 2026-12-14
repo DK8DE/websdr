@@ -453,7 +453,12 @@ def resolve_vad_model(cfg: dict[str, Any]) -> Optional[Path]:
 
 
 def rx_recording_busy(*, timeout: float = 1.5) -> bool:
-    """True wenn multi_rx gerade öffnet/aufnimmt (CPU für Empfang schonen)."""
+    """
+    True wenn gerade eine Aufnahme läuft (CPU/USB kritisch).
+
+    Nicht: bloßes Squelch-open oder Live-Listener. Das lokale Display hält oft
+    dauerhaft Streams offen – sonst bleibt Whisper für immer bei Ziel=0.
+    """
     import json
     import urllib.request
 
@@ -463,9 +468,7 @@ def rx_recording_busy(*, timeout: float = 1.5) -> bool:
     except Exception:
         return False
     for ch in (hub.get("channels") or {}).values():
-        if not isinstance(ch, dict):
-            continue
-        if ch.get("recording") or ch.get("open"):
+        if isinstance(ch, dict) and ch.get("recording"):
             return True
     return False
 
@@ -480,7 +483,7 @@ def desired_transcript_slots(
 ) -> int:
     """
     Ziel-Parallelität: Basis=threads, bei dynamic+Warteschlange bis threads_max.
-    Bei hoher Load immer drosseln – sonst stockt Live-Ton/Stream am Pi.
+    Empfang/Live und hohe Load haben Vorrang – sonst stirbt der RTL-USB-Stick.
     """
     base = max(1, min(4, int(cfg.get("threads") or 2)))
     try:
@@ -493,22 +496,36 @@ def desired_transcript_slots(
             cpu_count = max(1, (os.cpu_count() or 1))
     except Exception:
         cpu_count = 1
-    # Harte Bremse: bei Volllast nur 1 Whisper (Live-Audio/Stream haben Vorrang)
-    if load1 is not None and cpu_count and float(load1) >= max(2.0, float(cpu_count) * 1.1):
+    pend = int(pending or 0)
+    # Während Aufnahme: max. 1 Slot (Stau abbauen), nie volle Parallelität
+    if recording_busy:
+        if pend <= 0:
+            return 0
+        if load1 is not None and cpu_count and float(load1) >= max(1.6, float(cpu_count) * 0.75):
+            return 0
         return 1
+    # Harte Bremse: bei Volllast nichts Neues starten
+    if load1 is not None and cpu_count and float(load1) >= max(1.8, float(cpu_count) * 0.85):
+        return 0
     if not cfg.get("dynamic"):
         return base
-    hi = max(base, min(4, int(cfg.get("threads_max") or 4)))
+    # Pi ≤4 Kerne: nie mehr als 2 Whisper gleichzeitig
+    hi = max(base, min(2 if cpu_count <= 4 else 4, int(cfg.get("threads_max") or 4)))
     thresh = max(2, int(cfg.get("dynamic_pending") or 8))
-    pend = int(pending or 0)
     if pend < thresh:
         return base
-    # Bei RX-Busy oder knapper Lastreserve nicht hochskalieren
-    if recording_busy or (
-        load1 is not None and cpu_count and float(load1) >= max(1.5, float(cpu_count) * 0.75)
-    ):
+    if load1 is not None and cpu_count and float(load1) >= max(1.2, float(cpu_count) * 0.55):
         return base
     return hi
+
+
+def _system_load_high(*, floor: float = 1.5) -> bool:
+    try:
+        load1 = float(os.getloadavg()[0])
+        cpus = max(1, (os.cpu_count() or 1))
+        return load1 >= max(floor, cpus * 0.7)
+    except Exception:
+        return False
 
 
 def relay_wants_transcript(raw: Optional[dict[str, Any]], relay_id: str) -> bool:
@@ -1121,13 +1138,17 @@ def transcribe_mp3(
         except (OSError, json.JSONDecodeError, UnicodeError, ValueError) as exc:
             return False, "", [], f"JSON parse: {exc}"
 
-        # Silero-VAD verwirft oft NFM/Dialekt komplett → einmal ohne VAD nachziehen
+        # Silero-VAD verwirft oft NFM/Dialekt → einmal ohne VAD nachziehen,
+        # aber nicht unter Last (zweiter Whisper-Lauf killt RTL-USB am Pi).
         if (not text and not segs) and vad_model is not None:
             try:
                 wav_s = float(wav.stat().st_size) / (16000 * 2)  # grob PCM 16-bit mono
             except OSError:
                 wav_s = 0.0
-            if wav_s >= 3.0:
+            allow_retry = wav_s >= 3.0 and not _system_load_high() and not rx_recording_busy(
+                timeout=0.4
+            )
+            if allow_retry:
                 log.info("%s: Whisper leer mit VAD – Retry ohne Silero-VAD", mp3.name)
                 if prog_stem:
                     _pct(50, "whisper-novad")
@@ -1144,6 +1165,11 @@ def transcribe_mp3(
                         text, segs = _read_whisper_json()
                     except Exception:  # noqa: BLE001
                         pass
+            elif wav_s >= 3.0:
+                log.info(
+                    "%s: Whisper leer mit VAD – Retry übersprungen (Last/Empfang)",
+                    mp3.name,
+                )
 
         if prog_stem:
             _pct(99, "done")

@@ -80,8 +80,10 @@ from sdr_device import (  # noqa: E402
     list_rtl_devices,
     list_sdr_devices,
     normalize_driver,
+    normalize_rtl_serial,
     serial_usable,
     validate_center_with_offset,
+    write_rtl_eeprom_serial,
 )
 from storage_nas import (  # noqa: E402
     load_nas_cred,
@@ -1047,16 +1049,16 @@ def _match_live_device(rx: dict, devices: list):
     ]
     if not same_drv:
         return None
-    # 1) USB-Pfad (bei doppelter SN am zuverlässigsten)
-    if usb:
-        for d in same_drv:
-            if str(getattr(d, "usb_path", "") or "").strip() == usb:
-                return d
-    # 2) Eindeutige Seriennummer
+    # 1) Eindeutige Seriennummer (überlebt USB-Port-Wechsel)
     if serial_usable(ser):
         hits = [d for d in same_drv if str(getattr(d, "serial", "") or "").strip() == ser]
         if len(hits) == 1:
             return hits[0]
+    # 2) USB-Pfad (bei doppelter/Werks-SN)
+    if usb:
+        for d in same_drv:
+            if str(getattr(d, "usb_path", "") or "").strip() == usb:
+                return d
     # 3) Geräteindex (Öffnungsschlüssel)
     for d in same_drv:
         if int(getattr(d, "index", -1)) == idx:
@@ -1363,6 +1365,54 @@ def sdr_settings():
                     _restart_multi_rx()
                 else:
                     mark_restart_needed("PPM kalibriert")
+            return redirect(url_for("sdr_settings"))
+
+        if action == "write_serial":
+            rid = (request.form.get("rx_id") or "").strip()
+            target = next((r for r in receivers if str(r.get("id")) == rid), None)
+            if target is None:
+                _flash("flash.sdr_rx_missing", "err")
+                return redirect(url_for("sdr_settings"))
+            drv = normalize_driver(str(target.get("driver") or "rtl-sdr"))
+            if drv != "rtl-sdr":
+                _flash("flash.sdr_serial_rtl_only", "err")
+                return redirect(url_for("sdr_settings"))
+            was_active = False
+            try:
+                new_sn = normalize_rtl_serial(request.form.get("eeprom_serial") or "")
+                for other in receivers:
+                    if str(other.get("id")) == rid:
+                        continue
+                    if str(other.get("serial") or "").strip() == new_sn:
+                        _flash("flash.sdr_serial_in_use", "err", serial=new_sn)
+                        return redirect(url_for("sdr_settings"))
+                devices = list_sdr_devices()
+                live = _match_live_device(target, devices)
+                idx = int(getattr(live, "index", target.get("device_index") or 0))
+                if live is None:
+                    _flash("flash.sdr_serial_device_missing", "err")
+                    return redirect(url_for("sdr_settings"))
+                was_active = _service_active() == "active"
+                if was_active:
+                    service_control("multi-rx", "stop")
+                    time.sleep(1.5)
+                write_rtl_eeprom_serial(device_index=idx, serial=new_sn)
+                target["serial"] = new_sn
+                target["device_index"] = idx
+                raw["receivers"] = receivers
+                _sync_legacy_sdr(raw)
+                cfg.raw = raw
+                save_config(cfg, CONFIG_PATH)
+                _flash("flash.sdr_serial_written", "ok", serial=new_sn)
+                mark_restart_needed("Seriennummer geschrieben – Stick neu stecken")
+            except Exception as exc:
+                get_logger("WEB").exception("RTL-EEPROM SN schreiben fehlgeschlagen")
+                _flash("flash.sdr_serial_failed", "err", err=str(exc)[:160])
+            finally:
+                if was_active:
+                    # Ohne Replug oft noch alte SN im Cache – Neustart trotzdem,
+                    # damit nach dem Stecken sofort wieder Empfang läuft.
+                    _restart_multi_rx()
             return redirect(url_for("sdr_settings"))
 
         if action == "delete_receiver":
@@ -2011,6 +2061,17 @@ def _save_relay(cfg, relay_id: str | None, is_new: bool):
             "tail_s": float(request.form.get("squelch_tail_s") or 2),
             "prebuffer_s": float(request.form.get("squelch_prebuffer_s") or 0.5),
             "calibrate_s": float((defaults.get("squelch") or {}).get("calibrate_s", 4)),
+            "use_carrier": "squelch_use_carrier" in request.form,
+            "carrier_ratio": float(
+                request.form.get("squelch_carrier_ratio")
+                or (defaults.get("squelch") or {}).get("carrier_ratio")
+                or 2.5
+            ),
+            "carrier_close_ratio": float(
+                request.form.get("squelch_carrier_close_ratio")
+                or (defaults.get("squelch") or {}).get("carrier_close_ratio")
+                or 1.6
+            ),
         },
         "filter": {
             "notch_hz": _parse_notch(request.form.get("filter_notch_hz", "")),
@@ -2024,7 +2085,7 @@ def _save_relay(cfg, relay_id: str | None, is_new: bool):
             ),
         },
     }
-    # SSB: NFM-Quieting-Ratios (<1) → Power-Defaults speichern
+    # SSB: NFM-Quieting-Ratios (<1) → Power-Defaults speichern; kein FM-Trägergate
     if entry["modulation"] in ("usb", "lsb"):
         sq = entry["squelch"]
         if float(sq.get("open_ratio") or 0) < 1.05:
@@ -2033,6 +2094,19 @@ def _save_relay(cfg, relay_id: str | None, is_new: bool):
             sq["open_ratio"]
         ):
             sq["close_ratio"] = max(1.2, float(sq["open_ratio"]) * (2.0 / 3.0))
+        sq["use_carrier"] = False
+    else:
+        sq = entry["squelch"]
+        try:
+            cr = float(sq.get("carrier_ratio") or 2.5)
+        except (TypeError, ValueError):
+            cr = 2.5
+        sq["carrier_ratio"] = max(1.2, cr)
+        try:
+            cc = float(sq.get("carrier_close_ratio") or 1.6)
+        except (TypeError, ValueError):
+            cc = 1.6
+        sq["carrier_close_ratio"] = max(1.05, min(cc, float(sq["carrier_ratio"]) * 0.95))
 
     rid_pick = str(entry.get("receiver") or "").strip()
     if not rid_pick or not cfg.receiver_by_id(rid_pick):
@@ -2052,6 +2126,21 @@ def _save_relay(cfg, relay_id: str | None, is_new: bool):
                 prev = e
                 relays[i] = entry
                 break
+
+    # Neues/aktives Relais in Live-Listen aufnehmen (sonst fehlt es im Web-Player)
+    pl = raw.setdefault("player", {})
+    if isinstance(pl, dict) and entry.get("enabled", True):
+        rid_live = str(entry.get("id") or "")
+        if rid_live:
+            pub = list(pl.get("live_public_relays") or [])
+            if rid_live not in pub:
+                pub.append(rid_live)
+                pl["live_public_relays"] = _order_ids_like_relays(raw, pub)
+            emb = pl.get("live_embed_relays")
+            if isinstance(emb, list) and rid_live not in emb:
+                emb = list(emb)
+                emb.append(rid_live)
+                pl["live_embed_relays"] = _order_ids_like_relays(raw, emb)
 
     cfg.raw = raw
     save_config(cfg, CONFIG_PATH)

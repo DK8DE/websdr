@@ -803,24 +803,25 @@ def _deliver_fs_target(
                 pass
             n_ok += 1
             log(f"{target.upper()}: {stem} zugestellt")
-            # Remote-Transkript: Ramdisk sofort freigeben, sobald Pflichtziele fertig
+            # Ramdisk sofort freigeben, sobald Pflichtziele fertig (Whisper-Hold beachten)
             try:
-                _hold, purge_asap = _transcript_storage_policy(cfg.raw)
-                if purge_asap:
-                    from sd_guard import _is_tmpfs
+                _hold, _purge_asap = _transcript_storage_policy(cfg.raw)
+                from sd_guard import _is_tmpfs
 
-                    if _is_tmpfs(Path(cfg.recordings_dir)):
-                        req = db.required_targets(
-                            enabled, bool(storage.get("ignore_nas_if_ftp_ok"))
-                        )
-                        # FTP ist kein Ramdisk-Halt – nur USB/NAS zählen fürs Freigeben
-                        fs_req = [t for t in req if t in ("usb", "nas")]
-                        check = fs_req or req
-                        if db.stem_required_targets_done(stem, check):
-                            n_rm = _purge_local_recording_files(Path(cfg.recordings_dir), row)
-                            db.set_local_missing(stem)
-                            if n_rm:
-                                log(f"Ramdisk freigegeben (remote/ohne lokal): {stem}")
+                if _is_tmpfs(Path(cfg.recordings_dir)):
+                    req = db.required_targets(
+                        enabled, bool(storage.get("ignore_nas_if_ftp_ok"))
+                    )
+                    # FTP ist kein Ramdisk-Halt – nur USB/NAS zählen fürs Freigeben
+                    fs_req = [t for t in req if t in ("usb", "nas")]
+                    check = fs_req or req
+                    if db.stem_required_targets_done(stem, check) and not (
+                        _hold and _transcript_holds_stem(stem)
+                    ):
+                        n_rm = _purge_local_recording_files(Path(cfg.recordings_dir), row)
+                        db.set_local_missing(stem)
+                        if n_rm:
+                            log(f"Ramdisk freigegeben: {stem}")
             except Exception as purge_exc:  # noqa: BLE001
                 log(f"Ramdisk-Freigabe {stem}: {purge_exc}")
         except Exception as exc:  # noqa: BLE001
@@ -1197,28 +1198,45 @@ def _purge_local_recording_files(root: Path, row) -> int:
 
 
 def _transcript_storage_policy(raw: dict | None) -> tuple[bool, bool]:
-    """(hold_open_local, purge_ram_asap) für Cleanup/Deliver."""
+    """(hold_open_local, purge_ram_asap) für Cleanup/Deliver.
+
+    hold_open_local: lokalen Whisper-Jobs die Datei lassen (pending/running).
+    purge_ram_asap: auf tmpfs nach Zustellung zeitnah freigeben (1‑GB-Ramdisk).
+    """
     try:
         from transcripts import transcript_cfg, transcript_mode
-        from sd_guard import _is_tmpfs
 
         tcfg = transcript_cfg(raw or {})
         mode = transcript_mode(tcfg)
         enabled = bool(tcfg.get("enabled"))
         hold = enabled and mode == "local"
-        # Remote oder Transkript aus: Ramdisk wie ohne Transkript freigeben
-        purge_asap = (not enabled or mode == "remote")
+        # Ramdisk immer ASAP – hold_open schützt pending/running separat
+        purge_asap = True
         return hold, purge_asap
     except Exception:
         return False, True
+
+
+def _transcript_holds_stem(stem: str) -> bool:
+    """True wenn lokaler Whisper die Ramdisk-Datei noch braucht."""
+    try:
+        row = db.get_conn().execute(
+            "SELECT status FROM transcripts WHERE stem=? LIMIT 1",
+            (str(stem or "").strip(),),
+        ).fetchone()
+        if not row:
+            return False
+        return str(row["status"] or "") in ("pending", "running")
+    except Exception:
+        return False
 
 
 def cleanup_local(cfg: AppConfig, st: dict, local_days: int, remote_days: int) -> None:
     """MP3/Waveform nach local_days löschen, Meta + Zeile nach remote_days – nur wenn alle
     Pflichtziele fertig sind. DB-gestützt (kein Datei-Scan), höchstens alle 10 Min.
 
-    Remote-Transkript + Ramdisk: sofort nach NAS/USB-Zustellung freigeben (local_days=0),
-    damit die Queue die Ramdisk nicht füllt – PC liest von NAS/USB.
+    Ramdisk (tmpfs): immer sofort freigeben sobald Pflichtziele fertig und Whisper
+    die Datei nicht mehr braucht (local_days gilt nur für echte Disk).
     """
     now_ts = time.time()
     if now_ts - float(db.kv_get("last_cleanup_local_ts", 0) or 0) < CLEANUP_LOCAL_MIN_S:
@@ -1230,13 +1248,13 @@ def cleanup_local(cfg: AppConfig, st: dict, local_days: int, remote_days: int) -
     root = Path(cfg.recordings_dir)
     removed = 0
 
-    hold_open, purge_asap = _transcript_storage_policy(cfg.raw)
+    hold_open, _purge_asap = _transcript_storage_policy(cfg.raw)
     eff_days = local_days
     try:
         from sd_guard import _is_tmpfs
 
-        if purge_asap and _is_tmpfs(root):
-            # Sofort alles zustellfertig von der Ramdisk nehmen (wie ohne Transkript)
+        if _is_tmpfs(root):
+            # 1‑GB-tmpfs: local_days=7 würde die Ramdisk vollaufen lassen
             eff_days = 0
     except Exception:
         pass

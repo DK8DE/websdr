@@ -361,6 +361,21 @@ for k, v in (
     if k not in n:
         n[k] = v
         changed = True
+# FM-Trägergate Defaults (Quieting + ZF)
+dfl = raw.setdefault("defaults", {})
+if not isinstance(dfl, dict):
+    raw["defaults"] = {}
+    dfl = raw["defaults"]
+    changed = True
+sqd = dfl.setdefault("squelch", {})
+if not isinstance(sqd, dict):
+    dfl["squelch"] = {}
+    sqd = dfl["squelch"]
+    changed = True
+for k, v in (("use_carrier", True), ("carrier_ratio", 2.5), ("carrier_close_ratio", 1.6)):
+    if k not in sqd:
+        sqd[k] = v
+        changed = True
 # Backup-Zeitplan Defaults
 b = raw.setdefault("backup", {})
 if not isinstance(b, dict):

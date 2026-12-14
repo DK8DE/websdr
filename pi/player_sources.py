@@ -578,7 +578,9 @@ def _config_relay_meta(cfg) -> dict[str, dict[str, Any]]:
             "frequency_hz": r.frequency_hz,
             "enabled": bool(r.enabled),
             "kind": "output",
+            "configured": True,
         }
+        # Eingabe: lokal immer listen wenn zur Aufnahme konfiguriert (auch ohne Public-Live)
         c = r.input_channel()
         meta[c.id] = {
             "id": c.id,
@@ -587,6 +589,7 @@ def _config_relay_meta(cfg) -> dict[str, dict[str, Any]]:
             "enabled": bool(r.enabled and r.input_enabled),
             "kind": "input",
             "parent_id": r.id,
+            "configured": bool(r.input_enabled),
         }
     return meta
 

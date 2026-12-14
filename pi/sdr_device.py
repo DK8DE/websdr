@@ -11,6 +11,9 @@ Hardware-LO: f_hardware = f_empfang + hardware_offset_hz
 
 from __future__ import annotations
 
+import re
+import shutil
+import subprocess
 import threading
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
@@ -104,6 +107,52 @@ def uses_stage_gains(driver: str) -> bool:
 def serial_usable(serial: str) -> bool:
     """True, wenn die SN als eindeutiger Hotplug-Match taugt."""
     return str(serial or "").strip() not in GENERIC_SDR_SERIALS
+
+
+_SERIAL_RE = re.compile(r"^[A-Za-z0-9._-]{1,32}$")
+
+
+def normalize_rtl_serial(serial: str) -> str:
+    """SN für EEPROM/Config: trimmen, Länge/Zeichen prüfen."""
+    s = str(serial or "").strip()
+    if not s or not _SERIAL_RE.match(s):
+        raise ValueError(
+            "Seriennummer ungültig (1–32 Zeichen: Buchstaben, Ziffern, . _ -)"
+        )
+    if not serial_usable(s):
+        raise ValueError(
+            f"Seriennummer „{s}“ ist ein Werks-Standard und nicht eindeutig"
+        )
+    return s
+
+
+def write_rtl_eeprom_serial(*, device_index: int, serial: str) -> str:
+    """
+    Schreibt die Seriennummer per rtl_eeprom in den Stick.
+    Voraussetzung: Gerät frei (multi-rx gestoppt). Danach Stick ab-/anstecken.
+    """
+    sn = normalize_rtl_serial(serial)
+    idx = int(device_index)
+    if idx < 0:
+        raise ValueError("Ungültiger Geräteindex")
+    exe = shutil.which("rtl_eeprom")
+    if not exe:
+        raise RuntimeError("rtl_eeprom nicht gefunden (Paket rtl-sdr installieren)")
+    # rtl_eeprom fragt interaktiv: „Write new configuration … [y/n]?“
+    proc = subprocess.run(
+        [exe, "-d", str(idx), "-s", sn],
+        input="y\n",
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    out = ((proc.stdout or "") + "\n" + (proc.stderr or "")).strip()
+    if proc.returncode != 0:
+        raise RuntimeError(
+            (out.splitlines()[-1] if out else f"rtl_eeprom exit {proc.returncode}")[:200]
+        )
+    return sn
 
 
 def _sysfs_usb_paths_for_vendor(vendor_hex: str) -> list[str]:
@@ -319,14 +368,14 @@ class RtlSdrSource(SdrSource):
         self._stop.clear()
         kwargs: dict[str, Any] = {}
         serial = (cfg.serial or "").strip()
-        # Index zuerst: viele RTL-Sticks teilen dieselbe SN → Serial-Match wäre mehrdeutig
-        if cfg.device_index is not None:
+        # Eindeutige SN zuerst (überlebt USB-Port-Wechsel); sonst Index
+        if serial_usable(serial):
+            kwargs["serial_number"] = serial
+            self._label = f"RTL-SDR SN {serial}"
+        elif cfg.device_index is not None:
             idx = int(cfg.device_index)
             kwargs["device_index"] = idx
             self._label = f"RTL-SDR #{idx}"
-        elif serial:
-            kwargs["serial_number"] = serial
-            self._label = f"RTL-SDR SN {serial}"
         else:
             kwargs["device_index"] = 0
             self._label = "RTL-SDR #0"
@@ -338,6 +387,13 @@ class RtlSdrSource(SdrSource):
         hw = hardware_freq_hz(cfg.center_freq_hz, cfg.hardware_offset_hz)
         self._sdr.center_freq = hw
         self._sdr.gain = float(cfg.gain_db)
+        # Mehr/größere USB-Puffer – gegen Transfer-Timeouts am FC0013
+        for attr, val in (("num_buffers", 32), ("buffer_size", 256 * 1024)):
+            if hasattr(self._sdr, attr):
+                try:
+                    setattr(self._sdr, attr, val)
+                except Exception:
+                    pass
 
         try:
             serials = list(RtlSdr.get_device_serial_addresses() or [])

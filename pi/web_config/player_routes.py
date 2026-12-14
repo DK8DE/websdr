@@ -147,6 +147,18 @@ def _station_meta() -> tuple[str, str, dict, str]:
         # Lokaler /player/: Archiv ohne Online-Kennwort; Live vom öffentlichen Webspace
         brand["access_password_enabled"] = False
         brand["live_base"] = str(pl.get("public_https_base") or "").rstrip("/") + "/"
+        # Lokal: alle Empfangskanäle (Ausgabe + Eingabe), kein Embed-/Public-Filter
+        brand["live_embed_relays"] = None
+        brand["live_local_all"] = True
+        try:
+            local_ids: list[str] = []
+            for c in getattr(cfg, "channels", None) or []:
+                rid = str(getattr(c, "id", "") or "")
+                if rid and rid not in local_ids:
+                    local_ids.append(rid)
+            brand["live_local_relays"] = local_ids
+        except Exception:
+            brand["live_local_relays"] = []
         try:
             from transcripts import transcript_cfg
 

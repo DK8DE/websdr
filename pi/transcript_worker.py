@@ -355,6 +355,7 @@ def process_stem(stem: str, cfg: dict, rec_root: Path, raw: dict | None = None) 
             lang=str(cfg.get("language") or "de"),
             model=f"empty:{reason[:40]}",
         )
+        _try_purge_ram_after_transcript(stem, row, rec_root, raw)
         log.info("%s: fertig leer (%s)", stem, reason)
         return True
     if not ok:
@@ -385,6 +386,31 @@ def process_stem(stem: str, cfg: dict, rec_root: Path, raw: dict | None = None) 
     return True
 
 
+def _try_purge_ram_after_transcript(stem: str, row, rec_root: Path, raw: dict | None) -> None:
+    """Nach fertigem Whisper: Ramdisk freigeben wenn NAS/FTP schon durch sind."""
+    try:
+        from sd_guard import _is_tmpfs
+        from storage_targets import enabled_targets, get_storage
+        from ftp_upload import _purge_local_recording_files
+
+        root = Path(rec_root)
+        if not _is_tmpfs(root):
+            return
+        storage = get_storage(raw or {})
+        enabled = enabled_targets(storage)
+        req = db.required_targets(enabled, bool(storage.get("ignore_nas_if_ftp_ok")))
+        fs_req = [t for t in req if t in ("usb", "nas")]
+        check = fs_req or req
+        if not db.stem_required_targets_done(stem, check):
+            return
+        n_rm = _purge_local_recording_files(root, row)
+        db.set_local_missing(stem)
+        if n_rm:
+            log.info("%s: Ramdisk freigegeben nach Transkript", stem)
+    except Exception as exc:  # noqa: BLE001
+        log.debug("Ramdisk-Purge nach Transkript: %s", exc)
+
+
 def _refresh_index_and_deliver(
     day_dir: Path, stem: str, row, rec_root: Path, raw: dict | None
 ) -> None:
@@ -405,6 +431,7 @@ def _refresh_index_and_deliver(
     except Exception:
         pass
     _upload_ftp_sidecar(day_dir, stem, row, rec_root, raw)
+    _try_purge_ram_after_transcript(stem, row, rec_root, raw)
 
 
 def finalize_remote_transcript(stem: str) -> dict[str, Any]:
@@ -956,6 +983,7 @@ def main() -> int:
     last_progress = time.time()
     last_stale_check = 0.0
     last_slot_log = 0.0
+    last_backfill_ts = 0.0
     active_target = base_workers
     sorter_stop = threading.Event()
     sorter_busy = threading.Event()
@@ -1122,17 +1150,18 @@ def main() -> int:
                     sd_stopping()
                     return 1
 
-                busy = rx_recording_busy() if cfg.get("dynamic") else False
+                # Immer prüfen – auch ohne dynamic (sonst Whisper mitten im QSO)
+                busy = rx_recording_busy()
                 target = desired_transcript_slots(
                     cfg, pending=pending + len(inflight), recording_busy=busy
                 )
                 if args.once:
                     target = 1
                 if target != active_target or (now - last_slot_log) > 120:
-                    if busy and target > base_workers:
-                        why = "Aufnahme/Squelch + Load ok"
+                    if busy and target > 0:
+                        why = "Aufnahme (1 Slot)"
                     elif busy:
-                        why = "Aufnahme/Squelch"
+                        why = "Aufnahme"
                     else:
                         why = "Warteschlange" if target > base_workers else "Basis"
                     log.info(
@@ -1190,8 +1219,11 @@ def main() -> int:
                 if not inflight:
                     if args.once:
                         break
+                    # Backfill drosseln – sonst Spam/CPU wenn nichts einzureihen ist
                     if cfg.get("backfill", {}).get("enabled", True):
-                        run_backfill(cfg, raw)
+                        if now - last_backfill_ts >= 60.0:
+                            run_backfill(cfg, raw)
+                            last_backfill_ts = now
                     # Bei Stau schneller erneut claimen (nicht 5s schlafen)
                     sleep_s = 1.0 if pending > 0 else max(5.0, float(args.loop_sleep))
                     time.sleep(sleep_s)

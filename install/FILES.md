@@ -47,4 +47,6 @@ Diese Dateien müssen im Git und im Release-`tar.gz` liegen:
 
 Beim Release zusätzlich als Artefakt: `websdr-handbuch-<V>-de.pdf`, `websdr-manual-<V>-en.pdf`.
 
-**Nicht** im Release (gitignore / Exclude): `EINRICHTUNG.md`, `pi/config.json`, `pi/sdr_config.env`, `auth.json`, `ftp.json`, `nas.json`, `recordings/`, `logs/`, `venv/`, `.git`.
+**Nicht** im Release (gitignore / Exclude): `EINRICHTUNG.md`, `pi/config.json`, `pi/sdr_config.env`, `auth.json`, `ftp.json`, `nas.json`, `telegram.json`, `recordings/`, `logs/`, `venv/`, `.git`.
+
+Laufzeit-Sidecars (Admin, Backup/Export): `config.json`, `ftp.json`, `nas.json`, `telegram.json`, `auth.json`, `local_audio_state.json`. Logos separat unter `backup/branding/`.
