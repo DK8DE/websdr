@@ -4505,6 +4505,31 @@ def ftp_settings():
         cfg = _cfg()
         raw = deepcopy(cfg.raw)
 
+        if section == "cleanup":
+            from recording_cleanup import get_cleanup_progress, start_cleanup
+
+            loc = getattr(g, "locale", "de")
+            mode = (request.form.get("mode") or "").strip()
+            before = (request.form.get("before") or "").strip() if mode == "before" else ""
+            if mode not in ("channel", "before"):
+                msg = i18n_t("storage.cleanup_bad_mode", loc)
+                if _wants_ajax():
+                    return jsonify({"ok": False, "message": msg, "progress": get_cleanup_progress()})
+                flash(msg, "err")
+                return redirect(url_for("ftp_settings") + "#cleanup-card")
+            ok, msg = start_cleanup(
+                cfg,
+                channel=request.form.get("channel") or "",
+                before=before,
+                confirm=request.form.get("confirm_channel") or "",
+                locale=loc,
+            )
+            log.info("Aufräumen: %s", msg)
+            if _wants_ajax():
+                return jsonify({"ok": ok, "message": msg, "progress": get_cleanup_progress()})
+            flash(msg, "ok" if ok else "err")
+            return redirect(url_for("ftp_settings") + "#cleanup-card")
+
         if section == "sd_guard" or action == "save_sd":
             sd = raw.setdefault("sd_guard", {})
             sd["warn_gb"] = float(request.form.get("warn_gb") or 2)

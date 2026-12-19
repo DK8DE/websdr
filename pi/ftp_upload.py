@@ -256,6 +256,7 @@ class _State(dict):
 def _normalize_state(st: dict) -> dict:
     st.setdefault("last_remote_cleanup", "")
     st.setdefault("ftp_purge", [])  # Kanal-IDs: nur online löschen (nicht USB/NAS)
+    st.setdefault("ftp_purge_days", [])  # [{channel, before}]: Tage vor Datum nur online löschen
     st.setdefault("site_resync", False)  # Player-Seite erzwingen (Installer/Updater)
     st.setdefault("restore_meta_last_ts", 0.0)
     return st
@@ -1001,6 +1002,29 @@ def sync_public_index(rem: Remote, index_dir: Path, st: dict, cfg: AppConfig) ->
     Tage außerhalb remote_days werden nicht hochgeladen (bleiben nur im Archiv).
 
     Normalbetrieb: nur die geänderten Dateien (index_dirty-Tabelle) – kein Baum-Scan.
+def purge_ftp_before(rem: Remote, st: dict, channel_id: str, before_day: str) -> int:
+    """FTP-Tage eines Kanals löschen, die älter als before_day sind."""
+    cid = re.sub(r"[^a-z0-9_-]", "", str(channel_id or "").strip().lower())
+    before = str(before_day or "").strip()
+    if not cid or _index_rel_day(f"{cid}/{before}.json") is None:
+        return 0
+    days: set[str] = set()
+    for day in rem.list_dirs(f"rec/{cid}"):
+        if _index_rel_day(f"{cid}/{day}.json") and day < before:
+            days.add(day)
+    for name in rem.list_dirs(f"data/{cid}"):
+        day = name[:10]
+        if _index_rel_day(f"{cid}/{day}.json") and day < before:
+            days.add(day)
+    n = 0
+    for day in sorted(days):
+        rem.remove_tree(f"rec/{cid}/{day}")
+        _drop_index_day(st, rem, cid, day)
+        log(f"FTP gelöscht (Aufräumen): rec/{cid}/{day}")
+        n += 1
+    return n
+
+
     Voll-Abgleich (rglob): bei Anforderung, bei leerem Stand und einmal täglich.
     """
     if not index_dir.is_dir():
@@ -1020,6 +1044,40 @@ def sync_public_index(rem: Remote, index_dir: Path, st: dict, cfg: AppConfig) ->
     if queued:
         n += purge_ftp_channels(rem, st, queued)
         st["ftp_purge"] = []
+        save_state(st)
+
+    full = bool(db.full_index_requested("ftp")) or st.get("index_full_verified_day") != today
+    dirty_rels = db.take_index_dirty("ftp", limit=20000)
+    if not full and not dirty_rels:
+        return n
+    failed: set[str] = set()
+
+    if full:
+        local_files = {
+            p.relative_to(index_dir).as_posix(): p
+            for p in index_dir.rglob("*")
+            if p.is_file() and not p.name.endswith(".tmp")
+        }
+    else:
+        local_files = {}
+        for rel in dirty_rels:
+            if rel.endswith(".tmp"):
+                continue
+            p = index_dir / rel
+            if p.is_file():
+                local_files[rel] = p
+    # Meta für Kalender-Restore / Transkript-Suche nicht über Kanal-Filter werfen
+    meta_names = {"archive_days.json", "restores.json", "transcripts-search.sqlite"}
+    queued_days = [x for x in (st.get("ftp_purge_days") or []) if isinstance(x, dict)]
+    if queued_days:
+        for item in queued_days:
+            n += purge_ftp_before(
+                rem,
+                st,
+                str(item.get("channel") or ""),
+                str(item.get("before") or ""),
+            )
+        st["ftp_purge_days"] = []
         save_state(st)
 
     full = bool(db.full_index_requested("ftp")) or st.get("index_full_verified_day") != today
@@ -1985,29 +2043,7 @@ def run_once(cfg: AppConfig, cred: dict) -> None:
     need_cleanup = ftp_on and (
         st.get("last_remote_cleanup") != datetime.now(timezone.utc).strftime("%Y-%m-%d")
     )
-    need_purge = ftp_on and bool(st.get("ftp_purge"))
-    need_restore = False
-    need_restore_meta = bool(st.get("restore_meta_resync"))
-    need_sync = False
-    need_archive_reup = bool(st.get("archive_reupload"))
-    need_window_reup = bool(st.get("archive_window_reupload"))
-    try:
-        from day_restore import _load_local, day_restore_enabled
-
-        if day_restore_enabled(cfg.raw):
-            need_restore = bool((_load_local().get("pending") or []))
-            # Nach Einschalten / Retention-Änderung / fehlender Datei
-            if not need_restore_meta:
-                arch_path = index_dir / "archive_days.json"
-                if not arch_path.is_file():
-                    need_restore_meta = True
-    except Exception:
-        pass
-    try:
-        from storage_sync import _load_state as _sync_state
-
-        need_sync = bool((_sync_state() or {}).get("pending"))
-    except Exception:
+    need_purge = ftp_on and (bool(st.get("ftp_purge")) or bool(st.get("ftp_purge_days")))
         pass
     if not (
         need_any

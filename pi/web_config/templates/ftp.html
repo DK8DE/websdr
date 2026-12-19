@@ -212,6 +212,56 @@
   <h2>{{ _('storage.test_result_h') }}</h2>
   <p id="test-result" class="flash {{ 'ok' if test_ok else 'err' }}">{{ test_result or '' }}</p>
 </div>
+
+<div class="card" id="cleanup-card">
+  <h2>{{ _('storage.cleanup_h') }}</h2>
+  <p class="muted">{{ _('storage.cleanup_help') }}</p>
+  {% if cleanup_block %}
+  <p class="flash warn">{{ cleanup_block }}</p>
+  {% endif %}
+  <label for="cleanup-channel">{{ _('storage.cleanup_channel') }}</label>
+  <select id="cleanup-channel">
+    {% for ch in cleanup_channels %}
+    <option value="{{ ch.id }}" data-kind="{{ ch.kind }}">
+      {% if ch.kind == 'input' %}↳ {% endif %}{{ ch.name }} ({{ ch.id }}) · {{ _('storage.cleanup_channel_in') if ch.kind == 'input' else _('storage.cleanup_channel_out') }}
+    </option>
+    {% endfor %}
+  </select>
+  <p class="muted" id="cleanup-preview">{{ _('storage.cleanup_status_idle') }}</p>
+  <p id="cleanup-progress-line" class="{% if cleanup_progress.running %}flash ok{% elif cleanup_progress.message %}flash ok{% else %}muted{% endif %}">
+    {{ cleanup_progress.message or _('storage.cleanup_status_idle') }}
+  </p>
+
+  <h3>{{ _('storage.cleanup_all_h') }}</h3>
+  <p class="muted">{{ _('storage.cleanup_all_help') }}</p>
+  <form method="post" id="cleanup-all-form" class="cleanup-form"
+        onsubmit="return confirm({{ _('storage.cleanup_all_confirm')|tojson }});">
+    <input type="hidden" name="section" value="cleanup">
+    <input type="hidden" name="mode" value="channel">
+    <input type="hidden" name="channel" value="">
+    <label for="cleanup-confirm-all">{{ _('storage.cleanup_confirm_label') }}</label>
+    <input id="cleanup-confirm-all" name="confirm_channel" type="text" autocomplete="off" required>
+    <div class="actions">
+      <button class="btn danger cleanup-btn" type="submit" {% if cleanup_block or not cleanup_channels %}disabled{% endif %}>{{ _('storage.cleanup_all_btn') }}</button>
+    </div>
+  </form>
+
+  <h3>{{ _('storage.cleanup_before_h') }}</h3>
+  <p class="muted">{{ _('storage.cleanup_before_help') }}</p>
+  <form method="post" id="cleanup-before-form" class="cleanup-form"
+        onsubmit="return confirm({{ _('storage.cleanup_before_confirm')|tojson }});">
+    <input type="hidden" name="section" value="cleanup">
+    <input type="hidden" name="mode" value="before">
+    <input type="hidden" name="channel" value="">
+    <label for="cleanup-before">{{ _('storage.cleanup_date') }}</label>
+    <input id="cleanup-before" name="before" type="date" required>
+    <label for="cleanup-confirm-before">{{ _('storage.cleanup_confirm_label') }}</label>
+    <input id="cleanup-confirm-before" name="confirm_channel" type="text" autocomplete="off" required>
+    <div class="actions">
+      <button class="btn danger cleanup-btn" type="submit" {% if cleanup_block or not cleanup_channels %}disabled{% endif %}>{{ _('storage.cleanup_before_btn') }}</button>
+    </div>
+  </form>
+</div>
 {% endblock %}
 
 {% block scripts %}
@@ -422,6 +472,136 @@
       }
     });
   });
+})();
+
+(function () {
+  function t(k, p) {
+    return (window.WebsdrI18n && WebsdrI18n.t) ? WebsdrI18n.t(k, p) : k;
+  }
+  var channelEl = document.getElementById('cleanup-channel');
+  var dateEl = document.getElementById('cleanup-before');
+  var previewEl = document.getElementById('cleanup-preview');
+  var line = document.getElementById('cleanup-progress-line');
+  var forms = document.querySelectorAll('.cleanup-form');
+  var buttons = document.querySelectorAll('.cleanup-btn');
+  var statusUrl = {{ url_for('storage_cleanup_status')|tojson }};
+  var previewUrl = {{ url_for('storage_cleanup_preview')|tojson }};
+  var timer = null;
+  var blocked = {{ 'true' if cleanup_block or not cleanup_channels else 'false' }};
+
+  function selectedChannel() {
+    return channelEl ? channelEl.value : '';
+  }
+
+  function syncChannelFields() {
+    var cid = selectedChannel();
+    forms.forEach(function (form) {
+      var hidden = form.querySelector('input[name="channel"]');
+      if (hidden) hidden.value = cid;
+    });
+  }
+
+  function setBusy(busy) {
+    buttons.forEach(function (btn) { btn.disabled = !!busy || blocked; });
+  }
+
+  function refreshPreview() {
+    if (!channelEl || !previewEl) return;
+    var cid = selectedChannel();
+    if (!cid) return;
+    var before = dateEl && dateEl.value ? dateEl.value : '';
+    var url = previewUrl + '?channel=' + encodeURIComponent(cid);
+    if (before) url += '&before=' + encodeURIComponent(before);
+    fetch(url, { credentials: 'same-origin', cache: 'no-store', headers: { 'Accept': 'application/json' } })
+      .then(function (r) { return r.ok ? r.json() : null; })
+      .then(function (d) {
+        if (!d || !d.ok) return;
+        if (!d.recordings && !d.days) previewEl.textContent = t('storage.cleanup_preview_empty');
+        else previewEl.textContent = t('storage.cleanup_preview', { n: d.recordings || 0, days: d.days || 0 });
+      })
+      .catch(function () {});
+  }
+
+  function applyStatus(d) {
+    if (!d) return;
+    var running = !!d.running;
+    setBusy(running);
+    if (line) {
+      line.textContent = d.message || t('storage.cleanup_status_idle');
+      line.className = running || d.message ? (d.ok === false ? 'flash err' : 'flash ok') : 'muted';
+    }
+    if (running) startPoll();
+    else {
+      stopPoll();
+      refreshPreview();
+    }
+  }
+
+  function poll() {
+    fetch(statusUrl, {
+      headers: { 'Accept': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
+      credentials: 'same-origin',
+      cache: 'no-store'
+    })
+      .then(function (r) { return r.ok ? r.json() : null; })
+      .then(function (d) { applyStatus(d && d.progress ? d.progress : d); })
+      .catch(function () {});
+  }
+
+  function startPoll() {
+    if (timer) return;
+    timer = setInterval(poll, 1500);
+  }
+  function stopPoll() {
+    if (!timer) return;
+    clearInterval(timer);
+    timer = null;
+  }
+
+  forms.forEach(function (form) {
+    form.addEventListener('submit', function (ev) {
+      ev.preventDefault();
+      syncChannelFields();
+      var fd = new FormData(form);
+      setBusy(true);
+      if (line) {
+        line.textContent = t('storage.cleanup_started', { channel: selectedChannel() });
+        line.className = 'flash ok';
+      }
+      fetch(form.action || window.location.href, {
+        method: 'POST',
+        body: fd,
+        headers: { 'Accept': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
+        credentials: 'same-origin',
+        cache: 'no-store'
+      })
+        .then(function (r) { return r.json(); })
+        .then(function (d) {
+          if (d && d.message && line) {
+            line.textContent = d.message;
+            line.className = d.ok ? 'flash ok' : 'flash err';
+          }
+          if (d && d.ok) {
+            startPoll();
+            poll();
+          } else {
+            setBusy(false);
+          }
+        })
+        .catch(function () {
+          setBusy(false);
+        });
+    });
+  });
+
+  if (channelEl) channelEl.addEventListener('change', function () {
+    syncChannelFields();
+    refreshPreview();
+  });
+  if (dateEl) dateEl.addEventListener('change', refreshPreview);
+  syncChannelFields();
+  refreshPreview();
+  poll();
 })();
 </script>
 {% endblock %}
