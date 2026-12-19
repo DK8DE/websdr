@@ -439,7 +439,8 @@
       if (!chs.length) return;
 
       // Früher Abbruch bevor DOM/CPU – sonst thrashing bei 60 RAF/s
-      if (now - lastWf < WF_MIN_MS) {
+      const elapsed = now - lastWf;
+      if (elapsed < WF_MIN_MS) {
         // Labels nur wenn sich Stamp ändert (Kanal-Open)
         const stamp = rx.stamp || 0;
         if (stamp && stamp !== lastRfStamp) {
@@ -448,6 +449,10 @@
         }
         return;
       }
+      // Bei Timer-Drosselung (z.B. Cursor-Preview/hidden) mehrere Zeilen nachziehen,
+      // sonst bleibt der Wasserfall fast leer und „lahm“.
+      const step = Math.max(1, Math.round(dpr));
+      const ticks = Math.max(1, Math.min(24, Math.floor(elapsed / WF_MIN_MS)));
       lastWf = now;
 
       setChannelLabels(chs);
@@ -457,12 +462,12 @@
       const stamp = rx.stamp || 0;
       if (stamp && stamp !== lastRfStamp) lastRfStamp = stamp;
 
-      const step = Math.max(1, Math.round(dpr));
       const data = wfPix.data;
       const rowBytes = W * 4;
-      data.copyWithin(step * rowBytes, 0, (H - step) * rowBytes);
+      const scrollPx = Math.min(H - 1, ticks * step);
+      data.copyWithin(scrollPx * rowBytes, 0, (H - scrollPx) * rowBytes);
 
-      for (const m of timeMarks) m.y += step;
+      for (const m of timeMarks) m.y += scrollPx;
       if (timeMarks.length) timeMarks = timeMarks.filter(m => m.y < H);
       const wall = Date.now();
       if (!lastMarkAt) lastMarkAt = wall - (wall % MARK_EVERY_MS);
@@ -475,11 +480,14 @@
 
       const rects = sliceLayout(chs.length);
       lastSliceRects = rects;
-      fogPhase += 0.06;
-      for (let s = 0; s < step; s++) {
+      fogPhase += 0.06 * ticks;
+
+      // Neue Zeilen oben: pro Tick gleiche Spec-Daten (kein frischer Sample) – besser voll als leer
+      for (let s = 0; s < scrollPx; s++) {
         for (let x = 0; x < W; x++) {
           const noise = 55 + Math.round(
-            18 * Math.sin(fogPhase + x * 0.05) + 10 * Math.sin(fogPhase * 1.3 + x * 0.017)
+            18 * Math.sin(fogPhase + x * 0.05 + s * 0.02)
+            + 10 * Math.sin(fogPhase * 1.3 + x * 0.017)
           );
           const c = PALETTE[Math.max(40, Math.min(95, noise))];
           const o = (s * W + x) * 4;
@@ -497,7 +505,7 @@
         if (ci < chs.length - 1) {
           const gx0 = Math.floor(r.x + r.w);
           const gx1 = Math.min(W, Math.floor(r.x + r.w + r.gap));
-          for (let s = 0; s < step; s++) {
+          for (let s = 0; s < scrollPx; s++) {
             for (let x = gx0; x < gx1; x++) {
               const o = (s * W + x) * 4;
               data[o] = 8; data[o + 1] = 16; data[o + 2] = 36; data[o + 3] = 255;
@@ -516,7 +524,7 @@
           const raw = (bins[i0] || 0) * (1 - f) + (bins[i1] || 0) * f;
           const v = Math.min(255, Math.round(50 + 205 * Math.pow(raw / 255, 1.05) * dim));
           const c = PALETTE[v];
-          for (let s = 0; s < step; s++) {
+          for (let s = 0; s < scrollPx; s++) {
             const o = (s * W + x) * 4;
             data[o] = c[0]; data[o + 1] = c[1]; data[o + 2] = c[2]; data[o + 3] = 255;
           }
@@ -525,25 +533,9 @@
       paintWfWithMarks();
     }
 
-    function frame(now) {
-      if (!running) return;
-      if (document.hidden) {
-        if (raf) cancelAnimationFrame(raf);
-        raf = 0;
-        if (!hideTimer) {
-          hideTimer = setTimeout(() => {
-            hideTimer = 0;
-            if (running) raf = requestAnimationFrame(frame);
-          }, 500);
-        }
-        return;
-      }
-
+    function paintFrame(now) {
       const minMs = mode === "wf" ? WF_MIN_MS : BARS_MIN_MS;
-      if (now - lastFrameAt < minMs) {
-        raf = requestAnimationFrame(frame);
-        return;
-      }
+      if (now - lastFrameAt < minMs) return false;
       lastFrameAt = now;
 
       if (sizeDirty) resize();
@@ -562,6 +554,32 @@
         } else if (mode === "bars") drawBars(an);
         else drawWaterfall(an, now);
       }
+      return true;
+    }
+
+    function frame(now) {
+      if (!running) return;
+      // Hidden: kein RAF (Browser drosselt stark) → Timer mit Wasserfall-Takt,
+      // Catch-up in drawRfWaterfall füllt verpasste Zeilen nach.
+      if (document.hidden) {
+        if (raf) cancelAnimationFrame(raf);
+        raf = 0;
+        try { paintFrame(performance.now()); } catch (_) { /* ignore */ }
+        if (!hideTimer) {
+          hideTimer = setTimeout(() => {
+            hideTimer = 0;
+            if (running) frame(performance.now());
+          }, WF_MIN_MS);
+        }
+        return;
+      }
+
+      const minMs = mode === "wf" ? WF_MIN_MS : BARS_MIN_MS;
+      if (now - lastFrameAt < minMs) {
+        raf = requestAnimationFrame(frame);
+        return;
+      }
+      paintFrame(now);
       raf = requestAnimationFrame(frame);
     }
 

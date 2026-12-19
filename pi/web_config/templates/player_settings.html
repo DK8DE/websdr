@@ -7,8 +7,8 @@
   <input type="hidden" name="section" value="player">
 
   <div class="card">
-    <h2>{{ _('storage.webplayer') }}</h2>
-    <p class="muted">{{ _('storage.player_desc') }} {{ _('storage.player_help') }}</p>
+  <h2>{{ _('storage.webplayer') }}</h2>
+  <p class="muted">{{ _('storage.player_desc') }} {{ _('storage.player_help') }}</p>
     <label class="row-check">
       <input type="checkbox" name="player_enabled" value="1" {% if player.enabled %}checked{% endif %}>
       {{ _('storage.player_enable') }}
@@ -283,7 +283,7 @@
         <select id="player_access_login_window" name="player_access_login_window">
           {% for v, lab in [(300, '5 min'), (600, '10 min'), (900, '15 min'), (1800, '30 min'), (3600, '60 min')] %}
           <option value="{{ v }}" {% if player.access_login_window_s == v %}selected{% endif %}>{{ lab }}</option>
-          {% endfor %}
+        {% endfor %}
         </select>
       </div>
     </div>
@@ -348,9 +348,9 @@
         </tbody>
       </table>
       <label class="row-check color-pick-reset">
-        <input type="checkbox" name="player_colors_reset" value="1">
-        {{ _('storage.player_colors_reset') }}
-      </label>
+      <input type="checkbox" name="player_colors_reset" value="1">
+      {{ _('storage.player_colors_reset') }}
+    </label>
     </div>
     <p class="muted">{{ _('storage.player_branding_ftp_help') }}</p>
     <div class="actions" style="justify-content:flex-end">

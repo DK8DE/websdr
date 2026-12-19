@@ -571,7 +571,8 @@ html.player-auth-pending .player-login {
 }
 .p-sound[hidden] { display: none; }
 .player.muted .p-sound { background: var(--ctl); color: var(--muted); }
-.player.muted .tl-marker { opacity: .55; }
+.player.muted .tl-marker,
+.player.muted .tl-now { opacity: .55; }
 
 /* Ausgabe + Eingabe eines Relais: Eingabe unter der Ausgabe ein-/ausklappbar */
 .relay-group { margin-bottom: 1rem; }
@@ -786,11 +787,23 @@ html.player-auth-pending .player-login {
 .tl-marker {
   position: absolute; top: 0; bottom: 0; left: 50%;
   width: 2px; margin-left: -1px; background: var(--marker); pointer-events: none;
+  z-index: 2;
 }
 .tl-marker::before {
   content: ""; position: absolute; top: 0; left: -5px;
   border: 6px solid transparent; border-top-color: var(--marker);
 }
+/* Aktuelle Wanduhrzeit (wandert mit), analog Mitternacht-Raster */
+.tl-now {
+  position: absolute; top: 0; bottom: 0; left: 0;
+  width: 2px; margin-left: -1px; background: var(--brand-light); pointer-events: none;
+  z-index: 1; box-shadow: 0 0 6px rgba(63, 196, 111, 0.45);
+}
+.tl-now::before {
+  content: ""; position: absolute; top: 0; left: -5px;
+  border: 6px solid transparent; border-top-color: var(--brand-light);
+}
+.tl-now[hidden] { display: none; }
 
 .tl-empty {
   position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;

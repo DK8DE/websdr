@@ -213,6 +213,166 @@ def build_index(cfg: Optional[AppConfig] = None, index_dir: Optional[Path] = Non
             return _build_index_unlocked(cfg=cfg, index_dir=index_dir)
 
 
+def _relays_from_config(cfg: AppConfig) -> list[dict[str, Any]]:
+    """Config-Kanäle (Ausgabe + Eingabe) für relays.json."""
+    relays_cfg: list[dict[str, Any]] = []
+    for r in cfg.relays:
+        relays_cfg.append(
+            {
+                "id": r.id,
+                "name": r.name,
+                "frequency_hz": r.frequency_hz,
+                "enabled": r.enabled,
+                "kind": "output",
+            }
+        )
+        c = r.input_channel()
+        relays_cfg.append(
+            {
+                "id": c.id,
+                "name": c.name,
+                "frequency_hz": c.frequency_hz,
+                "enabled": bool(r.enabled and r.input_enabled),
+                "kind": "input",
+                "parent_id": r.id,
+            }
+        )
+    return relays_cfg
+
+
+def _station_payload(cfg: AppConfig) -> dict[str, Any]:
+    callsign = str((cfg.raw or {}).get("station_callsign") or "").strip().upper()
+    from player_sources import get_player_cfg
+
+    pl = get_player_cfg(cfg.raw or {})
+    default_lang = str(pl.get("default_lang") or "de").strip().lower()
+    if default_lang not in ("de", "en"):
+        default_lang = "de"
+    heading = str(pl.get("title") or "WebSDR").strip() or "WebSDR"
+    doc_title = (
+        f"{heading} · {callsign}" if callsign and callsign not in heading.upper() else heading
+    )
+    return {
+        "callsign": callsign,
+        "title": doc_title,
+        "heading": heading,
+        "copyright": str(pl.get("copyright") or ""),
+        "hide_header": bool(pl.get("hide_header")),
+        "hide_footer": bool(pl.get("hide_footer")),
+        "marks_enabled": bool(pl.get("marks_enabled", True)),
+        "calendar_open": bool(pl.get("calendar_open")),
+        "start_zoom_min": int(pl.get("start_zoom_min") or 60),
+        "default_theme": str(pl.get("default_theme") or "system"),
+        "logo_v": int(pl.get("logo_v") or 0),
+        "logo_dark": bool(pl.get("logo_dark")),
+        "logo_light": bool(pl.get("logo_light")),
+        "default_lang": default_lang,
+    }, pl
+
+
+def update_relays_manifest(
+    cfg: Optional[AppConfig] = None,
+    *,
+    removed_ids: Optional[list[str]] = None,
+) -> Path:
+    """
+    Inkrementell relays.json (+ station.json) aktualisieren – kein Full-Scan.
+
+    - Config-Kanäle werden übernommen (Reihenfolge, Namen, enabled).
+    - Entfernte/nur noch historische IDs bleiben mit enabled=false in der Liste,
+      damit der lokale Archivplayer sie weiter anzeigen kann (days.json prüfen).
+    - Index-Ordner und Aufnahmen werden nicht angefasst.
+    - Online: FTP filtert auf öffentliche Kanäle; queue_ftp_purge räumt remote auf.
+    """
+    if cfg is None:
+        cfg = load_config()
+    index_dir = expand_path(cfg.paths.get("index", "~/websdr/index"))
+    index_dir.mkdir(parents=True, exist_ok=True)
+    removed = {
+        re.sub(r"[^a-z0-9_-]", "", str(x or "").strip().lower())
+        for x in (removed_ids or [])
+        if x
+    }
+    removed.discard("")
+
+    with _index_file_lock(index_dir):
+        with _INDEX_LOCK:
+            cfg_list = _relays_from_config(cfg)
+            cfg_ids = {str(e["id"]) for e in cfg_list}
+
+            old = _load_json_dict(index_dir / "relays.json")
+            old_by_id: dict[str, dict[str, Any]] = {}
+            for r in old.get("relays") or []:
+                if isinstance(r, dict) and r.get("id"):
+                    old_by_id[str(r["id"])] = dict(r)
+
+            # Historie: alles, was nicht mehr in der Config steht (oder explizit removed)
+            hist: list[dict[str, Any]] = []
+            seen_hist: set[str] = set()
+            for rid, entry in old_by_id.items():
+                if rid in cfg_ids and rid not in removed:
+                    continue
+                if rid in seen_hist:
+                    continue
+                kept = dict(entry)
+                kept["id"] = rid
+                kept["enabled"] = False
+                # lokal: ohne configured → Player zeigt nur bei vorhandenen days.json
+                kept.pop("configured", None)
+                hist.append(kept)
+                seen_hist.add(rid)
+
+            # Index-Ordner ohne relays.json-Eintrag, aber mit days.json → Historie
+            for p in index_dir.iterdir():
+                if not p.is_dir() or p.name.startswith("."):
+                    continue
+                rid = p.name
+                if rid in cfg_ids or rid in seen_hist:
+                    continue
+                if not (p / "days.json").is_file():
+                    continue
+                prev = old_by_id.get(rid) or {}
+                kept = {
+                    "id": rid,
+                    "name": str(prev.get("name") or rid),
+                    "enabled": False,
+                    "kind": prev.get("kind")
+                    or ("input" if rid.endswith("-in") else "output"),
+                }
+                if prev.get("frequency_hz") is not None:
+                    kept["frequency_hz"] = prev.get("frequency_hz")
+                if prev.get("parent_id"):
+                    kept["parent_id"] = prev.get("parent_id")
+                hist.append(kept)
+                seen_hist.add(rid)
+
+            relays_out = list(cfg_list) + hist
+            payload = {
+                "version": 1,
+                "updated_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                "relays": relays_out,
+            }
+            _write_text_if_changed(
+                index_dir / "relays.json",
+                json.dumps(payload, indent=2, ensure_ascii=False) + "\n",
+                index_dir,
+            )
+
+            station, pl = _station_payload(cfg)
+            _write_text_if_changed(
+                index_dir / "station.json",
+                json.dumps(station, indent=2, ensure_ascii=False) + "\n",
+                index_dir,
+            )
+            try:
+                from player_embeds import sync_embed_pages
+
+                sync_embed_pages(cfg.raw or {}, cfg, player=pl)
+            except Exception:
+                pass
+            return index_dir
+
+
 def _build_index_unlocked(
     cfg: Optional[AppConfig] = None, index_dir: Optional[Path] = None
 ) -> Path:

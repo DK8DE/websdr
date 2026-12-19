@@ -506,7 +506,7 @@ class RelayPlayer {
     this.el = {
       calTitle: q(".cal-title"), calGrid: q(".cal-grid"),
       date: q(".tl-date"), time: q(".tl-time"),
-      tl: q(".tl"), canvas: q("canvas"), empty: q(".tl-empty"),
+      tl: q(".tl"), canvas: q("canvas"), empty: q(".tl-empty"), now: q(".tl-now"),
       play: q(".btn-play"), prev: q(".btn-prev"), next: q(".btn-next"), live: q(".btn-live"),
       dl: q(".btn-dl"), mark: q(".btn-mark"), markLabel: q(".mark-label"),
       info: q(".rec-info"), sound: q(".p-sound"),
@@ -1937,6 +1937,32 @@ class RelayPlayer {
     this.dirty = true;
   }
 
+  /**
+   * Grüner „Jetzt“-Strich: Wanduhrzeit auf der Zeitleiste (wie Mitternacht-Raster).
+   * Unabhängig vom roten Abspielmarker; nur sichtbar, wenn „jetzt“ im Fenster liegt.
+   */
+  updateNowLine(force = false) {
+    const el = this.el && this.el.now;
+    if (!el) return;
+    const nowP = performance.now();
+    if (!force && this._lastNowLine && nowP - this._lastNowLine < 200) return;
+    this._lastNowLine = nowP;
+    const now = Date.now();
+    const span = this.span;
+    if (!(span > 0) || !Number.isFinite(this.t)) {
+      el.hidden = true;
+      return;
+    }
+    const t0 = this.t - span / 2;
+    const t1 = t0 + span;
+    if (now < t0 || now > t1) {
+      el.hidden = true;
+      return;
+    }
+    el.hidden = false;
+    el.style.left = `${((now - t0) / span) * 100}%`;
+  }
+
   /** Wird pro Bildschirmbild aufgerufen. */
   frame() {
     const a = this.audio;
@@ -1962,11 +1988,14 @@ class RelayPlayer {
         this.dirty = true;
       } else {
         // Uhrzeit + Transkript-Segmentwechsel trotz Timeline-Throttle
-        this.el.time.textContent = fmtClock(this.t);
+        if (this.el.time) this.el.time.textContent = fmtClock(this.t);
+        this.updateNowLine();
         this.updateTranscriptMarquee();
         return;
       }
     }
+    // Now-Linie auch im Pausebetrieb nachführen (ohne Canvas-Redraw)
+    this.updateNowLine();
     if (!this.dirty) return;
     this.dirty = false;
 
@@ -1980,10 +2009,10 @@ class RelayPlayer {
     const dateText = fmtDate(this.t);
     if (dateText !== this.lastDateText) {
       this.lastDateText = dateText;
-      this.el.date.textContent = dateText;
-      this.el.calToggleDate.textContent = dateText;
+      if (this.el.date) this.el.date.textContent = dateText;
+      if (this.el.calToggleDate) this.el.calToggleDate.textContent = dateText;
     }
-    this.el.time.textContent = fmtClock(this.t);
+    if (this.el.time) this.el.time.textContent = fmtClock(this.t);
     const now = performance.now();
     if (!this.lastUi || now - this.lastUi > 250) {
       this.lastUi = now;
@@ -2274,21 +2303,59 @@ async function main() {
     if (changed && !players.some(p => p.playing || p.scrubbing)) location.reload();
   }, REFRESH_MS);
 
+  let loopScheduled = false;
   const loop = () => {
+    loopScheduled = false;
+    scheduleLoop();
+    // Auch bei document.hidden weiterzeichnen (Cursor-Preview, Hintergrund-Tabs).
+    // Player mit Ton zuerst, damit stumme Partner im selben Bild dieselbe Zeit zeigen.
+    // try/catch pro Kanal: ein Fehler darf die RAF-Schleife nicht killen (sonst leere Zeitleisten).
+    const run = (p) => {
+      try {
+        p.frame();
+      } catch (err) {
+        try {
+          console.error("[player] frame", p && p.id, err);
+        } catch (_) { /* ignore */ }
+      }
+    };
+    try {
+      for (const p of players) if (!p.group || p.group.active === p) run(p);
+      for (const p of players) if (p.group && p.group.active !== p) run(p);
+    } catch (err) {
+      try {
+        console.error("[player] loop", err);
+      } catch (_) { /* ignore */ }
+    }
+  };
+  const scheduleLoop = () => {
+    if (loopScheduled) return;
+    loopScheduled = true;
+    // Hidden: kein RAF (Browser drosselt) → Timer, aber Frames laufen weiter
+    // (Cursor-Preview / Hintergrund-Tab; ~10 Hz reicht für Zeitleiste/Now-Linie)
     if (document.hidden) {
-      setTimeout(() => requestAnimationFrame(loop), 500);
+      setTimeout(loop, 100);
       return;
     }
-    // Player mit Ton zuerst, damit stumme Partner im selben Bild dieselbe Zeit zeigen
-    for (const p of players) if (!p.group || p.group.active === p) p.frame();
-    for (const p of players) if (p.group && p.group.active !== p) p.frame();
     requestAnimationFrame(loop);
   };
-  requestAnimationFrame(loop);
-  document.addEventListener("visibilitychange", () => {
-    if (!document.hidden) {
-      for (const p of players) p.dirty = true;
+  scheduleLoop();
+  // Watchdog: wenn die Schleife stirbt, neu anstoßen (leere Zeitleisten/Wasserfall-Symptom)
+  setInterval(() => {
+    if (!loopScheduled) scheduleLoop();
+    const stuck = players.filter((p) => p && p.dirty);
+    if (stuck.length === players.length && players.length) {
+      for (const p of players) {
+        try {
+          p.frame();
+        } catch (_) { /* ignore */ }
+      }
+      scheduleLoop();
     }
+  }, 2000);
+  document.addEventListener("visibilitychange", () => {
+    for (const p of players) p.dirty = true;
+    scheduleLoop();
   });
 }
 

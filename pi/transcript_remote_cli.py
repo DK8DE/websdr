@@ -26,7 +26,11 @@ def _cfg():
 
 
 def cmd_storage(_: argparse.Namespace) -> int:
-    """NAS bevorzugen, sonst USB – liefert rec/-Root für SFTP."""
+    """Liefert den rec/-Root für die PC-GUI (SFTP).
+
+    Remote-Transkription: Ramdisk zuerst – dort liegen die noch offenen Aufnahmen.
+    Sonst NAS, dann USB, zuletzt lokal.
+    """
     from storage_fs import is_mount_usable, target_root
     from storage_targets import DEFAULT_STORAGE, get_storage
 
@@ -35,16 +39,34 @@ def cmd_storage(_: argparse.Namespace) -> int:
     candidates: list[dict[str, Any]] = []
     chosen: dict[str, Any] | None = None
 
-    # User-Wunsch: NAS vor USB
+    local = Path(cfg.recordings_dir)
+    local_entry = {
+        "target": "local",
+        "enabled": True,
+        "usable": local.is_dir(),
+        "message": "lokale Aufnahmen (Ramdisk/SD)",
+        "mount_point": str(local),
+        "subdir": "",
+        "root": str(local),
+        "rec_root": str(local),
+    }
+    candidates.append(local_entry)
+
+    # PC-GUI: immer Ramdisk zuerst – dort liegen die noch nicht transkribierten Aufnahmen
+    if local_entry["usable"]:
+        chosen = local_entry
+
+    # Dauerhafte Ziele: NAS vor USB (nur wenn Ramdisk nicht Vorrang hat)
     for key in ("nas", "usb"):
         tcfg = dict(st.get(key) or {})
         enabled = bool(tcfg.get("enabled"))
-        mp = str(tcfg.get("mount_point") or DEFAULT_STORAGE[key]["mount_point"])
-        subdir = str(tcfg.get("subdir") or DEFAULT_STORAGE[key]["subdir"] or "websdr")
+        defaults = DEFAULT_STORAGE.get(key) or {}
+        mp = str(tcfg.get("mount_point") or defaults.get("mount_point") or "")
+        subdir = str(tcfg.get("subdir") or defaults.get("subdir") or "websdr")
         uuid = str(tcfg.get("uuid") or "") if key == "usb" else ""
         ok = False
         msg = "disabled"
-        if enabled:
+        if enabled and mp:
             ok, msg = is_mount_usable(Path(mp), expect_uuid=uuid)
             if not ok and key == "nas":
                 try:
@@ -55,8 +77,8 @@ def cmd_storage(_: argparse.Namespace) -> int:
                     ok, msg = False, str(exc)
             if not ok and key == "usb" and uuid:
                 ok, msg = is_mount_usable(Path(mp))
-        root = target_root(mp, subdir)
-        rec = root / "rec"
+        root = target_root(mp, subdir) if mp else Path()
+        rec = root / "rec" if mp else Path()
         entry = {
             "target": key,
             "enabled": enabled,
@@ -64,26 +86,15 @@ def cmd_storage(_: argparse.Namespace) -> int:
             "message": msg,
             "mount_point": mp,
             "subdir": subdir,
-            "root": str(root),
-            "rec_root": str(rec),
+            "root": str(root) if mp else "",
+            "rec_root": str(rec) if mp else "",
         }
         candidates.append(entry)
         if chosen is None and enabled and ok:
             chosen = entry
 
-    # Fallback: lokales recordings (tmpfs/SD), falls weder NAS noch USB
     if chosen is None:
-        local = Path(cfg.recordings_dir)
-        chosen = {
-            "target": "local",
-            "enabled": True,
-            "usable": local.is_dir(),
-            "message": "fallback local recordings",
-            "mount_point": str(local),
-            "subdir": "",
-            "root": str(local),
-            "rec_root": str(local),
-        }
+        chosen = local_entry
 
     out = {
         "ok": True,
@@ -134,8 +145,7 @@ def _mp3_search_roots(cfg) -> list[Path]:
 def resolve_mp3_path(stem: str) -> tuple[Path | None, dict[str, Any]]:
     """Absolute MP3-Pfad suchen.
 
-    Remote-Modus: NAS/USB zuerst (Ramdisk soll leer bleiben).
-    Lokal: Ramdisk/Legacy zuerst, dann NAS/USB.
+    Ramdisk zuerst (noch nicht transkribierte Aufnahmen), danach NAS/USB.
     """
     import db
 
@@ -157,15 +167,6 @@ def resolve_mp3_path(stem: str) -> tuple[Path | None, dict[str, Any]]:
             "rel_dir": str(row["rel_dir"] or ""),
         }
     )
-    prefer_durable = False
-    try:
-        from transcripts import transcript_cfg, transcript_mode
-
-        tcfg = transcript_cfg(cfg.raw)
-        prefer_durable = bool(tcfg.get("enabled")) and transcript_mode(tcfg) == "remote"
-    except Exception:
-        prefer_durable = False
-
     rel = str(row["rel_dir"] or "")
     relay = str(row["relay"] or "")
     day = str(row["day"] or "")
@@ -201,24 +202,15 @@ def resolve_mp3_path(stem: str) -> tuple[Path | None, dict[str, Any]]:
     local_dir = db.locate_dir(rec_root, row)
     local_cand = local_dir / mp3_name
 
-    if prefer_durable:
-        found = _from_roots(durable_roots)
-        if found is not None:
-            meta["source"] = "durable"
-            return found, meta
-        if local_cand.is_file():
-            meta["root"] = str(local_dir)
-            meta["source"] = "local"
-            return local_cand, meta
-    else:
-        if local_cand.is_file():
-            meta["root"] = str(local_dir)
-            meta["source"] = "local"
-            return local_cand, meta
-        found = _from_roots(durable_roots)
-        if found is not None:
-            meta["source"] = "durable"
-            return found, meta
+    # Immer Ramdisk zuerst, danach NAS/USB (ältere, schon zugestellte Jobs)
+    if local_cand.is_file():
+        meta["root"] = str(local_dir)
+        meta["source"] = "local"
+        return local_cand, meta
+    found = _from_roots(durable_roots)
+    if found is not None:
+        meta["source"] = "durable"
+        return found, meta
 
     meta["error"] = "mp3_missing"
     return None, meta

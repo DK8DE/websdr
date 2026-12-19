@@ -946,21 +946,31 @@
       if (!this.build()) return;
       this.started = true;
       const tick = async () => {
-        await this.pollStatus();
+        try {
+          await this.pollStatus();
+        } catch (err) {
+          try { console.error("[live] status", err); } catch (_) { /* ignore */ }
+        }
         setTimeout(tick, STATUS_MS);
       };
       tick();
       const specTick = async () => {
-        await this.pollSpec();
+        try {
+          await this.pollSpec();
+        } catch (err) {
+          try { console.error("[live] spec", err); } catch (_) { /* ignore */ }
+        }
         setTimeout(specTick, SPEC_MS);
       };
       specTick();
       if (this.spectrumAllowed()) this.burstSpec();
-      setInterval(() => this.heartbeat(), LISTEN_MS);
+      setInterval(() => {
+        try { this.heartbeat(); } catch (_) { /* ignore */ }
+      }, LISTEN_MS);
       // Verzögerte Träger-/VU-Anzeige – nur bei Dirty/Änderung (nicht blind DOM)
       setInterval(() => {
-        if (document.hidden) return;
-        this.render();
+        // Auch bei hidden weiterzeichnen (Cursor-Preview / Hintergrund-Tab)
+        try { this.render(); } catch (_) { /* ignore */ }
       }, 400);
       document.addEventListener("websdr:lang", () => this.applyI18n());
       document.addEventListener("websdr:branding", () => {
@@ -970,7 +980,7 @@
         }
       });
       document.addEventListener("visibilitychange", () => {
-        if (!document.hidden) this.markRenderDirty();
+        this.markRenderDirty();
       });
     },
   };
