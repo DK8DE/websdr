@@ -151,6 +151,7 @@ if [[ -d "$STAGING/packaging" ]]; then
   fi
   for _u_src in \
       websdr-multi-rx.service \
+      websdr-fmnet-rx.service \
       websdr-upload.service \
       websdr-web.service \
       websdr-display.service \
@@ -206,6 +207,18 @@ sys.exit(0 if any(isinstance(e,dict) and e.get('id') for e in rels) else 1)
   systemctl restart "${PREFIX}-multi-rx.service" || true
 else
   systemctl disable --now "${PREFIX}-multi-rx.service" 2>/dev/null || true
+fi
+if [[ -f "$APP_HOME/config.json" ]] && python3 -c "
+import json,sys
+sys.path.insert(0, sys.argv[2] + '/bin')
+from fmnet_config import any_recording_channel
+raw=json.load(open(sys.argv[1]))
+sys.exit(0 if any_recording_channel(raw) else 1)
+" "$APP_HOME/config.json" "$APP_HOME" 2>/dev/null; then
+  systemctl enable "${PREFIX}-fmnet-rx.service" 2>/dev/null || true
+  systemctl restart "${PREFIX}-fmnet-rx.service" || true
+else
+  systemctl disable --now "${PREFIX}-fmnet-rx.service" 2>/dev/null || true
 fi
 # Display nur wenn aktiviert
 if [[ -f "$APP_HOME/config.json" ]] && python3 -c "
@@ -467,6 +480,10 @@ elif not want_ram and (legacy or rec == ram_rec or rec.rstrip("/") == ram_rec):
     if paths.get("recordings") != sd_rec:
         paths["recordings"] = sd_rec
         changed = True
+sys.path.insert(0, str(p.parent / "bin"))
+from fmnet_config import merge_fmnet_defaults
+if merge_fmnet_defaults(raw):
+    changed = True
 if changed:
     p.write_text(json.dumps(raw, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
 PY

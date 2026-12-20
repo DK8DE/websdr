@@ -172,6 +172,13 @@ def build_export(*, includes_secrets: bool, include_auth: bool = False) -> dict[
         raw["touchdisplay"] = get_touchdisplay_cfg(raw)
     except Exception:
         raw = deepcopy(cfg.raw)
+    if not includes_secrets:
+        try:
+            from fmnet_config import strip_fmnet_secrets
+
+            strip_fmnet_secrets(raw)
+        except Exception:
+            pass
     bundle: dict[str, Any] = {
         "format_version": FORMAT_VERSION,
         "software_version": SOFTWARE_VERSION,

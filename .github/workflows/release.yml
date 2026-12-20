@@ -65,6 +65,7 @@ jobs:
             packaging/systemd/websdr-web.service \
             packaging/systemd/websdr-upload.service \
             packaging/systemd/websdr-multi-rx.service \
+            packaging/systemd/websdr-fmnet-rx.service \
             packaging/systemd/websdr-display.service \
             packaging/systemd/websdr-transcript.service \
             packaging/setup-display-hw.sh packaging/99-websdr-display.rules \

@@ -60,7 +60,12 @@ from auth_store import (  # noqa: E402
     must_change_password,
     verify_login,
 )
-from config_loader import DEFAULT_INPUT_SHIFT_HZ, load_config, save_config  # noqa: E402
+from config_loader import (  # noqa: E402
+    AppConfig,
+    DEFAULT_INPUT_SHIFT_HZ,
+    load_config,
+    save_config,
+)
 from touchdisplay.display_config import (  # noqa: E402
     get_local_audio_cfg,
     get_touchdisplay_cfg,
@@ -4437,6 +4442,43 @@ def _storage_sd_view(cfg) -> dict[str, Any]:
     }
 
 
+def _ftp_cleanup_context(cfg: AppConfig) -> dict[str, Any]:
+    from recording_cleanup import (
+        get_cleanup_progress,
+        list_cleanup_channels,
+        storage_block_reason,
+    )
+
+    loc = getattr(g, "locale", "de")
+    return {
+        "cleanup_progress": get_cleanup_progress(),
+        "cleanup_channels": list_cleanup_channels(cfg),
+        "cleanup_block": storage_block_reason(cfg, loc),
+    }
+
+
+@app.route("/storage/cleanup-status")
+@login_required
+def storage_cleanup_status():
+    """AJAX: Fortschritt manuelles Kanal-Aufräumen."""
+    from recording_cleanup import get_cleanup_progress
+
+    return jsonify({"ok": True, "progress": get_cleanup_progress()})
+
+
+@app.route("/storage/cleanup-preview")
+@login_required
+def storage_cleanup_preview():
+    """AJAX: Vorschau Aufnahmen/Tage vor dem Löschen."""
+    from recording_cleanup import allowed_channel_ids, preview_cleanup
+
+    cid = (request.args.get("channel") or "").strip()
+    before = (request.args.get("before") or "").strip()
+    if cid not in allowed_channel_ids(_cfg()):
+        return jsonify({"ok": False, "recordings": 0, "days": 0}), 400
+    return jsonify(preview_cleanup(cid, before))
+
+
 @app.route("/storage", methods=["GET", "POST"])
 @app.route("/ftp", methods=["GET", "POST"])
 @login_required
@@ -4488,6 +4530,7 @@ def ftp_settings():
             },
             "player": player_now,
             "player_url": url_for("player.index"),
+            **_ftp_cleanup_context(cfg_now),
         }
 
     def finish(*, redirect_now: bool = False):
@@ -4881,8 +4924,10 @@ def ftp_settings():
         },
         sd=_storage_sd_view(cfg),
         player=get_player_cfg(cfg.raw),
+        player_url=url_for("player.index"),
         test_result=test_result,
         test_ok=test_ok,
+        **_ftp_cleanup_context(cfg),
     )
 
 
@@ -5218,6 +5263,25 @@ def api_update_dismiss():
         return jsonify({"ok": False, "error": "CSRF"}), 400
     session["update_dismissed"] = True
     return jsonify({"ok": True})
+
+
+@app.route("/api/fmnet/import_fmnetweb", methods=["POST"])
+@login_required
+def api_fmnet_import_fmnetweb():
+    """FM-Funknetz-Zugangsdaten einmalig aus /etc/fmnetweb/config.json übernehmen."""
+    body = request.get_json(silent=True) or {}
+    if not check_csrf(session, request.form.get("csrf") or body.get("csrf")):
+        return jsonify({"ok": False, "error": "CSRF"}), 400
+    cfg = load_config()
+    raw = cfg.raw if isinstance(cfg.raw, dict) else {}
+    from fmnet_config import import_from_fmnetweb, merge_fmnet_defaults
+
+    merge_fmnet_defaults(raw)
+    account_id = str(body.get("account") or "main").strip() or "main"
+    ok, msg = import_from_fmnetweb(raw, account_id=account_id)
+    if ok:
+        save_config(cfg, CONFIG_PATH)
+    return jsonify({"ok": ok, "message": msg})
 
 
 @app.route("/api/health")

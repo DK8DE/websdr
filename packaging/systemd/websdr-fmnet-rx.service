@@ -1,0 +1,31 @@
+[Unit]
+Description=WebSDR FM-Funknetz-Aufzeichnung (SvxLink)
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+[Service]
+Type=notify
+NotifyAccess=main
+WatchdogSec=120
+User=__WEBSDR_USER__
+Group=__WEBSDR_USER__
+WorkingDirectory=/home/__WEBSDR_USER__/websdr
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/home/__WEBSDR_USER__/websdr/venv/bin/python -u /home/__WEBSDR_USER__/websdr/bin/fmnet_rx.py --config /home/__WEBSDR_USER__/websdr/config.json
+Restart=on-failure
+RestartSec=15
+TimeoutStartSec=90
+TimeoutStopSec=45
+KillMode=mixed
+KillSignal=SIGTERM
+Nice=0
+CPUWeight=200
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=websdr-fmnet-rx
+
+[Install]
+WantedBy=multi-user.target

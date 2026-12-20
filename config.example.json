@@ -249,5 +249,20 @@
     "fan_expect_temp_c": 55
   },
 
-  "relays": []
+  "relays": [],
+
+  "fmnet": {
+    "default_account": "main",
+    "accounts": [
+      {
+        "id": "main",
+        "callsign": "",
+        "auth_key": "",
+        "servers": ["1.reflector-network.eu", "2.reflector-network.eu"],
+        "port": 5308
+      }
+    ]
+  },
+
+  "fmnet_channels": []
 }

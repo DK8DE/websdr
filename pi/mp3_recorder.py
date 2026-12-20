@@ -43,8 +43,8 @@ class RecordingMeta:
     bitrate_kbps: int
     waveform_file: str = ""
 
-    def to_dict(self) -> dict:
-        return {
+    def to_dict(self, *, extra: Optional[dict] = None) -> dict:
+        d = {
             "relay_id": self.relay_id,
             "relay_name": self.relay_name,
             "frequency_hz": self.frequency_hz,
@@ -56,6 +56,11 @@ class RecordingMeta:
             "bitrate_kbps": self.bitrate_kbps,
             "waveform_file": self.waveform_file,
         }
+        if extra:
+            for k, v in extra.items():
+                if v is not None and v != "":
+                    d[k] = v
+        return d
 
 
 @dataclass
@@ -79,6 +84,8 @@ class Mp3Recorder:
     discard_noise_only: bool = True
     # Lange Durchgänge in Segmente teilen (Minuten). 0 = aus.
     split_minutes: float = 5.0
+    # Zusatzfelder im JSON-Sidecar (z. B. fmnet: tg, talker_call)
+    meta_extra: Optional[dict] = None
 
     _active: bool = False
     _pcm: bytearray = field(default_factory=bytearray)
@@ -179,6 +186,7 @@ class Mp3Recorder:
             start_utc=self._start_utc,
             end_utc=datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ"),
             stamp=datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ"),
+            meta_extra=dict(self.meta_extra) if self.meta_extra else None,
         )
         self._pcm = bytearray()
         _submit(job)
@@ -198,6 +206,7 @@ class _FinishJob:
     end_utc: str
     stamp: str
     discard_noise_only: bool = True
+    meta_extra: Optional[dict] = None
 
 
 _jobs: "Queue[Optional[_FinishJob]]" = Queue()
@@ -423,8 +432,9 @@ def _encode(job: _FinishJob) -> Optional[RecordingMeta]:
         bitrate_kbps=job.bitrate_kbps,
         waveform_file=wf_name,
     )
+    sidecar = meta.to_dict(extra=job.meta_extra)
     json_path.write_text(
-        json.dumps(meta.to_dict(), indent=2, ensure_ascii=False) + "\n",
+        json.dumps(sidecar, indent=2, ensure_ascii=False) + "\n",
         encoding="utf-8",
     )
     log.info("%s: %s (%.1fs, %s Byte)", job.relay_name, mp3_path.name, duration_s, check.size)
@@ -434,7 +444,7 @@ def _encode(job: _FinishJob) -> Optional[RecordingMeta]:
         import db
 
         db.register_recording(
-            meta.to_dict(),
+            sidecar,
             meta_name=json_path.name,
             rel_dir=rel_dir,
             size=int(check.size or 0),

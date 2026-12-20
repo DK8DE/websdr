@@ -216,6 +216,12 @@ def build_index(cfg: Optional[AppConfig] = None, index_dir: Optional[Path] = Non
 def _relays_from_config(cfg: AppConfig) -> list[dict[str, Any]]:
     """Config-Kanäle (Ausgabe + Eingabe) für relays.json."""
     relays_cfg: list[dict[str, Any]] = []
+    try:
+        from fmnet_config import relays_for_index
+
+        relays_cfg.extend(relays_for_index(cfg.raw or {}))
+    except Exception:
+        pass
     for r in cfg.relays:
         relays_cfg.append(
             {

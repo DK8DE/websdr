@@ -380,7 +380,11 @@ if want_ram and legacy:
 elif not want_ram and (legacy or rec == ram_rec or rec.rstrip("/") == ram_rec):
     paths["recordings"] = sd_rec
     changed_rec = True
-if changed_rec or audio_changed:
+sys.path.insert(0, str(p.parent / "bin"))
+from fmnet_config import merge_fmnet_defaults
+
+fm_changed = merge_fmnet_defaults(raw)
+if changed_rec or audio_changed or fm_changed:
     p.write_text(json.dumps(raw, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     if changed_rec:
         print(f"Config: paths.recordings → {paths['recordings']} (RAM={mem_kb // 1024} MiB)")
@@ -464,7 +468,7 @@ subst() {
 }
 
 PREFIX="websdr"
-for unit in websdr-multi-rx.service websdr-upload.service websdr-web.service \
+for unit in websdr-multi-rx.service websdr-fmnet-rx.service websdr-upload.service websdr-web.service \
             websdr-display.service websdr-display-autodetect.service \
             websdr-net-rollback.service websdr-net-rollback.timer \
             websdr-fallback-ap.service websdr-fallback-ap.timer \
@@ -621,6 +625,22 @@ if [[ "$_HAS_RELAY" -eq 1 ]]; then
   systemctl restart "${PREFIX}-multi-rx.service" || systemctl start "${PREFIX}-multi-rx.service" || true
 else
   echo "Empfang (multi-rx): wartet auf erstes Relais in der Config-UI."
+fi
+_HAS_FMNET=0
+if [[ -f "$WEBSDR_HOME/config.json" ]] && python3 -c "
+import json,sys
+sys.path.insert(0, sys.argv[2] + '/bin')
+from fmnet_config import any_recording_channel
+raw=json.load(open(sys.argv[1]))
+sys.exit(0 if any_recording_channel(raw) else 1)
+" "$WEBSDR_HOME/config.json" "$WEBSDR_HOME" 2>/dev/null; then
+  _HAS_FMNET=1
+fi
+if [[ "$_HAS_FMNET" -eq 1 ]]; then
+  systemctl enable "${PREFIX}-fmnet-rx.service" 2>/dev/null || true
+  systemctl restart "${PREFIX}-fmnet-rx.service" || systemctl start "${PREFIX}-fmnet-rx.service" || true
+else
+  systemctl disable --now "${PREFIX}-fmnet-rx.service" 2>/dev/null || true
 fi
 
 echo "[8/8] Kurzcheck …"
