@@ -61,7 +61,7 @@ def remote_recording_dir(relay_id: str, day: str) -> str:
 
 
 def public_channel_ids(cfg: AppConfig) -> set[str]:
-    """Kanäle, die online (FTP) sichtbar sein sollen: nur aktivierte Ausgabe/Eingabe."""
+    """Kanäle, die online (FTP) sichtbar sein sollen: HF + FM-Funknetz (Aufnahme/Live)."""
     ids: set[str] = set()
     for r in cfg.relays:
         if not r.enabled:
@@ -69,6 +69,14 @@ def public_channel_ids(cfg: AppConfig) -> set[str]:
         ids.add(r.id)
         if r.input_enabled:
             ids.add(f"{r.id}-in")
+    try:
+        from fmnet_config import parse_channels
+
+        for ch in parse_channels(cfg.raw or {}):
+            if ch.record or ch.live:
+                ids.add(ch.id)
+    except Exception:
+        pass
     return ids
 
 

@@ -914,6 +914,7 @@ def main() -> int:
 
     if not cfg.get("enabled"):
         log.info("transcript.enabled=false – Worker beendet")
+        sd_ready()
         return 0
 
     from transcripts import transcript_mode as _tr_mode
@@ -923,6 +924,7 @@ def main() -> int:
     # Remote: kein lokaler Whisper – Backfill-Timer darf trotzdem nur einreihen.
     if remote_mode and not (args.backfill and args.once):
         log.info("transcript.mode=remote – lokaler Whisper-Worker beendet (PC-GUI)")
+        sd_ready()
         return 0
 
     if not remote_mode:

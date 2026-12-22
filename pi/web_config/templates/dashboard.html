@@ -270,7 +270,8 @@
     <div class="status-item">
       <div class="k">{{ _('dash.transcript_svc') }}</div>
       <div class="v" data-k="tr_svc">
-        {% if tr.remote %}<span class="badge off">{{ _('dash.transcript_mode_remote') }}</span>
+        {% if tr.remote and tr.enabled %}<span class="badge on">{{ _('dash.transcript_svc_pc') }}</span>
+        {% elif tr.remote %}<span class="badge off">—</span>
         {% elif tr.service_active %}<span class="badge on">{{ tr.service_state }}</span>
         {% else %}<span class="badge off">{{ tr.service_state or '—' }}</span>{% endif %}
       </div>
@@ -460,7 +461,7 @@
         <td class="conn-detail muted">{{ c.detail }}</td>
       </tr>
       {% endfor %}
-      {% for key, lab in [('multi-rx',_('dash.svc_rx')),('upload',_('dash.svc_upload')),('web',_('dash.svc_web')),('display',_('dash.svc_display')),('transcript',_('dash.svc_transcript'))] %}
+      {% for key, lab in [('multi-rx',_('dash.svc_rx')),('upload',_('dash.svc_upload')),('web',_('dash.svc_web')),('display',_('dash.svc_display')),('transcript',_('dash.svc_transcript')),('fmnet-rx',_('dash.svc_fmnet'))] %}
       {% set s = (status.connections.services or {}).get(key) or {'active': false, 'state': 'unknown', 'enabled': false} %}
       <tr data-svc="{{ key }}">
         <td>{{ lab }}</td>
@@ -760,7 +761,7 @@
       row.querySelector('.conn-detail').textContent = c.detail || '';
     }
     const svcs = conn.services || {};
-    for (const key of ['multi-rx','upload','web','display','transcript']) {
+    for (const key of ['multi-rx','upload','web','display','transcript','fmnet-rx']) {
       const row = document.querySelector('tr[data-svc="'+key+'"]');
       const s = svcs[key];
       if (!row || !s) continue;
@@ -785,8 +786,10 @@
     }
     const trSvc = document.querySelector('[data-k="tr_svc"]');
     if (trSvc) {
-      if (trRemote) {
-        trSvc.innerHTML = '<span class="badge off">'+esc(t('dash.transcript_mode_remote'))+'</span>';
+      if (trRemote && tr.enabled) {
+        trSvc.innerHTML = '<span class="badge on">'+esc(t('dash.transcript_svc_pc'))+'</span>';
+      } else if (trRemote) {
+        trSvc.innerHTML = '<span class="badge off">—</span>';
       } else {
         const st = tr.service_state || '—';
         trSvc.innerHTML = tr.service_active

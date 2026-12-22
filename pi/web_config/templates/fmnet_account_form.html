@@ -1,0 +1,39 @@
+{# Nur Inhalt für Modal oder Vollseite (include) #}
+<h2 id="fmnet-dialog-title">{% if is_new %}{{ _('fmnet.account_new') }}{% else %}{{ _('fmnet.account_edit') }}{% endif %}</h2>
+<p class="muted">{{ _('fmnet.account_form_help') }}</p>
+{% if form_error %}
+<p class="flash err">{{ form_error }}</p>
+{% endif %}
+<form method="post" data-fmnet-form action="{{ form_action }}">
+  <input type="hidden" name="csrf" value="{{ csrf_token }}">
+  <label for="fmnet-acc-id">{{ _('fmnet.col_id') }}</label>
+  <input id="fmnet-acc-id" name="id" type="text" required pattern="[a-z][a-z0-9_-]*" maxlength="32"
+         value="{{ account.id }}" {% if not is_new %}readonly{% endif %}>
+
+  <label for="fmnet-acc-callsign">{{ _('fmnet.col_callsign') }}</label>
+  <input id="fmnet-acc-callsign" name="callsign" type="text" required value="{{ account.callsign }}" autocomplete="username">
+
+  <label for="fmnet-acc-key">{{ _('fmnet.auth_key') }}{% if account.has_auth_key %} <span class="muted">{{ _('storage.pw_set_hint') }}</span>{% endif %}</label>
+  <input id="fmnet-acc-key" name="auth_key" type="password" value="" autocomplete="new-password"
+         placeholder="{% if account.has_auth_key %}{{ _('fmnet.auth_key_unchanged') }}{% else %}{{ _('fmnet.auth_key_enter') }}{% endif %}"
+         {% if is_new %}required{% endif %}>
+
+  <label for="fmnet-acc-servers">{{ _('fmnet.col_servers') }}</label>
+  <textarea id="fmnet-acc-servers" name="servers" rows="3" placeholder="{{ _('fmnet.servers_placeholder') }}">{{ account.servers_text }}</textarea>
+
+  <label for="fmnet-acc-port">{{ _('fmnet.col_port') }}</label>
+  <input id="fmnet-acc-port" name="port" type="number" min="1" max="65535" value="{{ account.port }}">
+
+  <div class="power-dialog-actions" style="margin-top:1rem">
+    <button class="btn secondary" type="button" data-fmnet-cancel>{{ _('common.cancel') }}</button>
+    <button class="btn" type="submit">{{ _('common.save') }}</button>
+  </div>
+</form>
+{% if not is_new %}
+<form method="post" data-fmnet-form data-fmnet-delete action="{{ form_action }}"
+      data-confirm="{{ _('fmnet.account_delete_confirm') }}">
+  <input type="hidden" name="csrf" value="{{ csrf_token }}">
+  <input type="hidden" name="delete" value="1">
+  <button class="btn danger" type="submit" style="margin-top:.75rem">{{ _('common.delete') }}</button>
+</form>
+{% endif %}

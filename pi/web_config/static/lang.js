@@ -259,6 +259,7 @@
     localeTag: function () {
       return current === "en" ? "en-GB" : "de-DE";
     },
+    bindFormValidation: bindFormValidation,
   };
 
   function localizeValidity(el) {
@@ -282,9 +283,12 @@
     else el.setCustomValidity(t("validation.invalid"));
   }
 
-  function bindFormValidation() {
-    document.querySelectorAll("form").forEach(function (form) {
+  function bindFormValidation(root) {
+    var scope = root && root.querySelectorAll ? root : document;
+    scope.querySelectorAll("form").forEach(function (form) {
       if (form.getAttribute("data-i18n-validity") === "0") return;
+      if (form.getAttribute("data-i18n-validity-bound") === "1") return;
+      form.setAttribute("data-i18n-validity-bound", "1");
       form.querySelectorAll("input, select, textarea").forEach(function (el) {
         el.addEventListener("invalid", function () {
           localizeValidity(el);
@@ -305,7 +309,9 @@
         cycle();
       });
     });
-    whenReady(bindFormValidation);
+    whenReady(function () {
+      bindFormValidation(document);
+    });
   });
 
   boot();

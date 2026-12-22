@@ -95,6 +95,22 @@ def build_player_slots(raw: dict, cfg, live_relays: list[dict]) -> list[dict[str
     cfg_relays = getattr(cfg, "relays", None) or []
     order: list[str] = []
     meta: dict[str, dict[str, Any]] = {}
+    try:
+        from fmnet_config import parse_channels
+
+        for ch in parse_channels(raw):
+            if not ch.record:
+                continue
+            meta[ch.id] = {
+                "id": ch.id,
+                "name": ch.name,
+                "kind": "fmnet",
+                "frequency_hz": 0,
+                "tg": ch.tg,
+            }
+            order.append(ch.id)
+    except Exception:
+        pass
     for r in cfg_relays:
         if not getattr(r, "enabled", True):
             continue

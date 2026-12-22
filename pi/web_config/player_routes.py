@@ -156,6 +156,15 @@ def _station_meta() -> tuple[str, str, dict, str]:
                 rid = str(getattr(c, "id", "") or "")
                 if rid and rid not in local_ids:
                     local_ids.append(rid)
+            try:
+                from fmnet_config import fmnet_live_relays
+
+                for r in fmnet_live_relays(raw):
+                    rid = str(r.id)
+                    if rid not in local_ids:
+                        local_ids.append(rid)
+            except Exception:
+                pass
             brand["live_local_relays"] = local_ids
         except Exception:
             brand["live_local_relays"] = []

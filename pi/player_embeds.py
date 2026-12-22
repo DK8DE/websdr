@@ -15,12 +15,13 @@ EMBED_NAME_RE = re.compile(r"^[A-Z0-9][A-Z0-9_-]*\.html$")
 ASSET_V = "68"
 ANAL_JS_V = "7"
 LIVE_EMBED_NAME = "live.html"
+LIVE_CHAN_EMBED_RE = re.compile(r"^live-[a-z0-9_-]+\.html$", re.IGNORECASE)
 LIVE_ASSET = {
     "player_css": "68",
     "live_css": "30",
     "player_js": "64",
     "spectrum_js": "20",
-    "live_js": "64",
+    "live_js": "71",
     "anal_js": ANAL_JS_V,
     "embed_resize": "5",
 }
@@ -38,6 +39,35 @@ LIVE_EMBED_HTML = """\
 <link rel="stylesheet" href="theme-colors.css?v=1">
 <link rel="stylesheet" href="live.css?v={live_css}">
 <script>window.WEBSDR_LIVE_EMBED=true;</script>
+<script src="consent.js?v=2"></script>
+<script src="lang.js?v=3"></script>
+<script src="theme.js?v=4"></script>
+<script src="branding.js?v=8"></script>
+</head>
+<body>
+<section id="live-panel" class="live-panel" hidden></section>
+<script src="audio-analyzer.js?v={anal_js}"></script>
+<script src="player.js?v={player_js}"></script>
+<script src="spectrum.js?v={spectrum_js}"></script>
+<script src="live.js?v={live_js}"></script>
+<script src="embed-resize.js?v={embed_resize}"></script>
+</body>
+</html>
+"""
+
+LIVE_CHANNEL_EMBED_HTML = """\
+<!DOCTYPE html>
+<html lang="de" class="embed-mode" data-theme="dark" data-theme-mode="system">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>{title}</title>
+<link rel="icon" href="favicon.ico" type="image/x-icon">
+<link rel="stylesheet" href="player.css?v={player_css}">
+<link rel="stylesheet" href="theme-colors.css?v=1">
+<link rel="stylesheet" href="live.css?v={live_css}">
+<script>window.WEBSDR_LIVE_EMBED=true;window.WEBSDR_LIVE_RELAY_ONLY={relay_js};</script>
 <script src="consent.js?v=2"></script>
 <script src="lang.js?v=3"></script>
 <script src="theme.js?v=4"></script>
@@ -169,19 +199,29 @@ def is_embed_html_name(name: str) -> bool:
 
 
 def output_relay_ids(raw: Optional[dict[str, Any]] = None, cfg=None) -> list[str]:
-    """Aktivierte Output-Relais-IDs."""
+    """Aktivierte Output-Relais-IDs inkl. FM-Funknetz-Kanäle."""
     ids: list[str] = []
     if cfg is not None:
         for r in getattr(cfg, "relays", None) or []:
             if getattr(r, "enabled", True):
                 ids.append(str(r.id))
-        return ids
-    for e in (raw or {}).get("relays") or []:
-        if not isinstance(e, dict):
-            continue
-        rid = str(e.get("id") or "").strip().lower()
-        if rid and e.get("enabled", True):
-            ids.append(rid)
+    else:
+        for e in (raw or {}).get("relays") or []:
+            if not isinstance(e, dict):
+                continue
+            rid = str(e.get("id") or "").strip().lower()
+            if rid and e.get("enabled", True):
+                ids.append(rid)
+    try:
+        from fmnet_config import fmnet_embed_relays
+
+        src = raw or (cfg.raw if cfg else {}) or {}
+        for r in fmnet_embed_relays(src):
+            rid = str(r.id).strip().lower()
+            if rid and rid not in ids:
+                ids.append(rid)
+    except Exception:
+        pass
     return ids
 
 
@@ -322,7 +362,113 @@ def sync_live_embed(
     pl = player or get_player_cfg(raw or {})
     title = str(pl.get("title") or "WebSDR")
     path = write_live_embed_html(title=title, player=pl)
+    sync_live_channel_embeds(raw, cfg=None, player=pl)
     return path.name if path else None
+
+
+def live_channel_embed_enabled(player: Optional[dict[str, Any]] = None) -> bool:
+    return live_embed_enabled(player)
+
+
+def live_channel_embed_filename(relay_id: str) -> str:
+    rid = re.sub(r"[^a-z0-9_-]", "", str(relay_id or "").strip().lower())
+    return f"live-{rid}.html" if rid else ""
+
+
+def write_live_channel_embed_html(
+    relay_id: str,
+    *,
+    title: str = "WebSDR",
+) -> Optional[Path]:
+    rid = re.sub(r"[^a-z0-9_-]", "", str(relay_id or "").strip().lower())
+    if not rid:
+        return None
+    name = live_channel_embed_filename(rid)
+    heading = (title or "WebSDR").strip() or "WebSDR"
+    page_title = f"{heading} · Live"
+    html = LIVE_CHANNEL_EMBED_HTML.format(
+        title=page_title,
+        relay_js=json.dumps(rid),
+        **LIVE_ASSET,
+    )
+    out = site_dir() / name
+    out.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        if out.is_file() and out.read_text(encoding="utf-8") == html:
+            return out
+    except OSError:
+        pass
+    tmp = out.with_suffix(".tmp")
+    tmp.write_text(html, encoding="utf-8")
+    tmp.replace(out)
+    return out
+
+
+def sync_live_channel_embeds(
+    raw: Optional[dict[str, Any]] = None,
+    cfg=None,
+    *,
+    player: Optional[dict[str, Any]] = None,
+) -> list[str]:
+    """Einzelkanal-Live-HTMLs (live-<id>.html) für öffentliche iframe-Einbindung."""
+    from config_loader import load_config
+    from fmnet_config import parse_channels
+    from live_publish import expand_live_relay_ids
+    from player_sources import get_player_cfg
+
+    pl = player or get_player_cfg(raw or (cfg.raw if cfg else {}) or {})
+    notes: list[str] = []
+    want_files: set[str] = set()
+    if cfg is None:
+        try:
+            cfg = load_config()
+        except Exception:
+            cfg = None
+    src = (cfg.raw if cfg else raw) or {}
+    fm_by_id = {ch.id: ch for ch in parse_channels(src)}
+    hf_set = {str(c.id) for c in (getattr(cfg, "channels", None) or [])}
+
+    if live_channel_embed_enabled(pl):
+        for rid in expand_live_relay_ids(pl, cfg):
+            ch = fm_by_id.get(rid)
+            if ch is not None and not ch.live:
+                continue
+            if ch is None and rid not in hf_set and not rid.endswith("-in"):
+                continue
+            label = ch.name if ch else rid
+            path = write_live_channel_embed_html(rid, title=str(label or rid))
+            if path:
+                want_files.add(path.name)
+                notes.append(path.name)
+
+    site = site_dir()
+    if site.is_dir():
+        for p in site.glob("live-*.html"):
+            if LIVE_CHAN_EMBED_RE.match(p.name) and p.name not in want_files:
+                try:
+                    p.unlink()
+                except OSError:
+                    pass
+    return notes
+
+
+def live_channel_iframe_snippet(base_url: str, relay_id: str, *, title: str = "") -> str:
+    rid = re.sub(r"[^a-z0-9_-]", "", str(relay_id or "").strip().lower())
+    name = live_channel_embed_filename(rid)
+    base = (base_url or "").rstrip("/") or "https://IHRE-DOMAIN.example/websdr"
+    src = f"{base}/{name}"
+    label = (title or rid).strip() or rid.upper()
+    dom_id = re.sub(r"[^a-z0-9_-]", "", rid) or "live"
+    return (
+        f'<iframe id="websdr-live-{dom_id}" src="{src}" title="{label}" loading="lazy" '
+        f'allow="autoplay" scrolling="no" '
+        f'style="width:100%;border:0;overflow:hidden;display:block;min-height:320px"></iframe>\n'
+        f"<script>(function(){{var i=document.getElementById('websdr-live-{dom_id}');"
+        f"if(!i)return;window.addEventListener('message',function(e){{"
+        f"if(!e.data||e.data.type!=='websdr-embed-height')return;"
+        f"if(e.data.relay&&e.data.relay!=='live')return;"
+        f"var h=+e.data.height;if(h>0)i.style.height=h+'px';}});}})();</script>"
+    )
 
 
 def live_iframe_snippet(base_url: str) -> str:

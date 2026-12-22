@@ -109,7 +109,7 @@ class BatchRunner:
                     bridge.close()
                 except Exception:  # noqa: BLE001
                     pass
-            probe = pi_settings_probe(pi)
+            probe = pi_settings_probe(pi, self._settings)
             bridge, info = connect_and_discover(probe)
             self._bridges[pid] = bridge
             pi["ssh_recordings_root"] = str(info.get("rec_root") or "")
@@ -279,6 +279,18 @@ class BatchRunner:
         model = str(s.get("model") or "small")
         device = str(s.get("device") or "auto")
         language = str(s.get("language") or "de")
+        if not enabled_pis(s):
+            self.cb.on_error(t("worker.no_pis"))
+            return
+
+        self._work_dir.mkdir(parents=True, exist_ok=True)
+        try:
+            jobs = self.collect_queues(rediscover=False)
+            self.cb.on_queue(jobs)
+        except Exception as exc:  # noqa: BLE001
+            self.cb.on_error(str(exc))
+            return
+
         ready = ensure_engine_ready(
             engine,
             model,
@@ -289,11 +301,6 @@ class BatchRunner:
         if ready:
             self.cb.on_error(ready)
             return
-        if not enabled_pis(s):
-            self.cb.on_error(t("worker.no_pis"))
-            return
-
-        self._work_dir.mkdir(parents=True, exist_ok=True)
         done_n = err_n = 0
         while not self._stopped():
             try:

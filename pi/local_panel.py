@@ -207,8 +207,24 @@ class LocalPanel:
             self.audio.set_mute(muted)
             monitored = runtime.get("monitored_relays")
             if isinstance(monitored, list):
+                try:
+                    from fmnet_config import configured_relay_ids
+
+                    valid = configured_relay_ids(self.cfg_raw)
+                    cleaned = [str(x) for x in monitored if str(x).strip() in valid]
+                except Exception:
+                    cleaned = [str(x) for x in monitored]
+                if cleaned != [str(x) for x in monitored]:
+                    st = dict(self.audio.status())
+                    st["monitored_relays"] = cleaned
+                    self._write_runtime_state(st)
+                    log.info(
+                        "Mithören bereinigt: unbekannte Relais entfernt (%d → %d)",
+                        len(monitored),
+                        len(cleaned),
+                    )
                 # Gespeicherte Auswahl (auch leer) hat Vorrang vor Autostart
-                self.audio.set_monitored([str(x) for x in monitored])
+                self.audio.set_monitored(cleaned)
                 return
             if la.get("autostart_playback"):
                 rid = str(la.get("default_relay") or "").strip()

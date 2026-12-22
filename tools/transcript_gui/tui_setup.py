@@ -837,7 +837,9 @@ def run_setup_tui() -> int:
 
             self.call_from_thread(self._set_status, t("cli.tui_testing"))
             try:
-                bridge, info = connect_and_discover(pi_settings_probe(pi))
+                bridge, info = connect_and_discover(
+                    pi_settings_probe(pi, self.settings)
+                )
                 try:
                     label = f"{info.get('target')}: {info.get('rec_root')}"
                     pi["ssh_recordings_root"] = str(info.get("rec_root") or "")

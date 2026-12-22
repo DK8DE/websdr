@@ -233,14 +233,16 @@
       {% if live_embed_channels %}
       <ul class="channel-pick-list">
         {% for ch in live_embed_channels %}
-        <li class="channel-pick {% if ch.kind == 'in' %}is-input{% else %}is-output{% endif %}">
+        <li class="channel-pick {% if ch.kind == 'in' %}is-input{% elif ch.kind == 'fmnet' %}is-fmnet{% else %}is-output{% endif %}">
           <label class="channel-pick-main">
             <input type="checkbox" name="player_live_embed_relay" value="{{ ch.id }}" {% if ch.checked %}checked{% endif %}>
             <span class="channel-pick-body">
               <span class="channel-pick-title">{{ ch.name }}</span>
               <span class="channel-pick-meta">
-                <span class="badge {% if ch.kind == 'in' %}off{% else %}on{% endif %}">
-                  {{ _('storage.player_live_embed_kind_out') if ch.kind == 'out' else _('storage.player_live_embed_kind_in') }}
+                <span class="badge {% if ch.kind == 'in' %}off{% elif ch.kind == 'fmnet' %}on{% else %}on{% endif %}">
+                  {% if ch.kind == 'out' %}{{ _('storage.player_live_embed_kind_out') }}
+                  {% elif ch.kind == 'in' %}{{ _('storage.player_live_embed_kind_in') }}
+                  {% else %}{{ _('storage.player_live_embed_kind_fmnet') }}{% endif %}
                 </span>
                 <code>{{ ch.id }}</code>
               </span>
@@ -458,8 +460,18 @@
       <a class="btn secondary" style="margin-left:0.5rem" href="{{ er.preview_url }}" target="_blank" rel="noopener">{{ _('storage.player_embed_preview') }}</a>
       {% endif %}
     </p>
+  <p class="muted">{% if er.kind == 'fmnet' %}{{ _('storage.player_embed_archive_fmnet') }}{% else %}{{ _('storage.player_embed_archive') }}{% endif %}</p>
     <textarea readonly rows="4" class="embed-code" style="width:100%;font-family:ui-monospace,monospace;font-size:0.78rem"
       onclick="this.select()">{{ er.snippet }}</textarea>
+    {% if er.live_snippet %}
+    <p class="muted" style="margin-top:.65rem"><strong>{{ _('storage.player_embed_live_channel') }}</strong> · <code>{{ er.live_file }}</code>
+      {% if er.live_preview_url %}
+      <a class="btn secondary" style="margin-left:0.5rem" href="{{ er.live_preview_url }}" target="_blank" rel="noopener">{{ _('storage.player_live_embed_preview') }}</a>
+      {% endif %}
+    </p>
+    <textarea readonly rows="4" class="embed-code" style="width:100%;font-family:ui-monospace,monospace;font-size:0.78rem"
+      onclick="this.select()">{{ er.live_snippet }}</textarea>
+    {% endif %}
   </div>
   {% endfor %}
   {% else %}
@@ -531,20 +543,23 @@
       } else {
         chBox.innerHTML = '<ul class="channel-pick-list">' + data.live_embed_channels.map(function (ch) {
           const isIn = ch.kind === 'in';
+          const isFm = ch.kind === 'fmnet';
           const kind = isIn
             ? t('storage.player_live_embed_kind_in')
-            : t('storage.player_live_embed_kind_out');
+            : (isFm ? t('storage.player_live_embed_kind_fmnet') : t('storage.player_live_embed_kind_out'));
+          const liCls = isIn ? 'is-input' : (isFm ? 'is-fmnet' : 'is-output');
+          const badgeCls = isIn ? 'off' : 'on';
           const id = String(ch.id || '').replace(/"/g, '');
           const name = String(ch.name || ch.id || '').replace(/</g, '&lt;');
           const idSafe = id.replace(/</g, '&lt;');
-          return '<li class="channel-pick ' + (isIn ? 'is-input' : 'is-output') + '">'
+          return '<li class="channel-pick ' + liCls + '">'
             + '<label class="channel-pick-main">'
             + '<input type="checkbox" name="player_live_embed_relay" value="' + id + '"'
             + (ch.checked ? ' checked' : '') + '>'
             + '<span class="channel-pick-body">'
             + '<span class="channel-pick-title">' + name + '</span>'
             + '<span class="channel-pick-meta">'
-            + '<span class="badge ' + (isIn ? 'off' : 'on') + '">' + kind + '</span>'
+            + '<span class="badge ' + badgeCls + '">' + kind + '</span>'
             + '<code>' + idSafe + '</code>'
             + '</span></span></label></li>';
         }).join('') + '</ul>';
@@ -766,8 +781,11 @@
       var id = String(r.id || '').replace(/"/g, '');
       var name = String(r.name || r.id || '').replace(/</g, '&lt;');
       var chk = allSelected || selected[r.id] ? ' checked' : '';
+      var tag = (r.kind === 'fmnet')
+        ? ' <span class="badge on" style="font-size:.72rem;vertical-align:middle">FM</span>'
+        : '';
       return '<label class="row-check" style="margin:0"><input type="checkbox" value="' + id + '"' + chk + '> '
-        + name + '</label>';
+        + name + tag + '</label>';
     }).join('');
     function syncAll() {
       var on = !!(allEl && allEl.checked);

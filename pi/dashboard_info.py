@@ -837,6 +837,7 @@ def _connections(cfg, loc: str = "de") -> dict[str, Any]:
             "web": _svc("web"),
             "display": disp_svc,
             "transcript": _svc("transcript"),
+            "fmnet-rx": _svc("fmnet-rx"),
         },
     }
 

@@ -607,9 +607,9 @@ mode=str(t.get('mode') or 'local').lower()
 print('local' if en and mode!='remote' else ('remote' if en else 'off'))
 " "$WEBSDR_HOME/config.json" 2>/dev/null || echo off)
   if [[ "$_tr_mode" == "local" ]]; then
-    systemctl enable "${PREFIX}-transcript.service" "${PREFIX}-transcript-backfill.timer" 2>/dev/null || true
+    systemctl disable --now "${PREFIX}-transcript-backfill.timer" 2>/dev/null || true
+    systemctl enable "${PREFIX}-transcript.service" 2>/dev/null || true
     systemctl restart "${PREFIX}-transcript.service" || systemctl start "${PREFIX}-transcript.service" || true
-    systemctl restart "${PREFIX}-transcript-backfill.timer" || systemctl start "${PREFIX}-transcript-backfill.timer" || true
   elif [[ "$_tr_mode" == "remote" ]]; then
     systemctl disable --now "${PREFIX}-transcript.service" 2>/dev/null || true
     systemctl enable "${PREFIX}-transcript-backfill.timer" 2>/dev/null || true
@@ -630,9 +630,9 @@ _HAS_FMNET=0
 if [[ -f "$WEBSDR_HOME/config.json" ]] && python3 -c "
 import json,sys
 sys.path.insert(0, sys.argv[2] + '/bin')
-from fmnet_config import any_recording_channel
+from fmnet_config import any_service_channel
 raw=json.load(open(sys.argv[1]))
-sys.exit(0 if any_recording_channel(raw) else 1)
+sys.exit(0 if any_service_channel(raw) else 1)
 " "$WEBSDR_HOME/config.json" "$WEBSDR_HOME" 2>/dev/null; then
   _HAS_FMNET=1
 fi

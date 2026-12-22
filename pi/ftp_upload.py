@@ -415,6 +415,21 @@ def queue_ftp_purge(channel_ids: list[str]) -> list[str]:
     return clean
 
 
+def queue_ftp_purge_before(channel_id: str, before_day: str) -> bool:
+    """Einzelne Kanal-Tage auf FTP löschen, die älter als before_day sind (vorher in Queue)."""
+    cid = re.sub(r"[^a-z0-9_-]", "", str(channel_id or "").strip().lower())
+    before = str(before_day or "").strip()
+    if not cid or len(before) != 10 or before[4] != "-" or before[7] != "-":
+        return False
+    st = load_state()
+    pending = [x for x in (st.get("ftp_purge_days") or []) if isinstance(x, dict)]
+    pending.append({"channel": cid, "before": before})
+    st["ftp_purge_days"] = pending
+    save_state(st)
+    log(f"FTP-Purge-Tage vorgemerkt: {cid} vor {before}")
+    return True
+
+
 # ---------------------------------------------------------------- FTP
 
 
@@ -995,13 +1010,6 @@ def _index_rel_day(rel: str) -> Optional[str]:
     return None
 
 
-def sync_public_index(rem: Remote, index_dir: Path, st: dict, cfg: AppConfig) -> int:
-    """
-    Öffentlichen Index spiegeln: nur aktivierte Kanäle + gefiltertes relays.json.
-    Deaktivierte Kanäle lokal (USB/NAS/SD) bleiben; online werden sie entfernt.
-    Tage außerhalb remote_days werden nicht hochgeladen (bleiben nur im Archiv).
-
-    Normalbetrieb: nur die geänderten Dateien (index_dirty-Tabelle) – kein Baum-Scan.
 def purge_ftp_before(rem: Remote, st: dict, channel_id: str, before_day: str) -> int:
     """FTP-Tage eines Kanals löschen, die älter als before_day sind."""
     cid = re.sub(r"[^a-z0-9_-]", "", str(channel_id or "").strip().lower())
@@ -1025,6 +1033,13 @@ def purge_ftp_before(rem: Remote, st: dict, channel_id: str, before_day: str) ->
     return n
 
 
+def sync_public_index(rem: Remote, index_dir: Path, st: dict, cfg: AppConfig) -> int:
+    """
+    Öffentlichen Index spiegeln: nur aktivierte Kanäle + gefiltertes relays.json.
+    Deaktivierte Kanäle lokal (USB/NAS/SD) bleiben; online werden sie entfernt.
+    Tage außerhalb remote_days werden nicht hochgeladen (bleiben nur im Archiv).
+
+    Normalbetrieb: nur die geänderten Dateien (index_dirty-Tabelle) – kein Baum-Scan.
     Voll-Abgleich (rglob): bei Anforderung, bei leerem Stand und einmal täglich.
     """
     if not index_dir.is_dir():
@@ -1080,28 +1095,6 @@ def purge_ftp_before(rem: Remote, st: dict, channel_id: str, before_day: str) ->
         st["ftp_purge_days"] = []
         save_state(st)
 
-    full = bool(db.full_index_requested("ftp")) or st.get("index_full_verified_day") != today
-    dirty_rels = db.take_index_dirty("ftp", limit=20000)
-    if not full and not dirty_rels:
-        return n
-    failed: set[str] = set()
-
-    if full:
-        local_files = {
-            p.relative_to(index_dir).as_posix(): p
-            for p in index_dir.rglob("*")
-            if p.is_file() and not p.name.endswith(".tmp")
-        }
-    else:
-        local_files = {}
-        for rel in dirty_rels:
-            if rel.endswith(".tmp"):
-                continue
-            p = index_dir / rel
-            if p.is_file():
-                local_files[rel] = p
-    # Meta für Kalender-Restore / Transkript-Suche nicht über Kanal-Filter werfen
-    meta_names = {"archive_days.json", "restores.json", "transcripts-search.sqlite"}
     # relays.json gefiltert (nur public)
     relays_src = local_files.get("relays.json")
     if relays_src and relays_src.is_file():
@@ -1262,12 +1255,11 @@ def _transcript_storage_policy(raw: dict | None) -> tuple[bool, bool]:
     purge_ram_asap: auf tmpfs nach Zustellung zeitnah freigeben (1‑GB-Ramdisk).
     """
     try:
-        from transcripts import transcript_cfg, transcript_mode
+        from transcripts import transcript_cfg, transcript_hold_ramdisk
 
         tcfg = transcript_cfg(raw or {})
-        mode = transcript_mode(tcfg)
         enabled = bool(tcfg.get("enabled"))
-        hold = enabled and mode == "local"
+        hold = transcript_hold_ramdisk(tcfg)
         # Ramdisk immer ASAP – hold_open schützt pending/running separat
         purge_asap = True
         return hold, purge_asap
@@ -2044,7 +2036,11 @@ def run_once(cfg: AppConfig, cred: dict) -> None:
         st.get("last_remote_cleanup") != datetime.now(timezone.utc).strftime("%Y-%m-%d")
     )
     need_purge = ftp_on and (bool(st.get("ftp_purge")) or bool(st.get("ftp_purge_days")))
-        pass
+    need_window_reup = ftp_on and isinstance(st.get("archive_window_reupload"), dict)
+    need_archive_reup = ftp_on and isinstance(st.get("archive_reupload"), dict)
+    need_restore_meta = bool(st.get("restore_meta_resync"))
+    need_restore = False
+    need_sync = False
     if not (
         need_any
         or need_site

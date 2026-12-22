@@ -7,10 +7,11 @@ FM-Funknetz-Konfiguration (WebSDR) – Konten, Kanäle, Defaults, FMNetWeb-Impor
 from __future__ import annotations
 
 import json
+import urllib.request
 from copy import deepcopy
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Iterable, Optional
 
 FMNETWEB_CONFIG = Path("/etc/fmnetweb/config.json")
 DEFAULT_SERVERS = ("1.reflector-network.eu", "2.reflector-network.eu")
@@ -34,6 +35,7 @@ class FmnetChannel:
     account: str
     record: bool
     live: bool
+    transcript: bool = True
 
 
 @dataclass(frozen=True)
@@ -94,6 +96,10 @@ def merge_fmnet_defaults(raw: dict[str, Any]) -> bool:
     if "fmnet_channels" not in raw or not isinstance(raw.get("fmnet_channels"), list):
         raw["fmnet_channels"] = []
         changed = True
+    for ch in raw.get("fmnet_channels") or []:
+        if isinstance(ch, dict) and "transcript" not in ch:
+            ch["transcript"] = True
+            changed = True
     return changed
 
 
@@ -159,6 +165,8 @@ def parse_channels(raw: dict[str, Any]) -> list[FmnetChannel]:
         cid = str(entry.get("id") or "").strip() or f"tg-{tg}"
         name = str(entry.get("name") or f"TG {tg}").strip() or f"TG {tg}"
         account = str(entry.get("account") or default_acc).strip() or default_acc
+        tr = entry.get("transcript")
+        transcript = True if tr is None else bool(tr)
         channels.append(
             FmnetChannel(
                 id=cid,
@@ -167,6 +175,7 @@ def parse_channels(raw: dict[str, Any]) -> list[FmnetChannel]:
                 account=account,
                 record=bool(entry.get("record")),
                 live=bool(entry.get("live")),
+                transcript=transcript,
             )
         )
     return channels
@@ -174,6 +183,35 @@ def parse_channels(raw: dict[str, Any]) -> list[FmnetChannel]:
 
 def any_recording_channel(raw: dict[str, Any]) -> bool:
     return any(ch.record for ch in parse_channels(raw))
+
+
+def any_service_channel(raw: dict[str, Any]) -> bool:
+    """fmnet-rx aktivieren wenn Aufnahme oder Live."""
+    return any(ch.record or ch.live for ch in parse_channels(raw))
+
+
+def any_live_channel(raw: dict[str, Any]) -> bool:
+    return any(ch.live for ch in parse_channels(raw))
+
+
+@dataclass(frozen=True)
+class FmnetLiveRelay:
+    """Adapter für live_publish (wie RelayChannel)."""
+
+    id: str
+    name: str
+    frequency_hz: float
+    enabled: bool = True
+    kind: str = "fmnet"
+    parent_id: str = ""
+
+    @staticmethod
+    def from_channel(ch: FmnetChannel) -> "FmnetLiveRelay":
+        return FmnetLiveRelay(
+            id=ch.id,
+            name=ch.name,
+            frequency_hz=float(ch.tg),
+        )
 
 
 def plan_workers(raw: dict[str, Any], *, port_base: int = 47600) -> list[FmnetWorkerPlan]:
@@ -184,7 +222,7 @@ def plan_workers(raw: dict[str, Any], *, port_base: int = 47600) -> list[FmnetWo
     acc_map = accounts_by_id(raw)
     by_account: dict[str, list[FmnetChannel]] = {}
     for ch in parse_channels(raw):
-        if not ch.record:
+        if not (ch.record or ch.live):
             continue
         by_account.setdefault(ch.account, []).append(ch)
     plans: list[FmnetWorkerPlan] = []
@@ -207,6 +245,31 @@ def plan_workers(raw: dict[str, Any], *, port_base: int = 47600) -> list[FmnetWo
     return plans
 
 
+def fmnet_live_relays(raw: dict[str, Any]) -> list[FmnetLiveRelay]:
+    """Kanäle mit Live-Flag (Reihenfolge fmnet_channels)."""
+    return [FmnetLiveRelay.from_channel(ch) for ch in parse_channels(raw) if ch.live]
+
+
+def fmnet_player_relays(
+    raw: dict[str, Any],
+    allowed: Optional[set[str]] = None,
+) -> list[FmnetLiveRelay]:
+    """FM-Kanäle für öffentliches Live (Player-Auswahl), optional gefiltert."""
+    out: list[FmnetLiveRelay] = []
+    for ch in parse_channels(raw):
+        if not ch.live:
+            continue
+        if allowed is not None and ch.id not in allowed:
+            continue
+        out.append(FmnetLiveRelay.from_channel(ch))
+    return out
+
+
+def fmnet_embed_relays(raw: dict[str, Any]) -> list[FmnetLiveRelay]:
+    """Alle FM-Kanäle für Player/Embed-Auswahl (Archiv + Live)."""
+    return [FmnetLiveRelay.from_channel(ch) for ch in parse_channels(raw)]
+
+
 def relays_for_index(raw: dict[str, Any]) -> list[dict[str, Any]]:
     """Kanäle für relays.json (Archiv-Player)."""
     out: list[dict[str, Any]] = []
@@ -223,6 +286,128 @@ def relays_for_index(raw: dict[str, Any]) -> list[dict[str, Any]]:
             }
         )
     return out
+
+
+def configured_relay_ids(raw: dict[str, Any]) -> set[str]:
+    """Relais-IDs, die in der Config existieren (HF + FM, inkl. *-in)."""
+    ids: set[str] = set()
+    for ch in parse_channels(raw):
+        ids.add(ch.id)
+    for r in raw.get("relays") or []:
+        if not isinstance(r, dict) or not r.get("enabled", True):
+            continue
+        rid = str(r.get("id") or "").strip()
+        if not rid:
+            continue
+        ids.add(rid)
+        if r.get("input_enabled"):
+            ids.add(f"{rid}-in")
+    return ids
+
+
+def prune_local_audio_state_for_config(raw: dict[str, Any]) -> bool:
+    """Entfernt unbekannte Relais aus local_audio_state (z. B. gelöschte FM-TGs)."""
+    valid = configured_relay_ids(raw)
+    if not valid:
+        return False
+    try:
+        from runtime_home import HOME
+    except ImportError:
+        return False
+    path = HOME / "local_audio_state.json"
+    if not path.is_file():
+        return False
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return False
+    if not isinstance(data, dict):
+        return False
+    relays = data.get("monitored_relays")
+    if not isinstance(relays, list):
+        return False
+    after = [str(x) for x in relays if str(x).strip() in valid]
+    if after == [str(x) for x in relays]:
+        return False
+    data["monitored_relays"] = after
+    try:
+        tmp = path.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        tmp.replace(path)
+    except OSError:
+        return False
+    return True
+
+
+def prune_local_audio_monitored(removed_ids: Iterable[str]) -> bool:
+    """Entfernt Relais-IDs aus local_audio_state.json (Touchdisplay-Mithören)."""
+    drop = {str(x).strip() for x in removed_ids if str(x).strip()}
+    if not drop:
+        return False
+    try:
+        from runtime_home import HOME
+    except ImportError:
+        return False
+    path = HOME / "local_audio_state.json"
+    if not path.is_file():
+        return False
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return False
+    if not isinstance(data, dict):
+        return False
+    relays = data.get("monitored_relays")
+    if not isinstance(relays, list):
+        return False
+    after = [str(x) for x in relays if str(x).strip() and str(x) not in drop]
+    if after == [str(x) for x in relays]:
+        return False
+    data["monitored_relays"] = after
+    try:
+        tmp = path.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        tmp.replace(path)
+    except OSError:
+        return False
+    return True
+
+
+def request_panel_reload(raw: Optional[dict[str, Any]] = None) -> None:
+    """local_panel (Touchdisplay/Audio) Config und Runtime neu laden."""
+    if isinstance(raw, dict):
+        prune_local_audio_state_for_config(raw)
+    try:
+        req = urllib.request.Request(
+            "http://127.0.0.1:8091/reload",
+            data=b"{}",
+            headers={"Content-Type": "application/json", "Accept": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=2.5):  # noqa: S310
+            pass
+    except Exception:
+        pass
+
+
+def cleanup_after_channel_removed(raw: dict[str, Any], channel_id: str) -> bool:
+    """Player-Listen, Runtime-Mithören nach Löschen eines FM-Kanals."""
+    rid = str(channel_id or "").strip()
+    if not rid:
+        return False
+    changed = False
+    try:
+        from live_publish import remove_player_live_relay
+
+        if remove_player_live_relay(raw, rid):
+            changed = True
+    except Exception:
+        pass
+    if prune_local_audio_monitored([rid]):
+        changed = True
+    if prune_local_audio_state_for_config(raw):
+        changed = True
+    return changed
 
 
 def import_from_fmnetweb(

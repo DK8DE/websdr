@@ -1,0 +1,198 @@
+{% extends "base.html" %}
+{% block title %}{{ _('fmnet.title') }}{% endblock %}
+{% block body %}
+<div class="card">
+  <h2>{{ _('fmnet.heading') }}</h2>
+  <p class="muted">{{ _('fmnet.help') }}</p>
+  <p class="muted">{{ _('fmnet.parallel_note') }}</p>
+</div>
+
+<div class="card">
+  <h2>{{ _('fmnet.svc_h') }}</h2>
+  <p class="muted">{{ _('fmnet.svc_help') }}</p>
+  {% if svc %}
+  <p>
+    {% if svc.active == 'active' %}
+    <span class="badge on">{{ _('fmnet.svc_running') }}</span>
+    {% else %}
+    <span class="badge off">{{ _('fmnet.svc_stopped') }}</span>
+    {% endif %}
+    <span class="muted">{{ svc.unit or '' }}</span>
+    {% if workers %}<span class="muted"> · {{ _('fmnet.svc_workers', n=workers) }}</span>{% endif %}
+  </p>
+  {% endif %}
+  <p class="muted"><a href="{{ url_for('services_page') }}">{{ _('fmnet.svc_link') }}</a></p>
+</div>
+
+{% for w in warnings %}
+<p class="flash warn">{{ w }}</p>
+{% endfor %}
+
+<div class="card card--fmnet">
+  <h2>{{ _('fmnet.accounts_h') }}</h2>
+  <p class="muted">{{ _('fmnet.accounts_help') }}</p>
+  <div class="fmnet-list" role="list">
+    {% for a in accounts %}
+    <article class="fmnet-row" role="listitem">
+      <div class="fmnet-main">
+        <div class="fmnet-title">
+          <strong>{{ a.callsign or a.id }}</strong>
+          <code class="fmnet-id">{{ a.id }}</code>
+          {% if a.id == default_account %}<span class="badge on">{{ _('fmnet.default_account') }}</span>{% endif %}
+        </div>
+        <p class="fmnet-meta muted">
+          <span class="fmnet-meta-label">{{ _('fmnet.col_servers') }}</span>
+          {{ a.servers|join(', ') }}
+          <span class="fmnet-meta-sep" aria-hidden="true">·</span>
+          <span class="fmnet-meta-label">{{ _('fmnet.col_port') }}</span>
+          {{ a.port }}
+        </p>
+        <div class="fmnet-badges">
+          {% if a.has_auth_key %}<span class="badge on">{{ _('fmnet.key_set') }}</span>{% else %}<span class="badge off">{{ _('fmnet.key_missing') }}</span>{% endif %}
+        </div>
+      </div>
+      <div class="fmnet-actions">
+        <button type="button" class="btn small secondary" data-fmnet-open="{{ url_for('fmnet.fmnet_account_edit', account_id=a.id) }}">{{ _('common.edit') }}</button>
+      </div>
+    </article>
+    {% else %}
+    <p class="muted fmnet-empty">{{ _('fmnet.accounts_empty') }}</p>
+    {% endfor %}
+  </div>
+  <div class="actions">
+    <button type="button" class="btn" data-fmnet-open="{{ url_for('fmnet.fmnet_account_edit', account_id='new') }}">{{ _('fmnet.account_new') }}</button>
+  </div>
+</div>
+
+<div class="card card--fmnet">
+  <h2>{{ _('fmnet.channels_h') }}</h2>
+  <p class="muted">{{ _('fmnet.channels_help') }}</p>
+  <div class="fmnet-list" role="list">
+    {% for c in channels %}
+    <article class="fmnet-row" role="listitem">
+      <div class="fmnet-main">
+        <div class="fmnet-title">
+          <strong>{{ c.name }}</strong>
+          <code class="fmnet-id">{{ c.id }}</code>
+        </div>
+        <p class="fmnet-meta muted">
+          <span class="fmnet-meta-label">TG</span> {{ c.tg }}
+          <span class="fmnet-meta-sep" aria-hidden="true">·</span>
+          <span class="fmnet-meta-label">{{ _('fmnet.col_account') }}</span> {{ c.account }}
+        </p>
+        <div class="fmnet-badges">
+          {% if c.record %}<span class="badge on">{{ _('fmnet.col_record') }}</span>{% else %}<span class="badge off">{{ _('fmnet.col_record') }} {{ _('common.no') }}</span>{% endif %}
+          {% if c.live %}<span class="badge on">{{ _('fmnet.col_live') }}</span>{% else %}<span class="muted fmnet-badge-off">{{ _('fmnet.col_live') }} {{ _('common.no') }}</span>{% endif %}
+          {% if c.transcript %}<span class="badge on" title="{{ _('fmnet.transcript_help') }}">{{ _('relays.badge_tr_out_on') }}</span>{% else %}<span class="badge off">{{ _('relays.badge_tr_out_off') }}</span>{% endif %}
+        </div>
+      </div>
+      <div class="fmnet-actions">
+        <button type="button" class="btn small secondary" data-fmnet-open="{{ url_for('fmnet.fmnet_channel_edit', channel_id=c.id) }}">{{ _('common.edit') }}</button>
+      </div>
+    </article>
+    {% else %}
+    <p class="muted fmnet-empty">{{ _('fmnet.channels_empty') }}</p>
+    {% endfor %}
+  </div>
+  <div class="actions">
+    <button type="button" class="btn" data-fmnet-open="{{ url_for('fmnet.fmnet_channel_edit', channel_id='new') }}">{{ _('fmnet.channel_new') }}</button>
+  </div>
+</div>
+
+<dialog class="power-dialog net-dialog" id="fmnet-dialog" aria-labelledby="fmnet-dialog-title">
+  <div class="power-dialog-inner" id="fmnet-dialog-body"></div>
+</dialog>
+{% endblock %}
+
+{% block scripts %}
+<script>
+(function () {
+  var dlg = document.getElementById("fmnet-dialog");
+  var body = document.getElementById("fmnet-dialog-body");
+  if (!dlg || !body) return;
+
+  function wireFmnetForms(root) {
+    root.querySelectorAll("form[data-fmnet-form]").forEach(function (form) {
+      form.addEventListener("submit", function (ev) {
+        var confirmMsg = form.getAttribute("data-confirm");
+        if (confirmMsg && !window.confirm(confirmMsg)) {
+          ev.preventDefault();
+          return;
+        }
+        ev.preventDefault();
+        fetch(form.getAttribute("action") || form.action, {
+          method: "POST",
+          body: new FormData(form),
+          headers: { "X-Requested-With": "fmnet-modal" },
+          credentials: "same-origin",
+        })
+          .then(function (r) {
+            var ct = (r.headers.get("content-type") || "").toLowerCase();
+            if (ct.indexOf("application/json") >= 0) return r.json().then(function (d) {
+              return { ok: r.ok, d: d };
+            });
+            if (r.redirected) {
+              window.location.href = r.url;
+              return null;
+            }
+            window.location.reload();
+            return null;
+          })
+          .then(function (x) {
+            if (!x) return;
+            if (x.ok && x.d && x.d.ok) {
+              window.location.href = x.d.redirect || window.location.pathname;
+              return;
+            }
+            var msg = (x.d && x.d.error) ? x.d.error : "Speichern fehlgeschlagen";
+            alert(msg);
+          })
+          .catch(function () { form.submit(); });
+      });
+    });
+    root.querySelectorAll("[data-fmnet-cancel]").forEach(function (btn) {
+      btn.addEventListener("click", function () { dlg.close(); });
+    });
+  }
+
+  function openFmnetForm(url) {
+    var sep = url.indexOf("?") >= 0 ? "&" : "?";
+    body.innerHTML = "<p class=\"muted\">…</p>";
+    dlg.showModal();
+    fetch(url + sep + "partial=1", {
+      headers: { "X-Requested-With": "fmnet-modal" },
+      credentials: "same-origin",
+    })
+      .then(function (r) {
+        if (!r.ok) throw new Error("load");
+        return r.text();
+      })
+      .then(function (html) {
+        body.innerHTML = html;
+        if (window.WebsdrI18n && window.WebsdrI18n.bindFormValidation) {
+          window.WebsdrI18n.whenReady(function () {
+            window.WebsdrI18n.bindFormValidation(body);
+          });
+        }
+        wireFmnetForms(body);
+        var first = body.querySelector("input:not([readonly]), textarea, select");
+        if (first) first.focus();
+      })
+      .catch(function () {
+        dlg.close();
+        window.location.href = url;
+      });
+  }
+
+  document.querySelectorAll("[data-fmnet-open]").forEach(function (btn) {
+    btn.addEventListener("click", function () {
+      openFmnetForm(btn.getAttribute("data-fmnet-open") || "");
+    });
+  });
+
+  dlg.addEventListener("click", function (ev) {
+    if (ev.target === dlg) dlg.close();
+  });
+})();
+</script>
+{% endblock %}

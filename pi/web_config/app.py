@@ -212,6 +212,9 @@ LIVE_STATUS_FILE = RUNTIME_HOME / "live_status.json"
 app.config["WEBSDR_CONFIG"] = str(CONFIG_PATH)
 app.config["PLAYER_SITE_DIR"] = str(RUNTIME_HOME / "site")
 app.register_blueprint(player_bp)
+from fmnet_routes import fmnet_bp  # noqa: E402
+
+app.register_blueprint(fmnet_bp)
 
 
 _UI_LANG_CACHE: dict[str, Any] = {"sig": None, "lang": "de"}
@@ -773,11 +776,15 @@ def api_transcript_remote_queue():
         limit = int(request.args.get("limit") or 200)
     except (TypeError, ValueError):
         limit = 200
+    stale = _db.reset_stale_running_transcripts(max_age_s=600.0)
     jobs = _db.list_pending_transcripts_oldest(limit)
+    total_pending = max(len(jobs), int(_db.peek_pending_transcript_count()))
     return jsonify(
         {
             "ok": True,
             "count": len(jobs),
+            "total_pending": total_pending,
+            "stale_requeued": int(stale),
             "jobs": jobs,
             "csrf": ensure_csrf(session),
         }
@@ -1771,33 +1778,29 @@ def relays():
 
 
 def _live_listen_channels(cfg) -> list[dict]:
-    """Dashboard Live-Mithören: Config-Reihenfolge (Ausgabe, dann Eingabe)."""
-    return [
+    """Dashboard Live-Mithören: Config-Reihenfolge (Ausgabe, dann Eingabe, FM)."""
+    out = [
         {"id": c.id, "name": c.name, "frequency_hz": c.frequency_hz, "kind": c.kind}
         for c in (getattr(cfg, "channels", None) or [])
     ]
+    from fmnet_config import fmnet_live_relays
+
+    for r in fmnet_live_relays(cfg.raw or {}):
+        out.append(
+            {
+                "id": r.id,
+                "name": r.name,
+                "frequency_hz": r.frequency_hz,
+                "kind": r.kind,
+            }
+        )
+    return out
 
 
 def _order_ids_like_relays(raw: dict, ids: list) -> list[str]:
-    """IDs in Relaisverwaltungs-Reihenfolge (…-in direkt unter Parent)."""
-    rank = {
-        str(e.get("id")): i
-        for i, e in enumerate(raw.get("relays") or [])
-        if isinstance(e, dict) and e.get("id")
-    }
+    from live_publish import order_player_relay_ids
 
-    def key(x: object) -> tuple:
-        sid = str(x)
-        parent = sid[:-3] if sid.endswith("-in") else sid
-        return (rank.get(parent, 10_000), 1 if sid.endswith("-in") else 0, sid)
-
-    out: list[str] = []
-    seen: set[str] = set()
-    for x in sorted((str(i) for i in ids), key=key):
-        if x and x not in seen:
-            seen.add(x)
-            out.append(x)
-    return out
+    return order_player_relay_ids(raw, ids)
 
 
 def _sync_player_lists_to_relay_order(raw: dict) -> None:
@@ -2200,6 +2203,25 @@ def _rebuild_index_quiet() -> None:
         _flash("flash.index_update_fail", "warn", exc=exc)
 
 
+def _player_user_relay_options(cfg) -> list[dict[str, str]]:
+    """Relais für Online-Player-Benutzer (HF + FM-Funknetz)."""
+    rows: list[dict[str, str]] = []
+    for r in getattr(cfg, "relays", None) or []:
+        if not getattr(r, "enabled", True):
+            continue
+        rows.append({"id": str(r.id), "name": str(r.name or r.id), "kind": "hf"})
+    from fmnet_config import fmnet_embed_relays
+
+    seen = {x["id"] for x in rows}
+    for r in fmnet_embed_relays(cfg.raw or {}):
+        rid = str(r.id)
+        if rid in seen:
+            continue
+        seen.add(rid)
+        rows.append({"id": rid, "name": str(r.name or rid), "kind": "fmnet"})
+    return rows
+
+
 def _embed_relay_rows(cfg, player: dict) -> list[dict]:
     base = str((player or {}).get("public_https_base") or "").rstrip("/")
     rows: list[dict] = []
@@ -2217,6 +2239,39 @@ def _embed_relay_rows(cfg, player: dict) -> list[dict]:
                 "snippet": iframe_snippet(base, rid),
                 "preview_url": f"{base}/{fname}" if base else "",
                 "stream_url": stream_url,
+            }
+        )
+    from fmnet_config import fmnet_embed_relays, parse_channels
+    from player_embeds import live_channel_embed_enabled, live_channel_iframe_snippet, live_channel_embed_filename
+
+    pub_live = set(str(x) for x in (player or {}).get("live_public_relays") or [])
+    live_on = bool((player or {}).get("live_public_enabled"))
+    fm_live = {ch.id: ch for ch in parse_channels(cfg.raw or {})}
+
+    for r in fmnet_embed_relays(cfg.raw or {}):
+        rid = str(r.id)
+        fname = embed_filename(rid)
+        stream_url = f"{base}/live-stream.php?relay={rid}" if base else ""
+        ch = fm_live.get(rid)
+        live_file = ""
+        live_snippet = ""
+        live_preview = ""
+        if ch and ch.live and live_on and rid in pub_live and live_channel_embed_enabled(player or {}):
+            live_file = live_channel_embed_filename(rid)
+            live_snippet = live_channel_iframe_snippet(base, rid, title=r.name or rid)
+            live_preview = f"{base}/{live_file}" if base and live_file else ""
+        rows.append(
+            {
+                "id": rid,
+                "name": r.name,
+                "file": fname,
+                "snippet": iframe_snippet(base, rid),
+                "preview_url": f"{base}/{fname}" if base else "",
+                "stream_url": stream_url,
+                "kind": "fmnet",
+                "live_file": live_file,
+                "live_snippet": live_snippet,
+                "live_preview_url": live_preview,
             }
         )
     return rows
@@ -3093,35 +3148,19 @@ def transcript_settings_save():
             except Exception:
                 pass
 
-    # Dienst an Config anbinden: lokal = Worker; remote = nur Queue (+ Backfill-Timer)
-    from services_ctl import ensure_transcript_backfill_timer
+    from services_ctl import sync_transcript_systemd_from_config
 
-    if enabled and mode == "local":
-        service_control("transcript", "enable")
-        if action == "save_restart" or not prev.get("enabled") or prev.get("mode") != "local":
-            service_control("transcript", "restart")
-        if not prev.get("enabled"):
-            try:
-                from ftp_upload import queue_site_resync
+    sync_transcript_systemd_from_config(raw)
+    if enabled and (not prev.get("enabled") or prev.get("mode") != mode):
+        try:
+            from ftp_upload import queue_site_resync
 
-                queue_site_resync(full=False, reason="Transkript aktiviert → Player")
-            except Exception:
-                pass
-    elif enabled and mode == "remote":
-        # Lokalen Whisper aus, Queue bleibt an (Relais-Auswahl / PC-GUI)
-        service_control("transcript", "stop")
-        service_control("transcript", "disable")
-        ensure_transcript_backfill_timer(True)
-        if not prev.get("enabled") or prev.get("mode") != "remote":
-            try:
-                from ftp_upload import queue_site_resync
-
-                queue_site_resync(full=False, reason="Transkript remote → Player")
-            except Exception:
-                pass
-    else:
-        service_control("transcript", "stop")
-        service_control("transcript", "disable")
+            queue_site_resync(
+                full=False,
+                reason="Transkript aktiv/mode → Player",
+            )
+        except Exception:
+            pass
 
     if action == "backfill_now":
         try:
@@ -3699,15 +3738,15 @@ def _apply_player_form(raw: dict, cfg, note, log) -> dict:
     # Embed-Kanäle: Ausgabe und Eingabe getrennt (nur Teilmenge der Live-Kanäle)
     from live_publish import expand_live_relay_ids
 
-    allow_embed = set(expand_live_relay_ids(pl, cfg))
-    pl["live_embed_relays"] = _order_ids_like_relays(
-        raw,
-        [
-            x
-            for x in request.form.getlist("player_live_embed_relay")
-            if re.fullmatch(r"[A-Za-z0-9_-]{1,64}", x or "") and x in allow_embed
-        ],
-    )
+    pub_ordered = expand_live_relay_ids(pl, cfg)
+    pub_set = set(pub_ordered)
+    allow_embed = pub_set
+    emb_picked = [
+        x
+        for x in request.form.getlist("player_live_embed_relay")
+        if re.fullmatch(r"[A-Za-z0-9_-]{1,64}", x or "") and x in allow_embed
+    ]
+    pl["live_embed_relays"] = _order_ids_like_relays(raw, emb_picked)
     sec = re.sub(r"[^A-Fa-f0-9]", "", str(prev_pl.get("live_secret") or pl.get("live_secret") or ""))
     if "player_live_newsecret" in request.form or (pl["live_public_enabled"] and not sec):
         from live_publish import new_secret
@@ -3768,11 +3807,8 @@ def _apply_player_form(raw: dict, cfg, note, log) -> dict:
             (raw.get("player") or {}).get("access_login_window_s") or 900
         )
 
-    all_relay_ids = [
-        str(getattr(r, "id", "") or "")
-        for r in (getattr(cfg, "relays", None) or [])
-        if getattr(r, "enabled", True) and str(getattr(r, "id", "") or "")
-    ]
+    all_relay_ids = [str(x["id"]) for x in _player_user_relay_options(cfg)]
+    valid_relay_ids = set(all_relay_ids)
     # Legacy → admin, falls noch kein User
     migrate_legacy_password_user(pl, all_relay_ids)
     if not prev_users and pl.get("users"):
@@ -3843,6 +3879,7 @@ def _apply_player_form(raw: dict, cfg, note, log) -> dict:
                     str(x)
                     for x in (row.get("relay_ids") or [])
                     if re.fullmatch(r"[A-Za-z0-9_-]{1,64}", str(x) or "")
+                    and str(x) in valid_relay_ids
                 ]
             if prev_u and list(prev_u.get("relay_ids") or []) != relays and not (pw or pw2):
                 urev = new_auth_rev()
@@ -3926,7 +3963,7 @@ def _apply_player_form(raw: dict, cfg, note, log) -> dict:
                 note("Live: bitte mindestens einen Kanal zum öffentlichen Hören wählen.", "warn")
             elif live_changed:
                 note(
-                    "Live aktiv – live-ingest.php/live-auth.php werden hochgeladen; der Pi sendet nur ausgehend.",
+                    "Live-Kanäle gespeichert – Dateien werden sofort per FTP hochgeladen, Status-Push läuft.",
                     "ok",
                 )
     except Exception as exc:  # noqa: BLE001
@@ -3997,22 +4034,32 @@ def _apply_player_form(raw: dict, cfg, note, log) -> dict:
         or pl_now.get("access_password_enabled")
         or access_prev != access_now
     )
-    # User/Auth-Änderung → sofort hochladen; sonst nur vormerken (nächster FTP-Zyklus)
+    # Live/Auth/Branding → sofort FTP (nicht erst im Upload-Zyklus warten)
     users_upload_now = bool(users_or_protect_changed or access_prev != access_now)
+    site_upload_now = bool(logos_changed or auth_touch or users_upload_now)
     try:
         from ftp_upload import queue_site_resync
 
+        if live_changed:
+            sync_reason = "Live-Kanäle/Webplayer"
+        elif users_upload_now:
+            sync_reason = "Player-Benutzer/Auth"
+        else:
+            sync_reason = "Webplayer-Branding/Embeds/Auth"
         queue_site_resync(
             full=bool(logos_changed or auth_touch),
-            reason=(
-                "Player-Benutzer/Auth"
-                if users_upload_now
-                else "Webplayer-Branding/Embeds/Auth"
-            ),
-            immediate=users_upload_now,
+            reason=sync_reason,
+            immediate=site_upload_now,
         )
     except Exception:
         pass
+    if live_changed:
+        try:
+            from live_publish import nudge_publisher
+
+            nudge_publisher(files=True)
+        except Exception:
+            pass
     for n in logo_notes:
         note(n, "ok" if ("aktualisiert" in n or "gelöscht" in n) else "warn")
     if raw["player"].get("publish_embeds") and not raw["player"].get("public_https_base"):
@@ -4022,7 +4069,7 @@ def _apply_player_form(raw: dict, cfg, note, log) -> dict:
         )
     sync_msg = (
         " – Site-Upload läuft"
-        if users_upload_now
+        if site_upload_now
         else " – Site-Sync für FTP vorgemerkt"
     )
     note(
@@ -4079,11 +4126,7 @@ def webplayer_settings():
                     "player_url": url_for("player.index"),
                     "player_colors": _player_colors_ui(player_now),
                     "embed_relays": _embed_relay_rows(cfg_now, player_now),
-                    "player_user_relays": [
-                        {"id": str(r.id), "name": str(r.name or r.id)}
-                        for r in (getattr(cfg_now, "relays", None) or [])
-                        if getattr(r, "enabled", True)
-                    ],
+                    "player_user_relays": _player_user_relay_options(cfg_now),
                     "live_embed_ok": live_on and bool(base),
                     "live_embed_snippet": live_iframe_snippet(base) if live_on else "",
                     "live_embed_preview": f"{base}/live.html" if live_on and base else "",
@@ -4107,11 +4150,7 @@ def webplayer_settings():
         player=player_now,
         player_colors=_player_colors_ui(player_now),
         embed_relays=_embed_relay_rows(cfg, player_now),
-        player_user_relays=[
-            {"id": str(r.id), "name": str(r.name or r.id)}
-            for r in (getattr(cfg, "relays", None) or [])
-            if getattr(r, "enabled", True)
-        ],
+        player_user_relays=_player_user_relay_options(cfg),
         live_embed_ok=live_on and bool(base),
         live_embed_snippet=live_iframe_snippet(base) if live_on else "",
         live_embed_preview=f"{base}/live.html" if live_on and base else "",
@@ -5263,25 +5302,6 @@ def api_update_dismiss():
         return jsonify({"ok": False, "error": "CSRF"}), 400
     session["update_dismissed"] = True
     return jsonify({"ok": True})
-
-
-@app.route("/api/fmnet/import_fmnetweb", methods=["POST"])
-@login_required
-def api_fmnet_import_fmnetweb():
-    """FM-Funknetz-Zugangsdaten einmalig aus /etc/fmnetweb/config.json übernehmen."""
-    body = request.get_json(silent=True) or {}
-    if not check_csrf(session, request.form.get("csrf") or body.get("csrf")):
-        return jsonify({"ok": False, "error": "CSRF"}), 400
-    cfg = load_config()
-    raw = cfg.raw if isinstance(cfg.raw, dict) else {}
-    from fmnet_config import import_from_fmnetweb, merge_fmnet_defaults
-
-    merge_fmnet_defaults(raw)
-    account_id = str(body.get("account") or "main").strip() or "main"
-    ok, msg = import_from_fmnetweb(raw, account_id=account_id)
-    if ok:
-        save_config(cfg, CONFIG_PATH)
-    return jsonify({"ok": ok, "message": msg})
 
 
 @app.route("/api/health")

@@ -29,6 +29,7 @@ SERVICES: dict[str, str] = {
     "web": f"{SERVICE_PREFIX}-web",
     "display": f"{SERVICE_PREFIX}-display",
     "transcript": f"{SERVICE_PREFIX}-transcript",
+    "fmnet-rx": f"{SERVICE_PREFIX}-fmnet-rx",
 }
 
 ACTIONS = frozenset({"start", "stop", "restart", "enable", "disable"})
@@ -40,6 +41,7 @@ SERVICE_LABELS = {
     "web": "Config-Web",
     "display": "Display & Audio",
     "transcript": "Transkript (whisper)",
+    "fmnet-rx": "FM-Funknetz (Aufnahme)",
 }
 
 
@@ -255,6 +257,43 @@ def _sync_transcript_config_enabled(enabled: bool) -> None:
         pass
 
 
+def sync_transcript_systemd_from_config(raw: dict | None = None) -> str:
+    """
+    transcript.enabled + mode → systemd:
+    - local: Whisper-Dienst an (Pi arbeitet ab); PC-GUI darf parallel per SSH mithelfen
+    - remote: kein Whisper auf dem Pi, nur Backfill-Timer + Queue für PC-GUI
+    - aus: alles aus
+    """
+    try:
+        from config_loader import load_config
+        from transcripts import transcript_cfg, transcript_mode, transcript_queue_enabled
+
+        cfg_raw = raw if isinstance(raw, dict) else load_config().raw
+        tcfg = transcript_cfg(cfg_raw)
+        enabled = transcript_queue_enabled(tcfg)
+        mode = transcript_mode(tcfg)
+    except Exception:
+        enabled = False
+        mode = "local"
+
+    if not enabled:
+        control("transcript", "stop")
+        control("transcript", "disable")
+        ensure_transcript_backfill_timer(False)
+        return "off"
+
+    if mode == "remote":
+        control("transcript", "stop")
+        control("transcript", "disable")
+        ensure_transcript_backfill_timer(True)
+        return "remote"
+
+    ensure_transcript_backfill_timer(False)
+    control("transcript", "enable")
+    control("transcript", "restart")
+    return "local"
+
+
 def ensure_transcript_backfill_timer(on: bool) -> None:
     """Backfill-Timer unabhängig vom lokalen Whisper-Worker (z. B. mode=remote)."""
     unit = f"{SERVICE_PREFIX}-transcript-backfill.timer"
@@ -298,11 +337,10 @@ def control(key: str, action: str) -> tuple[bool, str]:
     # Transkript: Config-Schalter mit Autostart/Start mitziehen (nur lokal)
     if key == "transcript" and action in ("enable", "disable", "start", "stop"):
         _sync_transcript_config_enabled(action in ("enable", "start"))
-        if action in ("enable", "start"):
+        if action in ("enable", "start") and _transcript_is_remote():
             _ensure_transcript_backfill_timer(True)
         elif action == "disable":
-            if not _transcript_is_remote():
-                _ensure_transcript_backfill_timer(False)
+            _ensure_transcript_backfill_timer(False)
     label = SERVICE_LABELS.get(key, unit)
     verbs = {
         "start": "gestartet",

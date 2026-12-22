@@ -156,14 +156,17 @@ def enabled_pis(data: dict[str, Any] | None = None) -> list[dict[str, Any]]:
     return [p for p in normalize_pis(data) if p.get("enabled") and p.get("host")]
 
 
-def pi_settings_probe(pi: dict[str, Any]) -> dict[str, Any]:
+def pi_settings_probe(
+    pi: dict[str, Any], settings: dict[str, Any] | None = None
+) -> dict[str, Any]:
     """Settings-Dict für connect_and_discover / SshBridge (ein Pi)."""
+    root = settings if isinstance(settings, dict) else {}
     return {
         "pi_host": str(pi.get("host") or ""),
         "ssh_user": str(pi.get("user") or "dk8de"),
         "ssh_password": str(pi.get("password") or ""),
         "ssh_port": int(pi.get("port") or 22),
-        "ssh_key_path": "",
+        "ssh_key_path": str(pi.get("key_path") or root.get("ssh_key_path") or ""),
         "ssh_recordings_root": str(pi.get("ssh_recordings_root") or ""),
         "storage_target": str(pi.get("storage_target") or ""),
         "storage_label": str(pi.get("storage_label") or ""),

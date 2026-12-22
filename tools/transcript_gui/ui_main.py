@@ -34,6 +34,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from .batch_runner import config_is_ready
 from .engines import ensure_engine_ready
 from .i18n import set_locale, t
 from .settings import (
@@ -410,6 +411,10 @@ class SettingsDialog(QDialog):
         for k in ("ssh_recordings_root", "storage_target", "storage_label"):
             if self._pis[idx].get(k) and not vals.get(k):
                 vals[k] = self._pis[idx].get(k)
+        if not str(vals.get("password") or "").strip() and str(
+            self._pis[idx].get("password") or ""
+        ).strip():
+            vals["password"] = self._pis[idx].get("password")
         self._pis[idx] = vals
         self._reload_pi_table()
 
@@ -432,12 +437,22 @@ class SettingsDialog(QDialog):
             QMessageBox.information(self, t("settings.connect_title"), t("settings.pi_select"))
             return
         pi = self._pis[idx]
-        if not pi.get("host") or not pi.get("user") or not pi.get("password"):
+        probe = pi_settings_probe(pi, self._s)
+        if not probe.get("pi_host") or not probe.get("ssh_user"):
             QMessageBox.warning(self, t("settings.connect_title"), t("settings.connect_need"))
+            return
+        if not str(probe.get("ssh_password") or "").strip() and not str(
+            probe.get("ssh_key_path") or ""
+        ).strip():
+            QMessageBox.warning(
+                self,
+                t("settings.connect_title"),
+                t("settings.connect_need"),
+            )
             return
         self.btn_pi_test.setEnabled(False)
         try:
-            bridge, info = connect_and_discover(pi_settings_probe(pi))
+            bridge, info = connect_and_discover(probe)
             bridge.close()
             label = f"{info.get('target')}: {info.get('rec_root')}"
             pi["ssh_recordings_root"] = str(info.get("rec_root") or "")
@@ -922,17 +937,7 @@ class MainWindow(QMainWindow):
         self._thread.start()
 
     def _need_credentials(self) -> bool:
-        pis = enabled_pis(self.settings)
-        if not pis:
-            return True
-        for p in pis:
-            if (
-                str(p.get("host") or "").strip()
-                and str(p.get("user") or "").strip()
-                and str(p.get("password") or "")
-            ):
-                return False
-        return True
+        return not config_is_ready(self.settings)
 
     def _silent_refresh(self) -> None:
         if self._busy() or self._need_credentials():

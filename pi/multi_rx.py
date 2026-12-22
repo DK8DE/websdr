@@ -492,7 +492,9 @@ def _sanitize_idle_levels(
     Kanäle eines Sticks haben ähnliches Idle-Rauschen.
     - Zu tief (Träger bei Kalibrierung) → Median hochsetzen
     - Zu hoch (Noise-Spikes haben Idle aufgeblasen) → Median kappen
-      Sonst: Rauschen < open_thr → Dauer-OPEN und Rausch-Aufnahmen.
+      Schon etwa 12 % über dem Median reicht: open_ratio 0.92 und
+      close_ratio 0.97 lassen das normale Rauschen sonst unter beiden
+      Schwellen, die SQL bleibt offen.
     """
     cal = [
         c for c in channels
@@ -519,7 +521,7 @@ def _sanitize_idle_levels(
             )
             c.squelch.idle_level = med
             _SQUELCH_IDLE[c.relay_id] = med
-        elif idle > 1.25 * med:
+        elif idle > 1.12 * med:
             log.info(
                 "[%s] %s: Auto-Squelch Idle aufgeblasen "
                 "(idle %.4f) → idle %.4f",
@@ -1054,6 +1056,16 @@ def main() -> int:
             offset_hz=float(ch.frequency_hz) - float(center),
             center_hz=float(center),
             sample_rate_hz=float(rate),
+        )
+    from fmnet_config import fmnet_live_relays
+
+    for r in fmnet_live_relays(cfg.raw or {}):
+        live.register_channel(
+            r.id,
+            r.name,
+            float(r.frequency_hz),
+            bandwidth_hz=12_500.0,
+            sample_rate_hz=16_000.0,
         )
     live.start()
 

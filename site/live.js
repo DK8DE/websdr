@@ -260,12 +260,17 @@
       return brand().live_spectrum === true;
     },
 
-    /** Anzeige-Filter: Ausgabe/Eingabe aus der Webplayer-Config (öffentlich/Embed). Lokal: keiner. */
+    /** Kanal-Filter nur für Live-iframe / Einzel-Embed – nicht auf der vollen Player-Seite. */
     embedAllowSet() {
+      if (window.WEBSDR_LIVE_RELAY_ONLY) {
+        return new Set([String(window.WEBSDR_LIVE_RELAY_ONLY)]);
+      }
       if (typeof isLocalPlayer === "function" && isLocalPlayer()) return null;
       if (brand().live_local_all) return null;
+      const embedPage = !!(window.WEBSDR_LIVE_EMBED || window.WEBSDR_RELAY);
+      if (!embedPage) return null;
       const ids = brand().live_embed_relays;
-      if (!Array.isArray(ids)) return null;
+      if (!Array.isArray(ids) || !ids.length) return null;
       return new Set(ids.map(String));
     },
 
@@ -844,8 +849,10 @@
         const kindEl = row.querySelector(".kind");
         if (kindEl) {
           const k = String(r.kind || "");
-          kindEl.textContent = isIn ? t("live.kind_in") : (k === "output" || k === "out" ? t("live.kind_out") : "");
-          kindEl.hidden = !k;
+          kindEl.textContent = isIn ? t("live.kind_in")
+            : (k === "fmnet" ? "FM"
+              : (k === "output" || k === "out" ? t("live.kind_out") : ""));
+          kindEl.hidden = !(isIn || k === "fmnet" || k === "output" || k === "out");
         }
         row.querySelector("b").textContent = r.name;
         row.querySelector(".fq").textContent = fmtFreq(r.freq);

@@ -17,6 +17,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from queue import Empty, Full, Queue
 from typing import Any, Optional
+import urllib.parse
 from urllib.parse import parse_qs, urlparse
 
 import numpy as np
@@ -178,7 +179,45 @@ class LiveHub:
         recording: bool = False,
     ) -> None:
         """Audio + Squelch-/Aufnahme-Status für einen Kanal veröffentlichen."""
+        pcm = (
+            float_to_pcm16(audio_force, self.audio_scale)
+            if audio_force.size
+            else (
+                float_to_pcm16(audio_open, self.audio_scale)
+                if audio_open.size
+                else b""
+            )
+        )
+        self.publish_pcm16(
+            relay_id,
+            pcm,
+            open_=open_,
+            recording=recording,
+            level=level,
+            threshold=threshold,
+            idle_level=idle_level,
+        )
+
+    def publish_pcm16(
+        self,
+        relay_id: str,
+        pcm: bytes,
+        *,
+        open_: bool,
+        recording: bool = False,
+        level: float = 0.0,
+        threshold: float = 0.0,
+        idle_level: float = 0.0,
+        name: str = "",
+        frequency_hz: float = 0.0,
+    ) -> None:
+        """Bereits kodiertes PCM16 mono (FM-Netz, Ingest)."""
         with self._lock:
+            if relay_id not in self._status:
+                if name:
+                    self.register_channel(relay_id, name, frequency_hz, bandwidth_hz=12_500.0)
+                else:
+                    return
             st = self._status.get(relay_id)
             if st is None:
                 return
@@ -193,18 +232,6 @@ class LiveHub:
 
         if not clients:
             return
-
-        # force=True: ungatedes Audio inkl. Rauschen. force=False (Rauschsperre):
-        # bei SQL zu Stille gleicher Länge – der Stream bleibt im Takt (kein Neupuffern).
-        pcm = (
-            float_to_pcm16(audio_force, self.audio_scale)
-            if audio_force.size
-            else (
-                float_to_pcm16(audio_open, self.audio_scale)
-                if audio_open.size
-                else b""
-            )
-        )
         if not pcm:
             return
         silence = b""
@@ -334,6 +361,46 @@ class LiveHub:
                     pass
                 finally:
                     hub._remove_client(relay_id, q)
+
+            def do_POST(self) -> None:  # noqa: N802
+                parsed = urlparse(self.path)
+                path = parsed.path.rstrip("/")
+                if not path.startswith("/ingest/"):
+                    self.send_error(404, "not found")
+                    return
+                relay_id = urllib.parse.unquote(path[len("/ingest/") :].strip("/"))
+                if not relay_id:
+                    self.send_error(400, "missing relay id")
+                    return
+                qs = parse_qs(parsed.query)
+                try:
+                    length = int(self.headers.get("Content-Length") or "0")
+                except ValueError:
+                    length = 0
+                pcm = self.rfile.read(max(0, length))
+                open_ = (qs.get("open") or ["0"])[0] in ("1", "true", "yes")
+                recording = (qs.get("rec") or ["0"])[0] in ("1", "true", "yes")
+                name = (qs.get("name") or [""])[0]
+                try:
+                    freq = float((qs.get("freq") or ["0"])[0] or 0)
+                except ValueError:
+                    freq = 0.0
+                try:
+                    level = float((qs.get("level") or ["0"])[0] or 0)
+                except ValueError:
+                    level = 0.0
+                hub.publish_pcm16(
+                    relay_id,
+                    pcm,
+                    open_=open_,
+                    recording=recording,
+                    level=level,
+                    name=str(name),
+                    frequency_hz=freq,
+                )
+                self.send_response(204)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
 
         class Server(ThreadingHTTPServer):
             allow_reuse_address = True

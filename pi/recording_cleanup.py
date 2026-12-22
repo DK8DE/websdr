@@ -164,6 +164,23 @@ def list_cleanup_channels(cfg: AppConfig) -> list[dict[str, Any]]:
                 "enabled": False,
             }
         )
+    try:
+        from fmnet_config import parse_channels
+
+        for ch in parse_channels(cfg.raw or {}):
+            if ch.id in seen:
+                continue
+            out.append(
+                {
+                    "id": ch.id,
+                    "name": ch.name,
+                    "kind": "fmnet",
+                    "enabled": bool(ch.record or ch.live),
+                }
+            )
+            seen.add(ch.id)
+    except Exception:
+        pass
     return out
 
 

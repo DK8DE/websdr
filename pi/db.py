@@ -1443,8 +1443,7 @@ def local_cleanup_rows(
 ) -> list[sqlite3.Row]:
     """Lokal vorhandene Aufnahmen älter als local_days, alle Pflichtziele fertig.
 
-    hold_transcript_open: bei lokalem Whisper pending/running nicht von der Ramdisk
-    nehmen (Remote-Modus: False → wie ohne Transkript).
+    hold_transcript_open: pending/running nicht von der Ramdisk nehmen (Pi oder PC-GUI).
     """
     clause, params = _done_clause(req)
     hold_sql = ""

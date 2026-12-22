@@ -109,36 +109,133 @@ _LIVE_HTACCESS_OPEN = (
 )
 
 
+def order_player_relay_ids(raw: dict[str, Any], ids: list) -> list[str]:
+    """Kanal-IDs in Config-Reihenfolge (HF-Relais, dann fmnet_channels; …-in unter Parent)."""
+    rank = {
+        str(e.get("id")): i
+        for i, e in enumerate(raw.get("relays") or [])
+        if isinstance(e, dict) and e.get("id")
+    }
+    base = max(rank.values(), default=-1) + 1
+    for i, entry in enumerate(raw.get("fmnet_channels") or []):
+        if isinstance(entry, dict) and entry.get("id"):
+            rank[str(entry["id"])] = base + i
+
+    def key(x: object) -> tuple:
+        sid = str(x)
+        parent = sid[:-3] if sid.endswith("-in") else sid
+        return (rank.get(parent, 10_000), 1 if sid.endswith("-in") else 0, sid)
+
+    out: list[str] = []
+    seen: set[str] = set()
+    for x in sorted((str(i) for i in ids), key=key):
+        if x and x not in seen:
+            seen.add(x)
+            out.append(x)
+    return out
+
+
+def ensure_player_live_relay(raw: dict[str, Any], relay_id: str) -> bool:
+    """Neues Live-Relais in Webplayer-Listen (öffentlich + Embed-Teilauswahl)."""
+    rid = str(relay_id or "").strip()
+    if not rid:
+        return False
+    pl = raw.get("player")
+    if not isinstance(pl, dict):
+        return False
+    changed = False
+    pub = list(pl.get("live_public_relays") or [])
+    if rid not in pub:
+        pub.append(rid)
+        pl["live_public_relays"] = order_player_relay_ids(raw, pub)
+        changed = True
+    emb = pl.get("live_embed_relays")
+    if isinstance(emb, list) and rid not in emb:
+        pl["live_embed_relays"] = order_player_relay_ids(raw, list(emb) + [rid])
+        changed = True
+    return changed
+
+
+def remove_player_live_relay(raw: dict[str, Any], relay_id: str) -> bool:
+    rid = str(relay_id or "").strip()
+    if not rid:
+        return False
+    pl = raw.get("player")
+    if not isinstance(pl, dict):
+        return False
+    changed = False
+    pub = list(pl.get("live_public_relays") or [])
+    if rid in pub:
+        pl["live_public_relays"] = [x for x in pub if str(x) != rid]
+        changed = True
+    emb = pl.get("live_embed_relays")
+    if isinstance(emb, list) and rid in emb:
+        pl["live_embed_relays"] = [x for x in emb if str(x) != rid]
+        changed = True
+    return changed
+
+
+def ensure_fm_hub_channel(cfg: Any, relay_id: str) -> None:
+    """FM-Kanal im lokalen LiveHub anmelden (Encoder/Dashboard brauchen /live/<id>.wav)."""
+    from fmnet_config import parse_channels
+    from live_hub_client import LiveIngestClient, hub_status
+
+    rid = str(relay_id or "").strip()
+    ch = next((c for c in parse_channels(getattr(cfg, "raw", None) or {}) if c.id == rid), None)
+    if ch is None or not ch.live:
+        return
+    live_cfg = (getattr(cfg, "raw", None) or {}).get("live") or {}
+    host = str(live_cfg.get("host") or "127.0.0.1")
+    port = int(live_cfg.get("port") or 8090)
+    st = hub_status(host, port, timeout=0.6)
+    if st and rid in (st.get("channels") or {}):
+        return
+    LiveIngestClient(host, port).publish_pcm16(
+        rid,
+        b"",
+        open_=False,
+        recording=bool(ch.record),
+        name=ch.name,
+        frequency_hz=float(ch.tg),
+    )
+
+
 def expand_live_relay_ids(player: dict[str, Any], cfg: Any = None) -> list[str]:
     """
-    Öffentliche Live-Kanäle inkl. Eingaben: ist die Ausgabe freigegeben und
-    input_enabled, gehört auch ``<id>-in`` dazu.
+    Öffentliche Live-Kanäle exakt wie in live_public_relays gewählt
+    (Eingänge ``<id>-in`` nur wenn explizit angehakt, kein Auto).
 
     Reihenfolge = Relaisverwaltung (Config), nicht A–Z / Speicherreihenfolge.
     """
     allowed = {str(x) for x in (player.get("live_public_relays") or [])}
+    if not allowed:
+        return []
     out: list[str] = []
     seen: set[str] = set()
     relays_list = list(getattr(cfg, "relays", None) or []) if cfg is not None else []
     if relays_list:
         for r in relays_list:
             rid = str(r.id)
-            if rid not in allowed or rid in seen:
+            if rid in allowed and rid not in seen:
+                seen.add(rid)
+                out.append(rid)
+            iid = f"{rid}-in"
+            if iid in allowed and iid not in seen:
+                seen.add(iid)
+                out.append(iid)
+    if cfg is not None:
+        from fmnet_config import fmnet_player_relays
+
+        for r in fmnet_player_relays(cfg.raw or {}, allowed):
+            rid = str(r.id)
+            if rid in seen:
                 continue
             seen.add(rid)
             out.append(rid)
-            if getattr(r, "input_enabled", False) and getattr(r, "enabled", True):
-                iid = f"{rid}-in"
-                if iid not in seen:
-                    seen.add(iid)
-                    out.append(iid)
-        return out
-    # Fallback ohne Config: gespeicherte Liste
     for rid in (str(x) for x in (player.get("live_public_relays") or [])):
-        if rid in seen:
-            continue
-        seen.add(rid)
-        out.append(rid)
+        if rid in allowed and rid not in seen:
+            seen.add(rid)
+            out.append(rid)
     return out
 
 
@@ -161,6 +258,14 @@ def live_embed_channel_options(player: dict[str, Any], cfg: Any = None) -> list[
                     "kind": "in",
                     "parent": rid,
                 })
+    if cfg is not None:
+        from fmnet_config import fmnet_player_relays
+
+        for r in fmnet_player_relays(cfg.raw or {}, allowed):
+            rid = str(r.id)
+            name = str(r.name or rid)
+            rows.append({"id": rid, "name": name, "kind": "fmnet", "parent": rid})
+    if rows:
         return rows
     for rid in (str(x) for x in (player.get("live_public_relays") or [])):
         rows.append({"id": rid, "name": rid, "kind": "out", "parent": rid})
@@ -174,6 +279,8 @@ def resolve_live_embed_relays(player: dict[str, Any], cfg: Any = None) -> list[s
     chosen = player.get("live_embed_relays")
     if chosen is None:
         return list(allowed)
+    if isinstance(chosen, list) and len(chosen) == 0:
+        return []
     out: list[str] = []
     seen: set[str] = set()
     for x in chosen or []:
@@ -709,13 +816,21 @@ class LivePublisher:
         base = str(pl.get("public_https_base") or "").strip().rstrip("/")
         allowed_ids = expand_live_relay_ids(pl, cfg)
         allowed_cfg = set(allowed_ids)
-        # Ausgaben + freigegebene Eingaben (id-in)
-        channels = {
+        from fmnet_config import fmnet_player_relays
+
+        channels: dict[str, Any] = {
             str(c.id): c
             for c in (cfg.channels or [])
             if getattr(c, "enabled", True) and str(c.id) in allowed_cfg
         }
-        if not (pl.get("live_public_enabled") and pl.get("live_secret") and base.startswith("https://") and channels):
+        for r in fmnet_player_relays(cfg.raw or {}, allowed_cfg):
+            channels[str(r.id)] = r
+        if not (
+            pl.get("live_public_enabled")
+            and pl.get("live_secret")
+            and base.startswith("https://")
+            and allowed_ids
+        ):
             if self._workers or self._want_spec:
                 _log("Live deaktiviert – Encoder beendet")
                 self.stop_all()
@@ -747,10 +862,16 @@ class LivePublisher:
         # Immer alle freigegebenen Kanäle melden (auch wenn Hub kurz leer ist),
         # sonst verschwinden die Stationszeilen im Player nach Reload.
         # Reihenfolge = Config (Drag&Drop); ord für den Live-Player.
-        for ord_i, (rid, r) in enumerate(channels.items()):
+        from fmnet_config import parse_channels as fmnet_parse_channels
+
+        live_fm = {ch.id: ch for ch in fmnet_parse_channels(cfg.raw or {})}
+        for ord_i, rid in enumerate(allowed_ids):
+            r = channels.get(rid)
+            if r is None:
+                continue
             c = chans.get(rid) or {}
             payload[rid] = {
-                "name": str(c.get("name") or r.name or rid),
+                "name": str(c.get("name") or getattr(r, "name", None) or rid),
                 "freq": float(c.get("frequency_hz") or getattr(r, "frequency_hz", 0) or 0),
                 "open": bool(c.get("open")),
                 "level": float(c.get("level") or 0.0),
@@ -760,6 +881,7 @@ class LivePublisher:
                 "kind": str(getattr(r, "kind", "") or ""),
                 "parent": str(getattr(r, "parent_id", "") or ""),
                 "ord": int(ord_i),
+                "fm_live": bool(getattr(live_fm.get(rid), "live", False)),
             }
         body = json.dumps({"relays": payload}, ensure_ascii=False).encode("utf-8")
         try:
@@ -790,7 +912,11 @@ class LivePublisher:
         }
 
         # Alle freigegebenen Kanäle dauerhaft encodieren (schneller Start)
-        want = list(payload.keys())
+        want = [
+            rid
+            for rid in payload.keys()
+            if live_fm.get(rid) is None or bool(live_fm[rid].live)
+        ]
         max_streams = max(1, int(pl.get("live_max_streams") or 3))
         if len(want) > max_streams:
             # Zuerst aktive Zuhörer behalten, Rest auffüllen
@@ -812,6 +938,11 @@ class LivePublisher:
         for rid in want:
             force = rid in noise_want
             if rid not in self._workers:
+                if rid in live_fm:
+                    try:
+                        ensure_fm_hub_channel(cfg, rid)
+                    except Exception as exc:  # noqa: BLE001
+                        _warn(f"{rid}: Hub-Anmeldung: {exc}")
                 w = _RelayWorker(rid, base, str(pl["live_secret"]), kbps, seg_s, force=force)
                 self._workers[rid] = w
                 w.start()
@@ -840,6 +971,24 @@ def start_publisher() -> None:
         return
     _PUB = LivePublisher()
     threading.Thread(target=_PUB.run, name="live-publisher", daemon=True).start()
+
+
+def nudge_publisher(*, files: bool = False) -> None:
+    """Nach Config-Speichern: live-auth/branding sofort + Status-Push anstoßen."""
+    start_publisher()
+    pub = _PUB
+    if pub is None:
+        return
+    if files:
+        pub._files_sig = ""
+
+    def _once() -> None:
+        try:
+            pub._tick()
+        except Exception as exc:  # noqa: BLE001
+            _warn(f"Live-Nudge: {exc}")
+
+    threading.Thread(target=_once, name="live-nudge", daemon=True).start()
 
 
 def publisher_status() -> dict[str, Any]:

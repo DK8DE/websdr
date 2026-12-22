@@ -212,6 +212,11 @@ def transcript_local_worker_enabled(cfg: dict[str, Any] | None = None) -> bool:
     return transcript_queue_enabled(cfg) and transcript_mode(cfg) == "local"
 
 
+def transcript_hold_ramdisk(cfg: dict[str, Any] | None = None) -> bool:
+    """Offene Jobs (pending/running): MP3 auf Ramdisk halten – Pi-Whisper und PC-GUI."""
+    return transcript_queue_enabled(cfg)
+
+
 def _vad_probe_model(cfg: dict[str, Any]) -> Optional[Path]:
     """Kleinstes verfügbares Whisper-Modell nur für Silero-VAD-Confirm (tiny zuerst)."""
     models = HOME / "models"
@@ -546,6 +551,14 @@ def relay_wants_transcript(raw: Optional[dict[str, Any]], relay_id: str) -> bool
         if is_input:
             # Explizit speichern; fehlt der Key → aus (nicht mehr vom Ausgabe-Haken erben)
             return bool(entry.get("transcript_input", False))
+        if "transcript" not in entry:
+            return RELAY_TRANSCRIPT_DEFAULT
+        return bool(entry.get("transcript"))
+    for entry in raw.get("fmnet_channels") or []:
+        if not isinstance(entry, dict):
+            continue
+        if str(entry.get("id") or "") != rid:
+            continue
         if "transcript" not in entry:
             return RELAY_TRANSCRIPT_DEFAULT
         return bool(entry.get("transcript"))

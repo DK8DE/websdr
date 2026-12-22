@@ -222,10 +222,16 @@ def draw_relay_list(
         rid = str(r.get("id") or "")
         name = str(r.get("name") or rid)
         freq = r.get("frequency_hz") or 0
-        try:
-            mhz = f"{float(freq) / 1e6:.3f} MHz"
-        except Exception:
-            mhz = ""
+        if str(r.get("kind") or "") == "fmnet" or r.get("tg"):
+            tg = r.get("tg")
+            if tg is None and isinstance(freq, (int, float)) and float(freq) < 1e6:
+                tg = int(freq)
+            mhz = f"TG {tg}" if tg else "FM"
+        else:
+            try:
+                mhz = f"{float(freq) / 1e6:.3f} MHz"
+            except Exception:
+                mhz = ""
         recording = bool(r.get("recording"))
         active = playing and rid == active_id
         monitored = rid in monitored_ids

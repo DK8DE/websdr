@@ -260,6 +260,14 @@
         "auth_key": "",
         "servers": ["1.reflector-network.eu", "2.reflector-network.eu"],
         "port": 5308
+      },
+      {
+        "id": "record",
+        "callsign": "",
+        "auth_key": "",
+        "servers": ["1.reflector-network.eu", "2.reflector-network.eu"],
+        "port": 5308,
+        "_comment": "Zweiter Auth-Key vom Reflektor – für Aufzeichnung/Live parallel zu FMNetWeb"
       }
     ]
   },

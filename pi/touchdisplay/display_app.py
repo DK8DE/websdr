@@ -578,9 +578,20 @@ class DisplayApp:
 
     # ------------------------------------------------------------------ Navigation
 
+    @staticmethod
+    def _relay_for_waterfall(r: dict) -> bool:
+        """FM-Funknetz/TG: kein HF-Spektrum-Wasserfall – nur Live-Mithören + Archiv-Player."""
+        if str(r.get("kind") or "") == "fmnet":
+            return False
+        return not str(r.get("id") or "").startswith("tg-")
+
+    @classmethod
+    def _wf_relays(cls, relays: list[dict]) -> list[dict]:
+        return [r for r in relays if cls._relay_for_waterfall(r)]
+
     def _wf_page_count(self, n_channels: int) -> int:
         if n_channels <= 0:
-            return 1
+            return 0
         return max(1, (n_channels + WF_MAX_COLS - 1) // WF_MAX_COLS)
 
     def _swipe_stack(self, n_channels: int) -> list[tuple[str, int]]:
@@ -673,7 +684,7 @@ class DisplayApp:
         if self._page == "analyze":
             return None, None
         relays, _ = self._relay_cache
-        stack = self._swipe_stack(len(relays))
+        stack = self._swipe_stack(len(self._wf_relays(relays)))
         if not stack:
             return None, None
         idx = self._current_stack_index(stack)
@@ -1399,8 +1410,7 @@ class DisplayApp:
             except Exception:
                 pass
 
-    @staticmethod
-    def _relay_rank(cfg_relays: list) -> dict[str, int]:
+    def _relay_rank(self, cfg_relays: list) -> dict[str, int]:
         rank: dict[str, int] = {}
         i = 0
         for r in cfg_relays:
@@ -1413,6 +1423,10 @@ class DisplayApp:
             i += 1
             rank[f"{rid}-in"] = i
             i += 1
+        base = max(rank.values(), default=-1) + 1
+        for j, entry in enumerate(self._raw_cfg.get("fmnet_channels") or []):
+            if isinstance(entry, dict) and entry.get("id"):
+                rank[str(entry["id"])] = base + j
         return rank
 
     def _collect_relays(self) -> tuple[list[dict], bool]:
@@ -1436,20 +1450,91 @@ class DisplayApp:
         cfg_relays = self._raw_cfg.get("relays") if isinstance(self._raw_cfg.get("relays"), list) else []
         by_id = {str(r.get("id")): r for r in cfg_relays if isinstance(r, dict)}
         out = []
+        fm_meta: dict[str, dict] = {}
+        try:
+            from fmnet_config import fmnet_live_relays, parse_channels
+
+            for ch in parse_channels(self._raw_cfg or {}):
+                fm_meta[ch.id] = {
+                    "name": ch.name,
+                    "tg": ch.tg,
+                    "live": ch.live,
+                    "record": ch.record,
+                }
+            for r in fmnet_live_relays(self._raw_cfg or {}):
+                fm_meta.setdefault(r.id, {"name": r.name, "tg": int(r.frequency_hz), "live": True})
+        except Exception:
+            fm_meta = {}
+
+        hub_by_id: dict[str, dict] = {}
+        for r in relays:
+            if isinstance(r, dict) and r.get("id"):
+                hub_by_id[str(r["id"])] = r
+        if isinstance(live.get("channels"), dict):
+            for rid, st in live["channels"].items():
+                if isinstance(st, dict):
+                    hub_by_id.setdefault(str(rid), st)
+
         for r in relays:
             if not isinstance(r, dict):
                 continue
             rid = str(r.get("id") or "")
             base = by_id.get(rid, {})
+            fm = fm_meta.get(rid) or {}
             out.append(
                 {
                     "id": rid,
-                    "name": r.get("name") or base.get("name") or rid,
+                    "name": r.get("name") or base.get("name") or fm.get("name") or rid,
                     "frequency_hz": r.get("frequency_hz") or base.get("frequency_hz") or 0,
                     "open": bool(r.get("open")),
                     "recording": bool(r.get("recording")),
+                    "kind": "fmnet" if rid in fm_meta else ("input" if rid.endswith("-in") else "output"),
+                    "tg": fm.get("tg"),
                 }
             )
+
+        seen = {str(x.get("id") or "") for x in out}
+        for rid, fm in fm_meta.items():
+            if rid in seen:
+                continue
+            if not (fm.get("live") or fm.get("record")):
+                continue
+            st = hub_by_id.get(rid) or {}
+            out.append(
+                {
+                    "id": rid,
+                    "name": st.get("name") or fm.get("name") or rid,
+                    "frequency_hz": st.get("frequency_hz") or float(fm.get("tg") or 0),
+                    "open": bool(st.get("open")),
+                    "recording": bool(st.get("recording")),
+                    "kind": "fmnet",
+                    "tg": fm.get("tg"),
+                }
+            )
+        configured_fm = set(fm_meta.keys())
+        cfg_hf_ids: set[str] = set()
+        for r in cfg_relays:
+            if not isinstance(r, dict):
+                continue
+            hid = str(r.get("id") or "")
+            if not hid:
+                continue
+            cfg_hf_ids.add(hid)
+            if hid.endswith("-in"):
+                cfg_hf_ids.add(hid[:-3])
+        pruned: list[dict] = []
+        for row in out:
+            rid = str(row.get("id") or "")
+            if rid in configured_fm or rid in cfg_hf_ids:
+                pruned.append(row)
+                continue
+            if rid.endswith("-in") and rid[:-3] in cfg_hf_ids:
+                pruned.append(row)
+                continue
+            if rid.startswith("tg-") or str(row.get("kind") or "") == "fmnet":
+                continue
+            pruned.append(row)
+        out = pruned
         if not out and cfg_relays:
             for r in cfg_relays:
                 if not isinstance(r, dict):
@@ -1552,7 +1637,7 @@ class DisplayApp:
                 if rid:
                     by_id[rid] = ch
         width = 96
-        for r in relays:
+        for r in self._wf_relays(relays):
             rid = str(r.get("id") or "")
             if not rid:
                 continue
@@ -2034,8 +2119,9 @@ class DisplayApp:
             widgets.draw_header(
                 img, theme, title=title, sdr_ok=sdr_ok, clock_local=clock_local, clock_utc=clock_utc, hits=hits, locale=loc,
             )
+            wf_rows = ctx.get("wf_relays") or self._wf_relays(relays)
             start = int(wf_page) * WF_MAX_COLS
-            chunk = relays[start : start + WF_MAX_COLS]
+            chunk = wf_rows[start : start + WF_MAX_COLS]
             panels = []
             for r in chunk:
                 rid = str(r.get("id") or "")
@@ -2180,9 +2266,13 @@ class DisplayApp:
             self._relay_cache = self._collect_relays()
             self._relay_cache_t = now
         relays, sdr_ok = self._relay_cache
-        wf_count = self._wf_page_count(len(relays)) if relays else 1
+        wf_relays = self._wf_relays(relays)
+        wf_count = self._wf_page_count(len(wf_relays))
         if self._wf_page >= wf_count:
             self._wf_page = max(0, wf_count - 1)
+        if self._page == "waterfall" and wf_count == 0:
+            self._set_page("relays")
+            return
         try:
             from time_ctl import zoneinfo_display
 
@@ -2197,6 +2287,7 @@ class DisplayApp:
         loc = self._locale()
         ctx = {
             "relays": relays,
+            "wf_relays": wf_relays,
             "sdr_ok": sdr_ok,
             "title": title,
             "clock_local": clock_local,
@@ -2211,7 +2302,7 @@ class DisplayApp:
         if self._page == "waterfall" or (
             self._slide_to is not None and self._slide_to[0] == "waterfall"
         ):
-            self._update_waterfalls(relays)
+            self._update_waterfalls(wf_relays)
 
         sliding = abs(self._slide_x) > 0.5 and self._page != "analyze"
         hits: list[widgets.HitRect] = []
